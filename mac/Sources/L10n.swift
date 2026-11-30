@@ -15,6 +15,12 @@ enum L10n {
 
     static func text(_ source: String) -> String { strings[source] ?? source }
 
+    static let webScript: String = {
+        let payload: [String: Any] = ["language": language, "strings": strings]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return "" }
+        return "window.liberatorLocalization = " + String(decoding: data, as: UTF8.self)
+    }()
+
     static func format(_ source: String, _ arguments: String...) -> String {
         // Insert each value once so filenames and messages containing a literal %@ stay intact.
         let localized = text(source).components(separatedBy: "%@")

@@ -2,53 +2,9 @@
 const $ = (id) => document.getElementById(id);
 const post = (m) => window.webkit.messageHandlers.nm.postMessage(m);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const localization = window.liberatorLocalization;
-const strings = localization?.strings || {};
-function t(source, ...values) {
-  const localized = Object.hasOwn(strings, source) ? strings[source] : source;
-  let index = 0;
-  return values.length ? localized.replace(/%@/g, (token) => values[index++] ?? token) : localized;
-}
 const h = (source, ...values) => esc(t(source, ...values));
 const technicalValue = (value) => `<span class="tech-value">${esc(value)}</span>`;
 
-// Number the embedded elements so a complete sentence can be translated and
-// reordered without recreating its links, emphasis, or controls.
-function translateParagraph(element) {
-  const slots = [];
-  const source = Array.from(element.childNodes, (node) => {
-    if (node.nodeType !== Node.ELEMENT_NODE) return node.textContent;
-    return `{${slots.push(node)}}`;
-  }).join("").replace(/\s+/g, " ").trim();
-  const translated = t(source);
-  if (translated === source) return;
-  const parts = translated.split(/\{(\d+)\}/);
-  const used = parts.filter((_, index) => index % 2 === 1).map(Number);
-  if (used.length !== slots.length || new Set(used).size !== slots.length ||
-      used.some((index) => index < 1 || index > slots.length)) return;
-  element.replaceChildren(...parts.flatMap((part, index) => {
-    if (index % 2) return [slots[Number(part) - 1]];
-    return part.split("\n").flatMap((line, position) => position ? [document.createElement("br"), line] : [line]);
-  }));
-}
-
-// Translate the original static page before any hardware or user data is rendered.
-if (localization) {
-  document.documentElement.lang = localization.language;
-  document.querySelectorAll("[data-l10n-rich]").forEach(translateParagraph);
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const source = node.data.trim();
-    if (Object.hasOwn(strings, source)) node.data = node.data.replace(source, () => t(source));
-  }
-  const attributes = ["aria-label", "data-title", "data-ready", "data-other-os", "data-driver-here",
-    "data-on27", "data-off27", "data-done", "data-kept", "data-need", "data-from", "data-kit", "data-keep"];
-  for (const attribute of attributes) {
-    document.querySelectorAll(`[${attribute}]`).forEach((element) => {
-      element.setAttribute(attribute, t(element.getAttribute(attribute)));
-    });
-  }
-}
 const S = { mac: null, pkg: "", kit: false, previewed: false, installed: false, driverUpdate: false };
 // The systems the move starts from, and every system this app runs on (those and the one it moves to).
 const OS_FROM = [15, 26], OS_OK = [15, 26, 27];
@@ -58,15 +14,108 @@ const V = $("verdict").dataset;
 function row(k, v) { return `<tr><th>${esc(k)}</th><td>${v}</td></tr>`; }
 function step(n, state) { const li = $("s" + n); li.classList.toggle("done", state === "done"); li.classList.toggle("now", state === "now"); }
 
+const A = { on: false, ok: false, running: false, last: "" };
+function armButtons() {
+  $("armon").hidden = A.on; $("armoff").hidden = !A.on; $("armchk").hidden = !A.on;
+  $("armon").disabled = false;
+  $("armtr").hidden = !A.on; $("armtr").disabled = !(A.on && A.ok) || A.running;
+  $("armprog").hidden = !A.running;
+  $("armbrew").hidden = !A.on; $("armbrewgo").disabled = !A.on || A.running;
+}
+// nm-arm brew status: {"arm": {"installed", "ruby", "programs"}, "intel": {"installed"}} or {"why"}
+function armBrewText(b) {
+  if (!b) return "";
+  if (b.why) return `<span class="warn">${esc(b.why)}</span>`;
+  const side = (s, name, cmd) => s && s.installed ? `<span class="good">${h("%@ ready", name)}</span> (${cmd})` : `${h("%@ not set up", name)}`;
+  let status = side(b.arm, "ARM Homebrew", "abrew") + " &middot; " + side(b.intel, "Intel Homebrew", "ibrew");
+  const p = b.arm && b.arm.programs;
+  if (p) status += `<br>${h("Translated programs: %@. Waiting for their first run: %@.", p.translated || 0, p.stub || 0)}`;
+  if (b.arm && b.arm.installed && b.arm.ruby && !b.arm.ruby.launcher) status += `<br><span class="warn">${h("The ARM Homebrew Ruby is not ready. Run abrew once in Terminal.")}</span>`;
+  return status;
+}
+function armEvent(d) {
+  if (d.kind === "status") {
+    A.on = !!d.installed; A.running = !!d.translating;
+    const c = d.check || {};
+    A.ok = A.on && c.ok === true;
+    let status = (A.last ? A.last + "<br>" : "") + (d.note ? `<span class="good">${esc(d.note)}</span><br>` : "");
+    A.last = "";
+    if (!A.on) status += h("Off. Nothing is installed.");
+    else if (c.ok === true) status += `<span class="good">${h("This Mac can run translated apps")}</span>` + (c.target ? ` (${esc(c.target)})` : "") + ".";
+    else status += `<span class="warn">${h(c.why || "This Mac did not pass the check.")}</span>`;
+    // nm-arm check's "note": a sentence for the user when the system seems to hide CPU features (a VM, for example)
+    if (A.on && c.note) status += `<br><span class="small">${esc(c.note)}</span>`;
+    if (d.listWhy) status += `<br><span class="warn">${esc(d.listWhy)}</span>`;
+    $("armr").innerHTML = status;
+    $("armclt").hidden = !(A.on && c.prerequisites && c.prerequisites.clt === false);
+    $("armbrewr").innerHTML = A.on ? armBrewText(d.brew) : "";
+    const apps = d.apps || [];
+    $("armapps").innerHTML = !A.on ? "" : apps.length
+      ? "<table>" + apps.map((a) => `<tr><th>${esc(a.name)}</th><td><button type="button" class="b" data-op="open" data-path="${esc(a.path)}">${h("Open")}</button> <button type="button" class="b" data-op="remove" data-name="${esc(a.name)}">${h("Remove")}</button></td></tr>`).join("") + "</table>"
+      : `<p class="small">${h("No translated apps yet.")}</p>`;
+    armButtons();
+    return;
+  }
+  if (d.kind === "request") {
+    // 1401 for Windows asked for ARM apps: open Tools with this card first, the banner on top of it
+    $("armreqt").textContent = t(d.text);
+    $("armreqon").hidden = !d.canRun;
+    $("armreq").hidden = false;
+    const tab = document.querySelector('.tab[data-t="tools"]');
+    if (tab) tab.click();
+    const sec = $("t-tools"), card = $("armcard"), first = sec.querySelector(".card");
+    if (first && first !== card) sec.insertBefore(card, first);
+    card.scrollIntoView({ block: "start" });
+    return;
+  }
+  if (d.kind === "busy") { A.last = ""; $("armr").textContent = t(d.text); return; }
+  if (d.kind === "error") { A.last = `<span class="warn">${h(d.why)}</span>`; $("armr").innerHTML = A.last; armButtons(); return; }
+  if (d.kind === "progress") {
+    A.running = true; armButtons(); $("armcancel").disabled = false;
+    if (typeof d.pct === "number") $("armbar").value = d.pct; else $("armbar").removeAttribute("value");
+    $("armmsg").textContent = `${d.app}: ${t(d.msg || d.stage || "")}`;
+    return;
+  }
+  if (d.kind === "done") {
+    A.running = false; armButtons();
+    if (d.what === "brew")
+      A.last = d.ok ? `<span class="good">${h(d.msg || "Homebrew is set up. Open a new Terminal window.")}</span>`
+                    : `<span class="warn">Homebrew: ${h(d.why || "the setup did not finish")}</span>`;
+    else
+      A.last = d.ok ? `<span class="good">${h("%@ is translated. Find it in Applications > NullMoth ARM.", d.app)}</span>`
+                    : `<span class="warn">${esc(d.app)}: ${h(d.why || "the translation did not finish")}</span>`;
+    $("armr").innerHTML = A.last;
+  }
+}
+
+function gmEvent(d) {
+  $("gmon").hidden = !!d.installed; $("gmoff").hidden = !d.installed;
+  $("gmon").disabled = false; $("gmoff").disabled = false;
+  $("gmr").innerHTML = d.why ? `<span class="warn">${h(d.why)}</span>`
+    : d.installed ? (d.running ? h("On: it switches itself on when a game is full screen.") : h("Installed but not running: restart the Mac, or turn it off and on.")) : "";
+}
+
 function render(m) {
   S.mac = m;
+  // The community GPU cards appear only on a Mac whose scan shows the GPU they are for.
+  $("xecard").hidden = !m.gpus.some((g) => g.xe); $("rdna4card").hidden = !m.gpus.some((g) => g.rdna4);
   $("ver").textContent = m.version;
   const card = m.gpus.find((g) => g.supported) || m.gpus.find((g) => g.vendor === "10DE");
   const on = m.kexts >= 4 && m.metal.some((n) => /NVIDIA|GeForce|RTX/i.test(n));
+  // The facts the kext publishes on the card: the BAR window it got and what the card offers, Above 4G, and the link power state
+  function nvrmFactRows(m) {
+    const g = m.gpus.find((x) => x.nvrm && Object.keys(x.nvrm).length); if (!g) return "";
+    const f = g.nvrm, mb = (v) => (v === undefined || v === null ? t("unknown") : Number(v) >= 1024 ? (Number(v) / 1024) + " GB" : Number(v) + " MB");
+    const rb = f["nvrm-rebar"] === "on" ? "on" : f["nvrm-rebar"] === "off" ? "supported, off" : f["nvrm-rebar"] === "none" ? "not offered by the card" : "unknown";
+    return row(t("Memory window (BAR1)"), h("Current: %@. Firmware: %@.", mb(f["nvrm-bar1-mb"]), mb(f["nvrm-bar1-firmware-mb"]))) +
+      row(t("Resizable BAR"), h(rb) + (Number(f["nvrm-rebar-max-mb"]) ? h(", up to %@", mb(f["nvrm-rebar-max-mb"])) : "") + h("; Above 4G Decoding: %@", t(String(f["nvrm-above-4g"] || "unknown")))) +
+      row(t("PCIe link power (ASPM)"), h(String(f["nvrm-aspm"] || "unknown")));
+  }
   $("mac").innerHTML =
     row("macOS", technicalValue(m.macos) + (OS_OK.includes(m.major) ? "" : ` <span class="bad">${h("(not a macOS Liberator runs on)")}</span>`)) +
     row(t("Processor"), m.arch === "x86_64" && !m.translated ? "x86_64" : `<span class="bad">${h("Apple silicon - this driver is for Intel Macs and PCs")}</span>`) +
     row(t("Graphics"), m.gpus.length ? m.gpus.map((g) => technicalValue(g.name) + (g.supported ? (g.tested ? ` <span class="good">${h("listed device, model tested")}</span>` : ` <span class="warn">${h("listed by NVIDIA, model not tested yet")}</span>`) : g.vendor === "10DE" ? ` <span class="bad">${h("not supported (needs RTX 20 series or newer)")}</span>` : "")).join("<br>") : h("none found")) +
+    nvrmFactRows(m) +
     row("OpenCore", m.opencore ? technicalValue(m.opencore) : m.nativeMacPro ? `${h("not needed: Mac Pro (2019) on Apple's firmware")} <span class="warn">${h("(experimental, needs SIP off)")}</span>` : `<span class="warn">${h("not detected")}</span>`) +
     row(t("Installed driver package"), m.installedDriverVersion ? technicalValue(m.installedDriverVersion) : h("No version record")) +
     row(t("NullMoth driver"), on ? `<span class="good">${h("running")}</span> (${m.metal.map(technicalValue).join(", ")})` : m.kexts >= 4 ? `<span class="warn">${h("loaded, no NVIDIA Metal device yet")}</span>` : m.files ? `<span class="warn">${h("installed, not running yet")}</span>` : h("not installed"));
@@ -84,6 +133,8 @@ function render(m) {
   const pk = m.packages.find((p) => p.ok === "yes"); if (pk) S.pkg = pk.path;
   // Golden Gate: the card exists only when this build carries a kit pin; its steps run only from the starting systems
   $("ggcard").hidden = !m.goldenGate;
+  // the newest system runs apps built for Apple silicon itself; the translation card is for macOS 15 and 26
+  $("armcard").hidden = m.major === 27;
   // Golden Gate is not the NVIDIA driver: a PC on AMD or Intel graphics, a laptop whose NVIDIA chip is off and a real
   // Mac are all its to take, and its own check says whether this machine can go (graphics path, OpenCore, space).
   // Only what rules out every path stops it here; the NVIDIA reasons above are about installing that driver.
@@ -105,7 +156,10 @@ function render(m) {
     return;
   }
   if (on) { $("verdict").innerHTML = `<p class="good">${esc(V.on27)}</p>`; return; }
-  $("verdict").innerHTML = `<p class="warn">${esc(V.off27)}</p>`;
+  // All four kexts loaded with no NVIDIA Metal device is not "not running": on a laptop whose built-in screen is wired to
+  // the processor graphics (no MUX switch) the card draws only its own outputs. Telling that user to restart sent them
+  // round in circles (1401 #98).
+  $("verdict").innerHTML = m.kexts >= 4 ? `<p class="warn">${esc(V.loaded27)}</p><p>${esc(V.noMux)}</p>` : `<p class="warn">${esc(V.off27)}</p>`;
   // The driver steps: on the new system the install is the kit's own, so there is no package to get. The app refuses
   // the install with its reason when the kit is not on this Mac.
   S.kit = !!m.goldenGate;
@@ -116,7 +170,7 @@ function render(m) {
   if (!S.previewed) step(2, "now");
 }
 
-// A greyed-out button with no reason sent users to Discord (10-13: "Install Driver is greyed out, what do I do"): the
+// A greyed-out button with no reason sent users to Discord ("Install Driver is greyed out, what do I do"): the
 // button says which step comes first.
 function goState() {
   $("go").disabled = !S.kit || !S.previewed;
@@ -207,6 +261,7 @@ const NM = {
 };
 window.NM = NM;
 
+$("cfgpick").onclick = () => post({ act: "pickconfig" });
 const efi = () => ($("efirow").hidden ? "auto" : $("efi").value);
 $("efi").onchange = () => {
   S.previewed = false;
@@ -269,6 +324,38 @@ $("earlyoff").onclick = () => post({ act: "early", on: false });
 post({ act: "early" });
 $("efichk").onclick = () => { $("efichk").disabled = true; $("efichkr").textContent = t("Reading the EFI..."); $("efiout").textContent = ""; post({ act: "checkEfi" }); };
 $("tccg").onclick = () => { $("tccr").textContent = t("Pick the app..."); post({ act: "tccGrant" }); };
+$("settings").onclick = () => post({ act: "settings" });
+$("hybcopy").onclick = () => post({ act: "hybrid", level: "copy", pkg: S.pkg || "", efi: efi() });
+$("hybimport").onclick = () => post({ act: "hybrid", level: "import", pkg: S.pkg || "", efi: efi() });
+$("hyboff").onclick = () => post({ act: "hybrid", level: "off", efi: efi() });
+// Select all and Deselect all only tick and untick; nothing changes until Apply
+for (const [id, on] of [["expall", true], ["expnone", false]]) $(id).onclick = () => { for (const c of document.querySelectorAll(".expitem")) c.checked = on; };
+$("expapply").onclick = () => post({ act: "experimental", items: Array.from(document.querySelectorAll(".expitem")).filter((c) => c.checked).map((c) => c.dataset.id), efi: efi() });
+$("boston").onclick = () => post({ act: "gpuboost", op: "on", pkg: S.pkg || "", efi: efi() });
+$("bostoff").onclick = () => post({ act: "gpuboost", op: "off", efi: efi() });
+$("bostrm").onclick = () => post({ act: "gpuboost", op: "remove", efi: efi() });
+$("bostat").onclick = () => post({ act: "gpuboost", op: "status" });
+const ryNum = (id) => Number($(id).value);
+$("ryzon").onclick = () => post({ act: "ryzenpower", on: true, stapm: ryNum("ryst"), slow: ryNum("rysl"), fast: ryNum("ryfa"), temp: ryNum("rytm"), pkg: S.pkg || "", efi: efi() });
+$("ryzstat").onclick = () => post({ act: "ryzenpower", status: true, efi: efi() });
+$("ryzoff").onclick = () => post({ act: "ryzenpower", on: false, efi: efi() });
+$("armon").onclick = () => { $("armon").disabled = true; post({ act: "arm", op: "on" }); };
+$("armoff").onclick = () => post({ act: "arm", op: "off" });
+$("armreqon").onclick = () => { $("armreq").hidden = true; $("armon").disabled = true; post({ act: "arm", op: "on", from: "windows" }); };
+$("armreqno").onclick = (e) => { e.preventDefault(); $("armreq").hidden = true; post({ act: "arm", op: "notNow" }); };
+$("armchk").onclick = () => post({ act: "arm", op: "check" });
+$("armclt").onclick = () => post({ act: "arm", op: "clt" });
+$("armtr").onclick = () => { $("armtr").disabled = true; post({ act: "arm", op: "translate" }); };
+$("armbrewgo").onclick = () => { $("armbrewgo").disabled = true; post({ act: "arm", op: "brew", pick: $("armbrewpick").value, primary: $("armbrewprim").value }); };
+$("armcancel").onclick = () => { $("armcancel").disabled = true; $("armmsg").textContent = t("Cancelling..."); post({ act: "arm", op: "cancel" }); };
+$("armapps").onclick = (e) => {
+  const b = e.target.closest("button[data-op]");
+  if (b) post({ act: "arm", op: b.dataset.op, name: b.dataset.name, path: b.dataset.path });
+};
+post({ act: "arm", op: "status" });
+$("gmon").onclick = () => { $("gmon").disabled = true; $("gmr").textContent = t("Waiting for your Mac password..."); post({ act: "gm", op: "on" }); };
+$("gmoff").onclick = () => { $("gmoff").disabled = true; $("gmr").textContent = t("Waiting for your Mac password..."); post({ act: "gm", op: "off" }); };
+post({ act: "gm", op: "status" });
 $("gpumap").onclick = () => { $("gpumap").disabled = true; $("gpumapr").textContent = t("Starting..."); post({ act: "gpumap" }); };
 $("priv").onclick = (e) => { e.preventDefault(); post({ act: "privacy" }); };
 $("logs").onclick = (e) => { e.preventDefault(); post({ act: "logs" }); };
@@ -338,13 +425,17 @@ $("fl").onclick = () => { $("sl").disabled = true; $("fl").disabled = true; $("s
 $("od").onclick = () => post({ act: "optionalDiagnostics" });
 $("dr").onclick = () => post({ act: "importDiagnosticReceipt" });
 $("up").onclick = () => post({ act: "open", url: "https://nullmothsystems.com/#send" });
+$("xeon").onclick = () => post({ act: "xe", on: true, efi: efi() });
+$("xeoff").onclick = () => post({ act: "xe", on: false, efi: efi() });
+$("r4on").onclick = () => post({ act: "rdna4", on: true, efi: efi() });
+$("r4off").onclick = () => post({ act: "rdna4", on: false, efi: efi() });
 const prevOn = NM.on;
 NM.on = (m) => {
   if (m.event === "diagnosticsStatus") { $("odr").textContent = t(m.data.text); return; }
   if (m.event === "diagnosticReceipt") { $("drr").textContent = t(m.data.text); return; }
   if (m.event === "usb") {
     // The scan reports every second. Rebuilding the table each time closed a plug-type list while it was open and put
-    // back the default plug on rows not yet ticked, so choices looked like they changed by themselves (10-23 chat).
+    // back the default plug on rows not yet ticked, so choices looked like they changed by themselves (chat).
     // The table is rebuilt only when the controllers, their devices or the ports seen have changed.
     const snap = JSON.stringify([m.data.controllers, m.data.seen]);
     if (snap === U.last) return;
@@ -404,6 +495,13 @@ NM.on = (m) => {
                                                               : `<span class="warn">${h(m.data.why || "The EFI could not be mounted.")}</span>`;
     return;
   }
+  if (m.event === "configPicked") {
+    const o = document.createElement("option"); o.value = "config:" + m.data.path; o.textContent = t("config file: %@", m.data.path);
+    $("efi").appendChild(o); $("efi").value = o.value; return;
+  }
+  if (m.event === "scan" && Array.isArray(m.data.experimentalOn)) for (const c of document.querySelectorAll(".expitem")) c.checked = m.data.experimentalOn.includes(c.dataset.id);
+  if (m.event === "scan" && $("vmdpane")) $("vmdpane").hidden = !m.data.vmdOrRaid;
+  if (m.event === "boostStatus") { $("bostr").textContent = t(m.data.text); return; }
   if (m.event === "tccStatus") { $("tccr").innerHTML = m.data.text ? `<span class="${m.data.ok ? "good" : "warn"}">${h(m.data.text)}</span>` : ""; return; }
   if (m.event === "gpumapStatus") { $("gpumapr").textContent = t(m.data.text); if (m.data.done) $("gpumap").disabled = false; return; }
   if (m.event === "logsDone") {
@@ -414,8 +512,25 @@ NM.on = (m) => {
     if (d.localPath) $("slr").innerHTML += "<br>" + h("Report files are saved locally. Open Logs to find them or retry Send logs.");
     return;
   }
+  if (m.event === "arm") { armEvent(m.data); return; }
+  if (m.event === "gm") { gmEvent(m.data); return; }
   if (m.event === "crashDone") { $("crr").innerHTML = m.data.ok ? `<span class="good">${h("Saved to your Desktop:")}</span> ${esc(m.data.path.split("/").pop())}` : `<span class="warn">${h(m.data.why)}</span>`; return; }
   if (m.event === "scan" && m.data.crashes) $("crr").textContent = m.data.crashes.length ? t("%@ crash file(s) on this Mac name the driver.", m.data.crashes.length) : t("No crash that names the driver is on this Mac.");
+  if (m.event === "scan" && m.data.itlwmNeedsHeliPort) {
+    setTimeout(() => $("verdict").insertAdjacentHTML("beforeend", `<p class="warn">${h("Wi-Fi: this Mac's Intel Wi-Fi runs on itlwm, which joins networks through its own app, HeliPort, not the Wi-Fi menu. Download HeliPort from github.com/OpenIntelWireless/HeliPort/releases, move it to Applications, open it, and pick your network there. To start it with the Mac, turn on Launch at Login in its menu.")}</p>`), 0);
+  }
+  // 2.7.1: shown for every Mac started with -nvoff, not only ones with an install record. 10 of 34 "driver did not come
+  // up" reports on 2.7 were parked this way with no way back on screen; setup finds the booted OpenCore partition itself.
+  if (m.event === "scan" && m.data.autologinByApp && $("autologin")) {
+    $("autologin").hidden = false;
+    $("autologinoff").onclick = () => post({ act: "autologinoff" });
+  }
+  if (m.event === "scan" && m.data.safemode) {
+    setTimeout(() => {
+      $("verdict").insertAdjacentHTML("afterbegin", `<p class="warn">${h("This Mac started with the NVIDIA driver switched off: -nvoff is in the boot arguments. 1401 puts it there while macOS updates, and some people add it after a black screen. If you prepared for the macOS 26 update, update macOS now from System Settings and the driver comes back by itself after it. To turn the driver back on without updating, or if it stayed off after the update, click Turn the driver on, then restart. If the screen went black with the driver on, send the logs first (Send logs to NullMoth, below). To take the driver out for good, click Remove the driver below.")}</p><p class="row"><button type="button" class="b go" id="nvon">${h("Turn the driver on")}</button></p>`);
+      $("nvon").onclick = () => { $("nvon").disabled = true; post({ act: "osupdate", cancel: true, efi: efi() }); };
+    }, 0);
+  }
   prevOn(m);
 };
 window.NM = NM;

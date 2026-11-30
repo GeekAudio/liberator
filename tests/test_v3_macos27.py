@@ -399,6 +399,21 @@ class ModelIdentity(unittest.TestCase):
         self.assertIn("nvfb=1", kept)            # the driver's own flag
         self.assertIn("-no_compat_check", kept)
 
+    def test_what_macos27_needs_is_added_when_the_26_config_lacks_it(self):
+        # A config without the AMFI arguments (a Mac set up by another tool) gets all three; one that gives a name
+        # keeps the user's value and gets the name once.
+        for given, want_amfi in (("keepsyms=1", "amfi=0x80"), ("keepsyms=1 amfi=0xff", "amfi=0xff")):
+            with tempfile.TemporaryDirectory() as td:
+                fx = Fixture(td)
+                cp = os.path.join(fx.efi, "EFI", "OC", "config.plist")
+                c = read(cp); c["NVRAM"]["Add"][NV]["boot-args"] = given; write(cp, c)
+                v3_macos27.apply(fx.efi, fx.kit, [], fx.report)
+                args = fx.built()["NVRAM"]["Add"][NV]["boot-args"].split()
+                self.assertIn(want_amfi, args, args)
+                self.assertEqual(sum(a.startswith("amfi=") for a in args), 1, args)
+                for a in v3_macos27.NEED27_ARGS[1:]:
+                    self.assertIn(a, args)
+
     def test_no_scan_adds_no_built_in_property(self):
         from p1401 import v3_macos27 as v
         cfg = {}
@@ -485,8 +500,10 @@ class NotOfferedWithoutAKit(unittest.TestCase):
             self.skipTest("NOT RUN: this copy of the tree has no repository (git ls-files: %s)" % r.stderr.strip()[:120])
         files = r.stdout.split()
         self.assertTrue(files, "git ls-files listed nothing")
-        self.assertFalse([f for f in files if f.endswith(v3_macos27.MANIFEST)])
-        self.assertFalse([f for f in files if any(k in f for k in ("A2XACPIPlatform", "A2XSMBIOS", "a2x_exec_hook"))])
+        # The repository holds the kit's scripts, its manifest and the kexts' source. What it must never hold is a
+        # built kit: an archive, a kernel collection, a disk image or a kext's built program.
+        built = (".tar.gz", ".kc", ".dmg")
+        self.assertFalse([f for f in files if f.endswith(built) or ".kext/Contents/MacOS/" in f])
 
 
 @unittest.skipUnless(os.environ.get("NULLMOTH_V3_REF"), "NOT RUN: set NULLMOTH_V3_REF to a folder with live.plist, "

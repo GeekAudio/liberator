@@ -1,7 +1,8 @@
 "use strict";
 
 const prose = "p:not(.row):not(.sh), .todo li, #efiout li, #efiout summary, #efiout .now, " +
-  "#mac td, #ports caption, #ggkept, #ggt, #updr, #earlyr, #efimountr, #tccr, #gpumapr";
+  "#mac td, #ports caption, #ggkept, #ggt, #updr, #earlyr, #efimountr, #tccr, #gpumapr, " +
+  "#exppane p[data-l10n-rich], #armmsg, #gmr, #groups .h, #groups .msg, #warn";
 const punctuation = /[，、：；。！？]+[”’」』）】]*/gu;
 const endOfSentence = /[。！？]/u;
 const leadingWords = /(?:请|請|如果|否则|否則|需要|无法|無法|不要|不能)/u;
@@ -11,7 +12,7 @@ const technicalUnits = [
   /(?:~?\/|(?:[\w.-]+\/)+)[\p{L}\p{N}_.%+~/=-]+/u,
   /(?:macOS|USB|RTX)\s*\d+(?:\.\d+)*(?:\s*Type-[AC])?/,
   /(?:--?[A-Za-z][\w.-]+(?:=[\w.,:+/-]+)?|[A-Za-z][A-Za-z0-9]*(?:[._-][A-Za-z0-9]+)+)/,
-  /(?<![A-Za-z0-9_])\d+(?:\.\d+|:\d+)*(?:\s*(?:GHz|MHz|Hz|GiB|GB|MB|KB|%|秒|分钟|分鐘))?/,
+  /(?<![A-Za-z0-9_])\d+(?:\.\d+|:\d+)*(?:\s*(?:GHz|MHz|Hz|GiB|GB|MB|KB|°C|W|%|秒|分钟|分鐘))?/,
   /(?:Golden Gate|NullMoth|OpenCore|Privacy & Security)/,
   leadingWords,
 ];

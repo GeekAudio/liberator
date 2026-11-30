@@ -128,6 +128,16 @@ nm_download_cleanup() {
   scratch=""
 }
 
+nm_download_size_ok() {
+  local file=$1 total=$2 bytes
+  bytes=$(nm_download_size "$file") || return 1
+  [ "$bytes" = "$total" ] && return 0
+  # Beta 7's restore installer repairs an oversized serial download, then
+  # verifies the pinned SHA-256. Do the repair under the download lock.
+  [ "$bytes" -gt "$total" ] && [ "${0##*/}" = lay-down-27.sh ] && declare -F ipsz_cut >/dev/null || return 1
+  ipsz_cut "$file" && echo "NOTE the download ran past the end of the restore image: cut to $total bytes; its checksum decides"
+}
+
 nm_download() (  # URL FILE pinned-size protocol followed by the original curl options and URL
   local url=$1 file=$2 total=$3 protocol=$4 have rc scratch="" pending="" restart=0
   shift 4
@@ -163,7 +173,7 @@ nm_download() (  # URL FILE pinned-size protocol followed by the original curl o
   /usr/bin/curl -q "$@" &
   pending="$! "
   if nm_wait_for_curl "$!"; then
-    [ "$(nm_download_size "$file")" = "$total" ]
+    nm_download_size_ok "$file" "$total"
     return $?
   else
     rc=$?
@@ -173,7 +183,7 @@ nm_download() (  # URL FILE pinned-size protocol followed by the original curl o
   : > "$file" || return 1
   /usr/bin/curl -q "$@" &
   pending="$! "
-  nm_wait_for_curl "$!" && [ "$(nm_download_size "$file")" = "$total" ]
+  nm_wait_for_curl "$!" && nm_download_size_ok "$file" "$total"
 )
 
 # The official kit archive stays pinned byte for byte. Only the two known

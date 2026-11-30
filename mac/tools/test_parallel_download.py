@@ -94,12 +94,12 @@ class ParallelDownloadTests(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
-    def command(self, endpoint):
+    def command(self, endpoint, *, total=None, program="download-test", setup=""):
         url = f"http://127.0.0.1:{self.server.server_port}/{endpoint}"
         return [
-            BASH, "-uc", '. "$1"; shift; nm_download "$1" "$2" "$3" =http -fsSL -C - '
+            BASH, "-uc", '. "$1"; shift; ' + setup + 'nm_download "$1" "$2" "$3" =http -fsSL -C - '
             '--proto =http --proto-redir =http --noproxy "*" --max-time 12 -o "$2" "$1"',
-            "download-test", str(HELPER), url, str(self.dest), str(len(self.payload)),
+            program, str(HELPER), url, str(self.dest), str(len(self.payload) if total is None else total),
         ]
 
     def assert_downloaded(self):
@@ -162,6 +162,20 @@ class ParallelDownloadTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), "https://example.invalid/image a path with spaces 99999999 =https")
+
+    def test_only_restore_installer_repairs_oversized_serial_download(self):
+        kit = MAC.parent / "kit/laydown/lay-down-27.sh"
+        repair = re.search(r"(?m)^ipsz_cut\(\) .*$", kit.read_text())[0]
+        total = len(self.payload) - 127
+        setup = 'IPSW_SIZE=$3; ' + repair + '\n'
+        strict = subprocess.run(self.command("ignore", total=total, setup=setup), capture_output=True, timeout=20)
+        self.assertNotEqual(strict.returncode, 0)
+        self.dest.unlink()
+        restored = subprocess.run(
+            self.command("ignore", total=total, program=kit.name, setup=setup), capture_output=True, timeout=20,
+        )
+        self.assertEqual(restored.returncode, 0, restored.stderr)
+        self.assertEqual(self.dest.read_bytes(), self.payload[:total])
 
 
 class MirrorHandler(http.server.BaseHTTPRequestHandler):
