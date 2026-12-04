@@ -15,6 +15,8 @@ WHY THESE EXIST, measured over the raw write logs users sent (780 write logs):
 back to 1.10.0, with zero in the other 61 hours of the window: Apple's side, for an hour. 406, 405, 408
 and 429 were all outside _transient, so each got one request, no back-off, no reroute and no advice.
 """
+import sys as _sys, os as _os
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import email.message
 import hashlib
 import io
@@ -323,7 +325,7 @@ class GaveUpAfterResumes(unittest.TestCase):
         self.assertIn('"Use a macOS recovery image I downloaded"', m)
         self.assertIn("BaseSystem.dmg and BaseSystem.chunklist", m)
         self.assertLess(m.index("wait an hour"), m.index("recovery image I downloaded"))
-        form = (Path(__file__).resolve().parents[1] / "windows/App/MainForm.cs").read_text(encoding="utf-8")
+        form = __import__("winsrc").main_form()
         self.assertIn('"Use a macOS recovery image I downloaded (', form)
 
     def test_NEGATIVE_CONTROL_the_thresholds_were_not_quietly_loosened(self):

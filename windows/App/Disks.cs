@@ -117,8 +117,8 @@ namespace A1401
                 }
             }
             // Never let the fallback's own failure hide the sticks the primary path did find.
-            catch (ManagementException) { }
-            catch (UnauthorizedAccessException) { }
+            catch (ManagementException) { }   // best effort: the other query path already gave its answer
+            catch (UnauthorizedAccessException) { }   // best effort: access denied on an optional query path
         }
 
         /// <summary>The disk number Windows booted from, so the fallback never offers it. uint.MaxValue if unknown.</summary>
@@ -140,8 +140,8 @@ namespace A1401
                     }
                 }
             }
-            catch (ManagementException) { }
-            catch (UnauthorizedAccessException) { }
+            catch (ManagementException) { }   // best effort: this lookup is a hint; the caller has a fallback
+            catch (UnauthorizedAccessException) { }   // best effort: access denied on an optional lookup
             return uint.MaxValue;
         }
 
@@ -292,7 +292,7 @@ namespace A1401
             finally
             {
                 // a leftover script is a few harmless bytes; it must never turn a finished format into an error
-                try { File.Delete(sp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                try { File.Delete(sp); } catch (IOException) { } catch (UnauthorizedAccessException) { }   // best effort: a leftover scratch file is harmless
             }
         }
 

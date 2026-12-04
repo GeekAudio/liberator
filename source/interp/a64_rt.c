@@ -1,14 +1,15 @@
 // a64_rt.c — the interpreter's runtime entry: what a lookup miss falls through to.
-// // RUNG 1 OF UNIVERSAL-27-PLAN.md, LANDED. Before this, a dispatch to an address with no translated
-// function aborted the process ("__arm2x86_dispatch: no entry for 0x…"), so a single function abi_scan
-// missed, or a jump into the middle of one, killed the app. Now that address is EXECUTED: a64_step runs
-// the arm64 in place, over an explicit register file, until the frame returns.
+//
+// RUNG 1 OF UNIVERSAL-27-PLAN.md, LANDED. Before this, a dispatch to an address with no translated
+//    function aborted the process ("__arm2x86_dispatch: no entry for 0x…"), so a single function abi_scan
+//    missed, or a jump into the middle of one, killed the app. Now that address is EXECUTED: a64_step runs
+//    the arm64 in place, over an explicit register file, until the frame returns.
 // The arm64 images are mapped at their own vmaddrs (shim_comp.c maps every segment MAP_FIXED), so reading
-// the instruction at an arm64 address is a plain load — no decoding of the image is needed here.
+//    the instruction at an arm64 address is a plain load — no decoding of the image is needed here.
 // IT REFUSES RATHER THAN IMPROVISES. Leaving the translated images, an unimplemented encoding, a trap, or
-// running past the instruction budget all return a reason code, and the caller reports that instead of
-// pretending the call happened. The whole value of the rung is that "we could not do this" stays
-// distinguishable from "we did it wrong".
+//    running past the instruction budget all return a reason code, and the caller reports that instead of
+//    pretending the call happened. The whole value of the rung is that "we could not do this" stays
+//    distinguishable from "we did it wrong".
 #include "a64i.h"
 #include "a64_cache.h"
 #include <stdio.h>
@@ -25,7 +26,7 @@ extern unsigned long a2x_alias_delta;
 /* one instruction word at pc, through the read-only alias when the page is sealed (B23b: 2 = unsealed, read live) */
 static inline uint32_t a64_fetch(unsigned long pc) {
     unsigned long f = pc;
-    if (a2x_pg_sealed && f - 0x100000000UL < 0x80000000UL && a2x_pg_sealed[(f - 0x100000000UL) >> 12] == 1) f += a2x_alias_delta;
+    if (a2x_pg_sealed && f - 0x100000000UL < 0x260000000UL && a2x_pg_sealed[(f - 0x100000000UL) >> 12] == 1) f += a2x_alias_delta;   /* host.c A2X_GUEST_LEN */
     uint32_t w; memcpy(&w, (const void *)(uintptr_t)f, 4); return w;
 }
 extern __thread unsigned long __arm_sp;
@@ -43,7 +44,7 @@ extern int __arm2x86_sig_door(const char *, unsigned long, unsigned long *, unsi
 
 /* WHERE THE INTERPRETER IS RIGHT NOW. A fault inside interpreted code arrives as a SIGSEGV or SIGBUS with
       an x86 pc inside the interpreter, which says nothing about WHICH guest instruction did it — and lldb
-      cannot attach over ssh here. One store per step buys a crash report that names the guest address. */
+      a debugger cannot attach in this environment. One store per step buys a crash report that names the guest address. */
 __thread unsigned long a64_cur_pc;
 __thread uint32_t a64_cur_insn;
 __thread const a64 *a64_cur_state;      /* the registers a crash report needs to name a cause */
@@ -54,7 +55,7 @@ __thread const a64 *a64_cur_state;      /* the registers a crash report needs to
       accident faults loudly instead of executing something. */
 /* THE OUTERMOST RETURN ADDRESS, AND IT MUST SURVIVE AN arm64e AUT CHECK.
       We enter the guest with x30 = this value so a `ret` to it means "the frame we were asked to run has
-      returned".  BUT THE OLD VALUE 0xdead5a2c0000beef MADE EVERY arm64e APP TRAP IN ITS OWN ENTRY
+      returned". BUT THE OLD VALUE 0xdead5a2c0000beef MADE EVERY arm64e APP TRAP IN ITS OWN ENTRY
       FUNCTION. Measured on Chess, 121 steps in, at 0x1000020dc:
 
           autibsp                      ; authenticate LR with the B key
@@ -72,7 +73,7 @@ __thread const a64 *a64_cur_state;      /* the registers a crash report needs to
       loudly instead of executing. Keep the top 16 bits zero in any future value. */
 #define A64_RET_SENTINEL 0x0000dead5a2cbeefULL
 
-/* a sane ceiling.  Not a timeout: a bound that REPORTS. An interpreted loop that never exits would
+/* a sane ceiling. Not a timeout: a bound that REPORTS. An interpreted loop that never exits would
    otherwise hang the app with no line in the log saying where. */
 #define A64_MAX_STEPS 400000000ULL
 
@@ -103,7 +104,7 @@ static unsigned long long a64_max_steps(void) {
       insert gives Automator 3/3 and Image Playground 0/3.
     x0-x7 are CALLER-SAVED on arm64, so a value in x6 the guest has not written since the last call
       boundary cannot be an argument to this call. That is the discriminator, and it needs no signature.
-    DO NOT IMPLEMENT THIS BY POISONING THE REGISTERS. Tried: Automator 3/3 -> 0/3, Console 2/3 ->
+    DO NOT IMPLEMENT THIS BY POISONING THE REGISTERS. Tried Automator 3/3 -> 0/3, Console 2/3 ->
       0/3. A sentinel in a register the guest can still read is a change to the program, not a measurement
       of it. These shadows are invisible to the guest. */
 static inline void a64_mark_argregs(unsigned long *s6, unsigned long *s7, a64 *st) {
@@ -154,7 +155,7 @@ static void a2x_slots_init(void) {
     /* ON BY DEFAULT: the whole system runs on slots. The kill switch is a file on the writable volume (the system
           volume is sealed read-only at every start on 27, and a launchd child gets no environment of ours):
           /Library/NullMoth/a2x/slots holds words, read in order, the last that applies wins:
-            off  every program off on  every program on -<name>  this program off +<name>  this program on
+            off  every program off · on  every program on · -<name>  this program off · +<name>  this program on
           ARM2X86_SLOTS=0/1 in the environment overrides the file (tests). A file that cannot be read = on. */
     int on = 1, file_learn = -1, file_opt = -1;
     if (e) on = atoi(e) > 0;
@@ -257,7 +258,7 @@ extern int __arm2x86_sig_applies(const char *name);
 struct a64_door {
     unsigned long tgt; unsigned gen;
     const char *nm;
-    unsigned char chk, rf, swift, sigok, flags;      /* flags: 1 va_list 2 CFGregorianDate 4 variadic */
+    unsigned char chk, rf, swift, sigok, flags;      /* flags: 1 va_list · 2 CFGregorianDate · 4 variadic */
     signed char vnf;                                  /* fixed int args of a prologue-detected C variadic, -1 none */
     unsigned char sret;                               /* takes an indirect result: x8 goes to rdi (vararg.c) */
 };
@@ -272,7 +273,7 @@ static pthread_mutex_t g_doorm = PTHREAD_MUTEX_INITIALIZER;
    slot is put back as it came in"). A thrown error is a heap box, never an address on the native stack; that is
    what a callee which did not preserve r12 (an async suspend/resume point, a coroutine switch) leaves behind.
    ARM2X86_TRACE_X21=1 prints every call whose r12 came back different, with the verdict. */
-/* r14k: the large stack a deep chain moves to; see __arm2x86_interp_run. Read by the swifterror test below. */
+/* the large stack a deep chain moves to; see __arm2x86_interp_run. Read by the swifterror test below. */
 static __thread unsigned long a2x_bs_lo, a2x_bs_hi, a2x_th_lo;
 static int a64_on_native_stack(unsigned long a) {
     if (a2x_bs_lo && a >= a2x_bs_lo && a < a2x_bs_hi) return 1;
@@ -311,9 +312,13 @@ static int door_swift(const char *nm) {
 static void door_fill(unsigned long tgt, unsigned gen, struct a64_door *d) {
     const char *nm = a64_native_name(tgt);
     d->tgt = tgt; d->gen = gen; d->nm = nm;
-    d->chk = nm && (!strcmp(nm, "__chkstk_darwin") || !strcmp(nm, "___chkstk_darwin"));
+    /* libsystem_pthread exports the probe under a second name at the same address, _thread_chkstk_darwin,
+          and a cache-built image binds that one: any name ending in chkstk_darwin is the probe */
+    d->chk = nm && strstr(nm, "chkstk_darwin") && !strcmp(strstr(nm, "chkstk_darwin"), "chkstk_darwin");
     d->rf = a64_is_rf_callee(tgt) ? 1 : 0;
     d->flags = nm ? (unsigned char)a64_door_flags(nm) : 0;
+    { extern int a64_native_return_is_u8(const char *);     /* looked up once per target, not once per call */
+      if (nm && a64_native_return_is_u8(nm)) d->flags |= 8; }
     /* an rf callee (CGRectInset and the other by-value geometry) never reaches the sig door; asking would only print
        a false "sigdb cannot type" refusal for a call a register-file handler already places correctly */
     d->sigok = (nm && !d->rf) ? (unsigned char)__arm2x86_sig_applies(nm) : 0;
@@ -344,7 +349,7 @@ static void door_get(unsigned long tgt, struct a64_door *out) {
 }
 
 /* xs: x0..x30 then sp (32 slots). vs: v0..v31 (32 x 16 bytes). Both are the IR entry's own allocas. */
-/* r14k: A DEEP NATIVE-TO-GUEST CHAIN OVERFLOWED A WORKER STACK AND THE PROCESS VANISHED WITH NO REPORT.
+/* A DEEP NATIVE-TO-GUEST CHAIN OVERFLOWED A WORKER STACK AND THE PROCESS VANISHED WITH NO REPORT.
       A native call into a guest function nests a signal frame and an interpreter run on the caller's own stack, about 7 KB per
       level against what the same arm64 frames would cost. Worker threads have 512 KB. Measured: WallpaperAgent logged LOW-STACK
       91,784 bytes left at fault depth 60 and launchd restarted it at once with no fault block (no stack left to report on); the
@@ -379,7 +384,7 @@ static void a2x_bs_key_make(void) { (void)pthread_key_create(&a2x_bs_key, a2x_bs
       recovered in the fault handler fell back to reporting the ORIGINAL native fault — mds on the 27.2 box: "SIGBUS at
       guest pc 0x0, faulting address 0x100014ff8 ... A DIFFERENT THREAD", read as a missing libxpc trampoline, when the
       block had run 124 instructions and reached MDSAssert's brk #1 at 0x100015194 (listener got "Connection invalid").
-    arm64 truth, measured natively on an M4 (c6/xl oracle): brk -> SIGTRAP (rc 133); udf is SIGILL (132). One
+    arm64 truth, measured natively on an arm64 Mac (c6/xl oracle): brk -> SIGTRAP (rc 133); udf is SIGILL (132). One
       line names the guest pc, insn and registers; then the signal goes to its default action, as on the real chip.
     HLT (also A64_BRK in the decoder) keeps the old RT_TRAP path. */
 #include <signal.h>
@@ -435,6 +440,15 @@ int __arm2x86_interp_run(unsigned long target, unsigned long *xs, unsigned char 
         pthread_once(&a2x_bs_once, a2x_bs_key_make);
         (void)pthread_setspecific(a2x_bs_key, m);
         a2x_bs_lo = (unsigned long)m; a2x_bs_hi = a2x_bs_lo + A2X_BS_LEN;
+#if !A2X_SHIP
+        static int said;
+        if (!said) {
+            said = 1;
+            char b[96];
+            int n = snprintf(b, sizeof b, "[host] deep chain moved to a large stack, pid %d\n", (int)getpid());
+            ssize_t ig = write(2, b, (size_t)(n < (int)sizeof b ? n : (int)sizeof b - 1)); (void)ig;
+        }
+#endif
     }
     return a2x_call_on_stack(a2x_interp_run_here, target, xs, vs, (a2x_bs_hi - 64) & ~15ul);
 }
@@ -502,11 +516,11 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
     const long long tsteps_l = tsteps;
     /* THE DECODE CACHE (a64_cache.c). A hit skips the text-range check, the seal lookup, the fetch, the
           op0 table and the group's decode: one index, one compare, one call into the same exec a64_step would run.
- an entry exists only for a pc that passed the text check when it was filled, and the text only grows;
- a fault inside a cached instruction still names it exactly: s.pc is that instruction's address until its
+          · an entry exists only for a pc that passed the text check when it was filled, and the text only grows;
+          · a fault inside a cached instruction still names it exactly: s.pc is that instruction's address until its
             exec returns, and host.c a2x_report_pc() reads the published state (no per-instruction TLS store here);
- a64_cur_pc/insn are written where control leaves for native code or a syscall, as the call site;
- after every return from native code (repub) the state is re-published and the epoch re-read, so a code
+          · a64_cur_pc/insn are written where control leaves for native code or a syscall, as the call site;
+          · after every return from native code (repub) the state is re-published and the epoch re-read, so a code
             change made while we were out (a late image load, a guest IC IVAU) orphans every older entry.
         ARM2X86_NO_ICACHE=1 runs the old path (the A/B switch and the kill switch), and so does the step trace. */
     /* ARM2X86_INTERP_WATCH="pc,pc,..." (or /usr/libexec/a2x/watch = "progname pc pc ...", for a
@@ -567,7 +581,7 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
 #endif
         if (ct) {
             if (__builtin_expect(repub, 0)) {
-                /* MEASURED: re-reading the epoch through a64c_epoch() (a call and two TLS reads) after EVERY
+                /* MEASURED re-reading the epoch through a64c_epoch() (a call and two TLS reads) after EVERY
                       native return cost msg +18%, strlen +13% under Rosetta. The generation is one global load; the
                       epoch only needs re-reading when it moved (a nested run moves this thread's epoch only then). */
                 a64_cur_state = &s;
@@ -587,7 +601,7 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
             a64_cur_pc = s.pc; a64_cur_insn = insn; a64_cur_state = &s;
             /* ARM2X86_INTERP_STEPS=N prints the first N instructions with the registers a fault would name.
                   A SIGSEGV inside interpreted code kills the process with no line of ours in the log, and lldb
-                  cannot attach over ssh here — so the trace is the instrument. */
+                  a debugger cannot attach in this environment — so the trace is the instrument. */
             if ((long long)steps <= tsteps_l)
                 fprintf(a2x_errf(), "[step %4llu] 0x%lx  %08x  x0=%lx x1=%lx x16=%lx sp=%lx lr=%lx\n",
                         steps, s.pc, insn, s.x[0], s.x[1], s.x[16], s.sp, s.x[30]);
@@ -644,6 +658,13 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                 struct a64_door dd;
                 door_get(tgt, &dd);
                 const char *nm = dd.nm;
+#if !A2X_SHIP
+                { static int tr = -1; if (tr < 0) tr = A2X_DBGENV("ARM2X86_TRACE_NCALLS") ? 1 : 0;
+                  if (tr && nm && strncmp(nm, "objc_", 5) && strncmp(nm, "swift_", 6) && strncmp(nm, "_objc_", 6)) {
+                      char tb[256]; int tn = snprintf(tb, sizeof tb, "[ncall] %s %#lx %#lx %#lx lr %#lx\n", nm, s.x[0], s.x[1], s.x[2], s.x[30]);
+                      if (strstr(nm, "getFunctionReplacement") && s.x[0]) tn = snprintf(tb, sizeof tb, "[ncall] %s slot %#lx holds %#lx cur %#lx\n", nm, s.x[0], *(unsigned long *)s.x[0], s.x[1]);
+                      ssize_t ig = write(2, tb, (size_t)tn); (void)ig; } }
+#endif
                 /* a guest cleanup pad ends in _Unwind_Resume: the next guest landing pad, not libunwind */
                 if (a2x_eh_is_resume(tgt) && a2x_eh_resume(&s)) { ncalls++; continue; }
                 /* The ARM stack probe takes its byte count in x9 and preserves
@@ -694,7 +715,7 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                           either in the PAIR x0:x1 (up to 16 bytes) or as an HFA in v0-v3 — and this read
                           back only x0 and v0, so three quarters of every struct return was whatever the
                           caller's registers already held.
-                        MEASURED: NSInsetRect({11,22,33,44}, 1, 2) came back 12 22 33 44. The x WAS
+                        MEASURED NSInsetRect({11,22,33,44}, 1, 2) came back 12 22 33 44. The x WAS
                           inset correctly, which is the tell — the handler ran and was right, and then y, w
                           and h arrived as the guest's own untouched input. Seen from the other end, every
                           objc_msgSend returning NSRect/CGRect/CGSize/NSRange loses its last three fields:
@@ -762,7 +783,7 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                       C-convention helper that merely lives in a Swift library — __swift_memcpy40_8,
                       __swift_closure_destructor — is not mangled, and correctly takes the C door. */
                 extern void __arm2x86_swift_door(unsigned long, unsigned long *, unsigned char *,
-                                                 unsigned long, unsigned long);
+                                                 unsigned long, unsigned long, unsigned long *);
                 /* the mangling / key-path / swiftasync tests are a function of the name: door_swift() */
                 int swiftcall = dd.swift;
                 if (!nm) {
@@ -775,6 +796,15 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                 if (swiftcall) {
                     /* 8 = x7 was written for this call, 7 = x6 was, 6 = neither */
                     unsigned long nint = (s.argw & 2) ? 8 : ((s.argw & 1) ? 7 : 6); (void)a64_s6; (void)a64_s7;
+                    /* A nil Optional<Data> passed directly in registers: translated code writes it as (0, 0xf0 in
+                       the top byte), the native callee tests for 0xff (see a2x_dnil_tag in vararg.c). Only a callee
+                       whose mangled name takes an optional Data is touched, and only that exact register pair. */
+                    if (nm) {
+                        for (unsigned long di = 0; di + 1 < nint; di++)
+                            if (xs2[di] == 0 && (xs2[di + 1] & 0x3fffffffffffffffUL) == 0x3000000000000000UL && strstr(nm, "Data") && strstr(nm, "Sg")) {
+                                xs2[di + 1] |= 0x0f00000000000000UL; di++;   /* 0xf0/0xb0/0x70/0x30: nil at depth 1-4 */
+                            }
+                    }
                     /* ARM2X86_TRACE_SWIFTDOOR=<text>: log every named native Swift call whose mangled name contains
                        <text> (empty = all), with the register count this door chose and the first stack words. The
                        count is inferred from which of x6/x7 the guest wrote, so a wrong count shows here as an
@@ -790,14 +820,44 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                     extern int a2x_swift_stack_prepare(const char *, unsigned long, const unsigned long *,
                                                        const unsigned char *, unsigned long, unsigned char *);
                     _Alignas(16) unsigned char native_stack[512];
+                    unsigned long dpop = 0;   /* bytes the native callee popped off the x86 stack (callee-pop swifttailcc) */
+                    int dprep = 0;
                     extern int a2x_stk_relay(unsigned long, unsigned long, unsigned long *, int);
-                    if (nm && a2x_swift_stack_prepare(nm, tgt, xs2, (unsigned char *)s.v, s.sp, native_stack))
-                        __arm2x86_swift_door(tgt, xs2, (unsigned char *)s.v, (unsigned long)native_stack, 6);
+                    if (nm && (dprep = a2x_swift_stack_prepare(nm, tgt, xs2, (unsigned char *)s.v, s.sp, native_stack)))
+                        __arm2x86_swift_door(tgt, xs2, (unsigned char *)s.v, (unsigned long)native_stack, 6, &dpop);
                     /* the signature could not be sized: the caller's own stores say how it packed the arguments */
                     else if (a2x_stk_relay(s.x[30], s.sp, (unsigned long *)(void *)native_stack, 64))
-                        __arm2x86_swift_door(tgt, xs2, (unsigned char *)s.v, (unsigned long)native_stack, nint);
+                        __arm2x86_swift_door(tgt, xs2, (unsigned char *)s.v, (unsigned long)native_stack, nint, &dpop);
                     else
-                        __arm2x86_swift_door(tgt, xs2, (unsigned char *)s.v, s.sp, nint);
+                        __arm2x86_swift_door(tgt, xs2, (unsigned char *)s.v, s.sp, nint, &dpop);
+                    /* A NATIVE SWIFTTAILCC CALLEE POPS ITS STACK ARGUMENTS, so the guest's sp must move too.
+                          x86-64 pops an area that is 8 mod 16 (the return address makes it 16): the arm64 words plus
+                          x6/x7 when they were stack words here. arm64 pops its area rounded to 16. Without this the
+                          guest frame that tail-called the native function returned with sp 16 low instead of 16
+                          high ("guest sp moved by -16"), the trampoline popped 8 for it instead of 0x28 and the job
+                          runner returned to 0: sharingd exit 139 on every launch, no AirDrop/Handoff. A call that
+                          pops nothing (every plain swiftcc call: dpop 0, an async callee: 8) changes nothing. */
+                    if (dpop > 8 && dpop < 512) {
+                        /* x86 popped xw words (odd: the area is 8 mod 16), x6/x7 among them when they went on the stack */
+                        unsigned long xw = dpop / 8, ext = dprep ? 0 : nint - 6, apop = 0;
+                        const unsigned int *nx = (const unsigned int *)(uintptr_t)s.x[30];
+                        if (ev == A64_CALL && nx && (nx[0] & 0xffc003ffu) == 0xd10003ffu)
+                            apop = (nx[0] >> 10) & 0xfff;                  /* bl; sub sp, sp, #N: the caller says N */
+                        else if (xw > ext && (dprep || nint >= 8))
+                            apop = ((xw - ext) * 8 + 15) & ~15UL;          /* tail call: no padding word assumed */
+                        /* nint < 8 without a sized signature: the guest left x6/x7 unwritten, so every argument went
+                           in a register and the arm64 stack carried none - there is nothing for the guest to pop.
+                           The door's measurement is not the callee's argument area then: swift_task_switch
+                           (4 register arguments) runs the job it switches to before it returns, and the door read
+                           0x28 off that. Moving the guest sp by it put Podcasts' async frame 48 bytes high and its
+                           job runner returned into the stack (SIGBUS at a stack address, every launch). */
+                        static int dshown, dtr = -1;
+                        if (dtr < 0) dtr = A2X_DBGENV("ARM2X86_TRACE_DPOP") ? 1 : 0;
+                        if (dtr && dshown < 8) { dshown++;
+                            fprintf(a2x_errf(), "[dpop] %s popped 0x%lx x86 bytes, nint %lu %s -> guest sp +0x%lx\n",
+                                    nm ? nm : "?", dpop, nint, ev == A64_CALL ? "call" : "tail", apop); }
+                        if (apop <= 256) s.sp += apop;
+                    }
                     s.x[21] = a64_swifterr_out(nm, tgt, s.x[21], xs2[21]);   /* the error swiftcc returns in x21 */
                     s.x[2] = xs2[2]; s.x[3] = xs2[3];   /* the 3rd and 4th return registers (rcx, r8) */
                 } else {
@@ -826,12 +886,14 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                     int ncth = __arm2x86_eh_guard((void *)ncall, &nceo, tgt, (unsigned long)xs2, (unsigned long)s.v, call_sp, 0);
                     a2x_eh_pop(&s);
                     if (ncth) { if (!a2x_eh_land(&s, (void *)nceo)) a2x_eh_fatal((void *)nceo); ncalls++; continue; }
-                    extern int a64_native_return_is_u8(const char *);
-                    if (a64_native_return_is_u8(nm)) xs2[0] &= 0xff;
                 }
                 ncalls++;
                 s.x[0] = xs2[0]; s.x[1] = xs2[1];
-                if (dd.flags & 8) s.x[0] &= 0xff;   /* an 8-bit return: bits 8..63 of rax are undefined (vararg.c) */
+                if (dd.flags & 8) s.x[0] &= 0xff;
+#if !A2X_SHIP
+                { static int nrt = -1; if (nrt < 0) nrt = getenv("ARM2X86_TRACE_NCALLS") ? 1 : 0;
+                  if (nrt && nm && (strstr(nm, "Box") || (strstr(nm, "dynamicCast") && xs2[0] > 0xff))) fprintf(stderr, "[nret] %s x0 %#lx x1 %#lx\n", nm, s.x[0], s.x[1]); }
+#endif   /* an 8-bit return: bits 8..63 of rax are undefined (vararg.c) */
                 a64_mark_argregs(&a64_s6, &a64_s7, &s);
                 if (ev == A64_CALL) { s.pc = s.x[30]; }
                 else {

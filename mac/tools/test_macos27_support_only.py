@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[2] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 fails = 0
@@ -25,7 +26,7 @@ def arm(name, ok, detail=""):
 
 
 setup = (ROOT / "Resources/nullmoth-setup.sh").read_text()
-main = (ROOT / "Sources/main.swift").read_text()
+main = read_swift(ROOT / "Sources/main.swift")
 appjs = (ROOT / "Resources/app.js").read_text()
 build = (ROOT / "build.sh").read_text()
 
@@ -125,7 +126,7 @@ print("files=" + ReachedDesktop.driverFiles.joined(separator: "|"))
 with tempfile.TemporaryDirectory() as home:
     d = pathlib.Path(home)
     (d / "main.swift").write_text(stubs + checks)
-    c = subprocess.run(["xcrun", "swiftc", "-Onone", str(ROOT / "Sources/ReachedDesktop.swift"), str(d / "main.swift"),
+    c = subprocess.run(["xcrun", "swiftc", "-Onone", str(ROOT / "Sources/ReachedDesktop.swift"), str(ROOT / "Sources/ReachedDesktopHardware.swift"), str(ROOT / "Sources/StateFile.swift"), str(ROOT / "Sources/SoftFail.swift"), str(d / "main.swift"),
                         "-o", str(d / "t")], capture_output=True, text=True, timeout=600)
     out = subprocess.run([str(d / "t")], capture_output=True, text=True, timeout=60,
                          env={"HOME": str(d), "PATH": "/usr/bin:/bin"}).stdout if c.returncode == 0 else c.stderr

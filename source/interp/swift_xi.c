@@ -3,15 +3,15 @@
  * reuses: sl_display.c (same copy-on-write protect, patch, restore in this process only; Apple's files stay stock).
  * new-because: no existing host piece corrects a Swift enum tag; the difference sits in compiled Swift ABI, not in any import.
  *
- * The difference, seen by compiling one Swift source for both architectures: a heap reference's spare values are index << 1
+ * THE DIFFERENCE, measured with one Swift source on both architectures: a heap reference's spare values are index << 1
  * on x86_64 (bit 0 is reserved for tagged pointers) and plain index on arm64. T?.none is index 0 and matches. T??.none is word 1
  * on arm64 and word 2 on x86_64. Native code reads word 1 as a real pointer, so Control Center died on address 0x11 comparing a
  * Text whose modifiers array was the word 1.
- * The fix: every Optional in the process shares one get witness and one enum tag witness (checked on Int, String, Bool, Text,
+ * THE FIX: every Optional in the process shares one get witness and one enum tag witness (measured on Int, String, Bool, Text,
  * nested Text and ModifiedContent). Each starts with a 16-byte thunk, which now comes here first. A word that is below 2^31 and
  * odd in a heap reference's spare-value slot cannot be a valid reference, so it is an arm64 index, and the native witness reads a
  * private copy holding index << 1. The value itself is never written: guest code still reads what it wrote.
- * Not covered: an even small word is ambiguous (arm64 index 2 reads as x86_64 index 1, which is T??.none read for T???.none and
+ * NOT COVERED: an even small word is ambiguous (arm64 index 2 reads as x86_64 index 1, which is T??.none read for T???.none and
  * stays a none); native concrete code that inlines its own tag test; a value native code writes and guest code then reads.
  */
 #include <dlfcn.h>
@@ -160,7 +160,7 @@ void a2x_swiftxi_arm(void) {
 }
 
 #ifdef SWIFTXI_SELFTEST
-/* Run natively on the guest: the same types and words before and after arming, with the guard checked in both directions. */
+/* Run natively on the guest: the same types and words before and after arming, with the guard measured in both directions. */
 static int fails;
 static void arm(const char *name, unsigned got, unsigned want) {
     printf("%s  %s: got %u want %u\n", got == want ? "ok  " : "FAIL", name, got, want);

@@ -1,6 +1,8 @@
 """The Windows window exposes the 2.9 engine options: the full macOS installer (fetched and checked before the stick is erased,
 refused on a stick under 32 GB), the user's own USB port map, and the notices for settings taken from known machines.
 The C# is built elsewhere; these arms pin the wiring to the engine's own command lines."""
+import sys as _sys, os as _os
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import pathlib
 import re
 import unittest
@@ -8,7 +10,7 @@ import unittest
 from p1401 import fullinstaller
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SRC = (ROOT / "windows/App/MainForm.cs").read_text(encoding="utf-8")
+SRC = __import__("winsrc").main_form()
 
 
 class WindowsOptions(unittest.TestCase):
@@ -50,7 +52,7 @@ class WindowsOptions(unittest.TestCase):
         self.assertIn('--external-target', SRC)
         self.assertIn('--new-identity', SRC)
         self.assertIn('args += " --recovery-dir " + Engine.Q(recoveryDir)', SRC)
-        self.assertIn("Show(disks, refresh, armApps, fullInstaller, recoveryPick, bar, log)", SRC)
+        self.assertIn("Show(disks, refresh, saveZip, armApps, fullInstaller, recoveryPick, bar, log)", SRC)
         for text in ("emulated NVRAM", "not behind Intel VMD or RAID", "belongs to an organization", "BaseSystem.chunklist"):
             self.assertIn(text, SRC)
 

@@ -1,5 +1,7 @@
 """The Windows window's storage step: the plan joins the summary, Prepare / Finish / Undo call `p1401 storage-prep`, and the
 buttons follow whether Prepare has run (its state file). The C# is built elsewhere; these arms pin it to the engine."""
+import sys as _sys, os as _os
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import json
 import pathlib
 import re
@@ -8,7 +10,7 @@ import unittest
 from p1401 import storage_prep
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SRC = (ROOT / "windows/App/MainForm.cs").read_text(encoding="utf-8")
+SRC = __import__("winsrc").main_form()
 MAIN = (ROOT / "p1401/__main__.py").read_text()
 
 

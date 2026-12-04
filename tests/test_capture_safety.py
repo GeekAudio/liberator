@@ -36,7 +36,7 @@ class CaptureSafety(unittest.TestCase):
 
     def test_real_isolated_worker_protocol(self):
         result = hc._bounded_native()
-        self.assertEqual(set(result), {'cpu_topology', 'device_map', 'nvidia'})
+        self.assertEqual(set(result), {'cpu_topology', 'device_map', 'input_facts', 'nvidia'})
         self.assertIn('devices', result['nvidia'])
         self.assertNotIn('traceback', json.dumps(result).lower())
 

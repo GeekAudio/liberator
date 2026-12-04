@@ -86,7 +86,7 @@ for f in /Library/NullMoth/kexts /Library/NullMoth/driver-version /Library/NullM
 done
 REMOVING=1
 for k in $KEXTS; do rm -rf "$EXT/$k.kext" || die "cannot remove $k"; done
-for b in NVMTLDriver.bundle NVIDIAShared.bundle nvmtl nvmtl-allow.txt; do rm -rf "$GB/$b" || die "cannot remove $b"; done
+for b in NVMTLDriver.bundle NVIDIAShared.bundle nvmtl nvmtl-allow.txt; do rm -rf "${GB:?}/$b" || die "cannot remove $b"; done
 # the optional Safari copy (package/safari_gpu_copy.sh), if one was made
 [ ! -f "$(dirname "$0")/safari_gpu_copy.sh" ] || /bin/bash "$(dirname "$0")/safari_gpu_copy.sh" remove || true
 rm -rf /Library/NullMoth/kexts /Library/NullMoth/nvfw /Library/NullMoth/licenses /Library/NullMoth/dlss /Library/NullMoth/driver-version /Library/NullMoth/update-pending /Library/LaunchDaemons/com.nullmoth.osupdate.plist || die "cannot remove the cached driver or update switcher"
@@ -126,5 +126,11 @@ if [ -f "$KC" ]; then
   printf '%s\n' "$FINAL_INS" | grep -Eq 'com\.nullmoth|org\.hackintosh\.experimental\.NVPrimarySelector' && die "the kernel collection still lists the NVIDIA driver or selector"
 fi
 REMOVING=0
+# State the installer and its start-up jobs write that no rollback needs: the recorded macOS major, the "previous driver
+# restored" marker, the two job logs, and the boot guard's WindowServer loop counter in NVRAM. Left behind they made a
+# removed driver look half installed. Never touched: /Library/NullMoth/backup-* (the pre-install copies the user may still
+# want) and gpu-userland (another product's drivers).
+rm -f /Library/NullMoth/os-major /Library/NullMoth/driver-restored /Library/NullMoth/bootguard.log /Library/NullMoth/lastgood.log
+nvram -d 7C436110-AB2A-4BBB-A880-FE41995C9F82:nullmoth-ws-loop 2>/dev/null || true
 rm -rf "$RB"
 echo "Driver removed. Reboot now: sudo shutdown -r now"

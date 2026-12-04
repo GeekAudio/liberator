@@ -33,12 +33,25 @@ class Licenses(unittest.TestCase):
 
     def test_a_new_project_must_be_permissive_or_copyleft(self):
         bad = [k for k, e in licenses.table()["projects"].items()
-               if e["class"] not in licenses.ADMITTED and not e.get("grandfathered") and not e.get("refused")]
+               if e["class"] not in licenses.ADMITTED and not e.get("grandfathered") and not e.get("refused")
+               and not e.get("fetch_only")]
         self.assertEqual(bad, [], "only grandfathered projects may be none, restricted or tool-payload")
 
     def test_the_shipped_manifest_hosts_nothing_its_licence_forbids(self):
         refused = {u: licenses.hostable(u)[1] for u in self.manifest if not licenses.hostable(u)[0]}
-        self.assertEqual(refused, {}, "rerun tools/record_mirror.py; it leaves these out")
+        self.assertEqual(refused, {}, "rerun tools/build/record_mirror.py; it leaves these out")
+
+    def test_appleigc_is_gpl_not_none(self):
+        # The kext's igc/*.c files carry an SPDX GPL-2.0 header; the repo has no LICENSE file, which once read as "none".
+        e = licenses.project("SongXiaoXi/AppleIGC")[1]
+        self.assertEqual((e["license"], e["class"]), ("GPL-2.0", "copyleft"))
+        self.assertFalse(e.get("grandfathered"))
+        comp = json.load(open(os.path.join(os.path.dirname(licenses.__file__), "components.json")))
+        rows = [r for r in comp["components"] if r["name"] == "AppleIGC"] if isinstance(comp, dict) else []
+        self.assertTrue(rows, "AppleIGC row not found in components.json")
+        self.assertEqual({r["spdx"] for r in rows}, {"GPL-2.0"})
+        # negative control: the old entry is exactly what the check above refuses
+        self.assertNotEqual(("none", "none"), (e["license"], e["class"]))
 
     def test_every_hosted_copyleft_binary_has_its_source_beside_it(self):
         alone = [u for u in self.manifest if (licenses.hostable(u)[2] or "") and licenses.hostable(u)[2] not in self.manifest]

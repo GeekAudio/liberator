@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import sys
 import unittest
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[1] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 T = (ROOT / "mac/Resources/nullmoth-setup.sh").read_text()
@@ -204,7 +205,7 @@ class Experimental(unittest.TestCase):
 
 class Wiring(unittest.TestCase):
     def test_the_app_sends_only_the_catalog_and_reads_the_record(self):
-        swift = (ROOT / "mac/Sources/main.swift").read_text()
+        swift = read_swift(ROOT / "mac/Sources/main.swift")
         self.assertIn('Experimental.argument(b["items"])', swift)
         self.assertIn('"--experimental", list', swift)
         self.assertIn("experimentalOn", swift)

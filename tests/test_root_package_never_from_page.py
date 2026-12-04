@@ -4,9 +4,10 @@ tested in mac/tests/package_pin (Swift)."""
 import pathlib
 import re
 import unittest
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[1] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-MAIN = (ROOT / "mac/Sources/main.swift").read_text()
+MAIN = read_swift(ROOT / "mac/Sources/main.swift")
 PIN = (ROOT / "mac/Sources/PackagePin.swift").read_text()
 
 

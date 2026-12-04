@@ -1,36 +1,36 @@
-// sig_door.c — the typed door: a native call placed from the callee's real signature, not from a fixed shape.
+// sig_door.c — the TYPED door: a native call placed from the callee's real signature, not from a fixed shape.
 //
-// Why a third door. native_door.ll carries one shape for every native callee the host has ever seen:
+// WHY A THIRD DOOR. native_door.ll carries ONE shape for every native callee the host has ever seen:
 //    x0-x7 as eight integers, v0-v7 as eight doubles, 16 words blind-copied off the arm64 stack, and a
 //    return of {rax, rdx, xmm0, xmm1}. That is right for scalar arguments with an integer or double result
-//    and it is wrong, silently, for the rest — and "silently" is the expensive part, because the call
+//    and it is WRONG, silently, for the rest — and "silently" is the part that costs days, because the call
 //    returns, the program continues, and the wrong value surfaces somewhere else.
 //    The per-app translator never guessed: sigdb.json holds clang's own declaration for every import and
 //    arm2x86.py:bind() emits a call with the real C types. The host has no compiler at run time, so it
-//    reuses the data (sig_table.h, generated from sigdb.json by mksigtable.py)
+//    reuses the DATA (sig_table.h, generated from sigdb.json by interp/agents/native-door/mksigtable.py)
 //    and lets libffi do the x86-64 classification it was written for. libffi is already linked and
-//    objc_bridge.c places every non-trivial message send through it.
+//    objc_bridge.c has placed every non-trivial message send through it.
 //
-// What this closes, counted over the 65 macOS 27 system apps:
-//      · a spilled argument. 14 imported symbols (29 call slots): UCKeyTranslate, DNSServiceRegister,
+// WHAT THIS CLOSES, measured over the 65 macOS 27 system apps (MAP.md § 3):
+//      · a SPILLED argument. 14 imported symbols (29 call slots): UCKeyTranslate, DNSServiceRegister,
 //        CGImageCreate, CCKeyDerivationPBKDF, vm_remap … AAPCS64-Darwin packs an argument past x7/v7 on
-//        the arm64 stack at its natural alignment, so a short or an int there leaves the following words
+//        the arm64 stack at its NATURAL alignment, so a short or an int there leaves the following words
 //        un-aligned with x86's 8-byte slots and the blind 16-word copy shifts everything after it.
-//      · a narrowing return. 118 imported symbols (309 call slots): CFEqual, CFDictionaryContainsKey,
-//        CFBooleanGetValue, CFStringHasPrefix … x86-64 SysV leaves bits 8..63 of rax undefined for a
+//      · a NARROWING return. 118 imported symbols (309 call slots): CFEqual, CFDictionaryContainsKey,
+//        CFBooleanGetValue, CFStringHasPrefix … x86-64 SysV leaves bits 8..63 of rax UNDEFINED for a
 //        Boolean (= unsigned char) return; arm64 callers read w0 whole, because clang emits `cbz w0`. So a
-//        previous computation's leftovers decide the branch. arm2x86.py narrows those, and
-//        the narrowing table is read out of its own NARROW_RET dict, never retyped.
+//        previous computation's leftovers decide the branch. arm2x86.py has narrowed those and
+//        the rule is read out of its own NARROW_RET dict, never retyped.
 //
-// What it refuses, and refusing is the point. No sigdb entry, an 'x' (sigdb could not type a parameter or
+// WHAT IT REFUSES, AND REFUSING IS THE POINT. No sigdb entry, an 'x' (sigdb could not type a parameter or
 //    the return), variadic (vararg.c owns those and solves them from the format string), a spilled argument
 //    with no known size, more than SIG_MAXARGS arguments, or a full plan cache — every one of those returns
 //    0 and the caller takes the existing untyped door, unchanged. Strictly additive: when there is no
 //    signature nothing moves.
 //
-// And a call it cannot type is named, not quietly mis-placed. A callee whose return sigdb marked 'x' may
+// AND A CALL IT CANNOT TYPE IS NAMED, not quietly mis-placed. A callee whose return sigdb marked 'x' may
 //    return a struct larger than 16 bytes: arm64 puts the caller's result buffer in x8, x86-64 puts it in
-//    rdi, which shifts every integer argument by one register. The fixed-shape door runs it anyway and says
+//    rdi, which shifts EVERY integer argument by one register. The fixed-shape door runs it anyway and says
 //    nothing. A64_SIG_X[] (1,766 names) lets this file say the name the first time it sees one.
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,9 +49,9 @@ extern unsigned long __arm2x86_cbarg(unsigned long v);
 #define SIG_PLANS 1024                 /* power of two: the cif cache is masked, not divided */
 #define SIG_NAMED_MAX 64               /* how many untypeable callees get named before the summary line */
 
-/* ARM2X86_SIGDOOR: 0 = off (the untyped door only), unset = only the calls the fixed shape gets wrong,
+/* ARM2X86_SIGDOOR: 0 = off (today's behaviour exactly), unset = only the calls the fixed shape gets wrong,
    all = every symbol sigdb can type.
-   "all" is the proof switch, the same idea as ARM2X86_INTERP_FORCE: by default this door takes 727 of
+    "all" IS THE PROOF SWITCH, the same idea as ARM2X86_INTERP_FORCE: by default this door takes 727 of
       9,581 typed symbols, so on a program that works it would almost never fire and could ship unproven.
       With =all the same binary runs both ways and any difference is this door's. */
 static int sig_mode(void) {
@@ -68,7 +68,7 @@ static int sig_trace(void) {
     return v;
 }
 
-/* The table is binary-searched, so a generator that emitted it out of order would make every entry past
+/* THE TABLE IS BINARY-SEARCHED, so a generator that emitted it out of order would make every entry past
       the first break invisible — a typed door that silently types nothing. mksigtable.py asserts the order
       when it writes the header; this asserts it once at run time, because the header on disk and the header
       this binary was compiled against are not necessarily the same file. */
@@ -107,9 +107,9 @@ int __arm2x86_sig_is_fixed(const char *name) {
     return s && !(s->flags & SIGF_VA);
 }
 
-/* Name the calls that are wrong. Once per symbol, capped, on stderr by default: a known-wrong call that
-      prints nothing is indistinguishable from a correct one, and that is how several of these holes
-      stayed invisible. */
+/* NAME THE CALLS THAT ARE WRONG. Once per symbol, capped, on stderr by default: a known-wrong call that
+      prints nothing is indistinguishable from a correct one, and that is how holes 1, 3 and 5 of this
+      section stayed invisible. See NOTES.md for what each one needs. */
 static void sig_name_untypeable(const char *n) {
     static const char *named[SIG_NAMED_MAX];
     static unsigned nnamed, nsuppressed;
@@ -140,8 +140,8 @@ static void sig_name_untypeable(const char *n) {
 }
 
 /* ── the cif cache ────────────────────────────────────────────────────────────────────────────────────────
-   Keyed on the table row, not on the native address: two stubs can reach one function, and the row is
-      what decides the cif. ffi_prep_cif keeps the ffi_type array pointer, so at[] lives in the cache entry. */
+    Keyed on the TABLE ROW, not on the native address: two stubs can reach one function, and the row is
+      what decides the cif. ffi_prep_cif keeps the ffi_type array pointer, so at[] lives in the plan.      */
 struct sig_plan {
     const struct a64_sig *s;
     ffi_cif cif;
@@ -186,10 +186,10 @@ static struct sig_plan *sig_plan(const struct a64_sig *s) {
     if (!p) { pthread_mutex_unlock(&g_planm); return 0; }
     p->s = s;
     for (unsigned i = 0; i < s->argc; i++)
-        /* Every INTEGER argument is one EIGHTBYTE on x86-64 SysV, whatever its declared width: a `char`
+        /* EVERY INTEGER ARGUMENT IS ONE EIGHTBYTE ON x86-64 SysV, whatever its declared width: a `char`
               parameter occupies a whole register or a whole 8-byte stack slot and the callee reads the low
               bits. So one integer ffi_type is correct for all of them, and `sizes` is needed only on the
-              reading side — the arm64 stack, which packs at natural alignment. */
+              READING side — the arm64 stack, which packs at natural alignment. */
         p->at[i] = s->kinds[i] == 'i' ? &ffi_type_uint64
                  : s->kinds[i] == 'f' ? &ffi_type_float : &ffi_type_double;
     if (ffi_prep_cif(&p->cif, FFI_DEFAULT_ABI, s->argc, sig_rtype(s->ret), p->at) != FFI_OK) {
@@ -202,7 +202,7 @@ static struct sig_plan *sig_plan(const struct a64_sig *s) {
     return p;
 }
 
-/* Can the typed door take this callee at all, from its name alone: the same four early refusals as
+/* CAN THE TYPED DOOR TAKE THIS CALLEE AT ALL, from its name alone: the same four early refusals as
       __arm2x86_sig_door below, in the same order, without the call. The interpreter caches the verdict per
       target address and skips the door when it is 0. The only side effect, naming an untypeable callee, is
       once per symbol already, so running it here (once per target) changes nothing. With the trace on the
@@ -210,7 +210,7 @@ static struct sig_plan *sig_plan(const struct a64_sig *s) {
 /* Foundation.UUID.init(uuid:) takes its uuid_t as sixteen UInt8 arguments. arm64 passes the first eight in w0-w7 and
       packs the other eight into ONE stack word (AAPCS64-Darwin, natural alignment); x86-64 Swift passes each byte in
       its own register or 8-byte stack slot. The fixed-shape door copies the arm64 stack word by word, so byte 8 was
-      right and bytes were whatever sat in the next stack slots: measured on macOS 27 (Mac Pro), every UUID
+      right and bytes 9-15 were whatever sat in the next stack slots: measured on macOS 27, every UUID
       built from bytes read wrong from its tenth byte on, kmutil included ("system kext collection linked against
       5CEE5ECF-B3A4-8213-3C10-915A00A00050" for a collection whose UUID is 5CEE5ECF-B3A4-8213-3CF6-FA40BD3384EB),
       so no auxiliary kernel collection could be linked on macOS 27 itself. Swift's x86-64 convention for this
@@ -219,7 +219,7 @@ static const char SIG_SWIFT_UUID_INIT[] = "$s10Foundation4UUIDV4uuidACs5UInt8V_A
 /* UUID is resilient, so the result is returned through a buffer: x8 on arm64, rax on x86-64. A plain C call
       cannot place rax, and calling it as C handed the callee a stray pointer (kmutil SIGSEGV on macOS 27).
       The Swift door already moves x8 to rax and the context registers, so the bytes are re-laid out for it:
-      x6/x7 as the 7th and 8th arguments, then bytes one per 8-byte stack slot. */
+      x6/x7 as the 7th and 8th arguments, then bytes 8-15 one per 8-byte stack slot. */
 extern void __arm2x86_swift_door(unsigned long tgt, unsigned long *xs, unsigned char *vs, unsigned long asp,
                                  unsigned long nint, unsigned long *popped);
 static int sig_swift_uuid(unsigned long tgt, unsigned long *xs, unsigned char *vs, unsigned long asp) {
@@ -268,7 +268,7 @@ int __arm2x86_sig_door(const char *name, unsigned long tgt, unsigned long *xs, u
     const char *n = name[0] == '_' ? name + 1 : name;
     const struct a64_sig *s = sig_find(n);
     if (!s) {
-        /* not typed. If sigdb refused the type rather than never having seen it, say so once. */
+        /* not typed. If sigdb REFUSED the type rather than never having seen it, say so once. */
         sig_name_untypeable(n);
         if (sig_trace()) fprintf(a2x_errf(), "[sigdoor] %s: no signature, fixed-shape door\n", n);
         return 0;
@@ -316,7 +316,7 @@ int __arm2x86_sig_door(const char *name, unsigned long tgt, unsigned long *xs, u
             unsigned long v;
             if (!spilled) v = xs[ni];
             else {
-                /* Read exactly sz BYTES. The whole reason a spilled argument needs its size is that
+                /* READ EXACTLY sz BYTES. The whole reason a spilled argument needs its size is that
                       arm64 packed it at natural alignment: reading 8 bytes for a `short` would also
                       swallow the next argument and leave every one after it off by its own width. */
                 uint64_t w = 0;
@@ -361,8 +361,8 @@ int __arm2x86_sig_door(const char *name, unsigned long tgt, unsigned long *xs, u
 
     switch (s->ret) {
     case SIG_VOID:
-        /* x0 is left alone, deliberately. arm2x86.py:1377 writes a deterministic 0 after a void call and
-              then has to special-case bzero, because a real arm64 bzero preserves x0 and a translated tail
+        /* x0 IS LEFT ALONE, DELIBERATELY. arm2x86.py:1377 writes a deterministic 0 after a void call and
+              then has to special-case bzero, because a real arm64 bzero PRESERVES x0 and a translated tail
               caller's allocation pointer came back through it. The host cannot know which native callees
               preserve x0, so it changes nothing rather than destroying a value that may be live. */
         break;
@@ -370,9 +370,9 @@ int __arm2x86_sig_door(const char *name, unsigned long tgt, unsigned long *xs, u
         uint32_t w = (uint32_t)(uint64_t)rb.a;
         unsigned bits = s->narrow >> 1;
         if (bits) {
-            /* arm2x86.NARROW_RET: x86-64 leaves the bits above a Boolean/char/short return
-                  undefined; arm64 callers read w0 whole. Truncate to the declared width and re-extend by
-                  the declared signedness — the table itself comes out of arm2x86.py, see mksigtable.py. */
+            /* (arm2x86.NARROW_RET) · x86-64 leaves the bits above a Boolean/char/short return
+                  UNDEFINED; arm64 callers read w0 whole. Truncate to the declared width and re-extend by
+                  the declared signedness — the rule itself comes out of arm2x86.py, see mksigtable.py. */
             if (s->narrow & 1)
                 w = bits == 8 ? (uint32_t)(int32_t)(int8_t)w : (uint32_t)(int32_t)(int16_t)w;
             else
@@ -393,7 +393,7 @@ int __arm2x86_sig_door(const char *name, unsigned long tgt, unsigned long *xs, u
         memcpy(vs, &rb.d, 8);
         break;
     }
-    /* x1 is not touched either. On arm64 it only carries a result as the high half of a 16-byte struct
+    /* x1 IS NOT TOUCHED either. On arm64 it only carries a result as the high half of a 16-byte struct
           pair, and every such return is an 'x' in sigdb and never reaches this door. The untyped door
           writes rdx there, which is neither right nor wrong; the per-app typed bind leaves it, so this does
           too. */

@@ -1,7 +1,7 @@
 // a64_brsys.c — Branches, Exception generating and System instructions: Arm ARM C4.1.65.
 #include "a64_priv.h"
 
-/* Pointer authentication is identity, exactly as the lifter treats it (arm2x86.py, the pac/aut family):
+/* POINTER AUTHENTICATION IS IDENTITY, exactly as the lifter treats it (arm2x86.py, the pac/aut family):
       x86_64 has no signature bits, so sign, authenticate and strip all leave the value alone. The REASON it
       is safe here is that both sides agree — translated code never produces a signed pointer either, so an
       authenticate never meets one. */
@@ -10,7 +10,7 @@ static inline uint64_t strip(uint64_t v) { return v; }
 /* MRS/MSR encode the register as op0:op1:CRn:CRm:op2; this packs them the way the Arm ARM writes them. */
 #define SR(op0, op1, crn, crm, op2) (((op0) << 16) | ((op1) << 13) | ((crn) << 9) | ((crm) << 5) | (op2))
 
-/* The decoded forms of this group (see a64_priv.h): B/BL, CBZ/CBNZ, TBZ/TBNZ, B.cond. They are the group's
+/* THE DECODED FORMS OF THIS GROUP (see a64_priv.h): B/BL, CBZ/CBNZ, TBZ/TBNZ, B.cond. They are the group's
       first four tests, in the same order, so claiming them first is the group's own routing. The offset is decoded
       as a signed byte offset; the target is still pc-relative at execution, exactly as before. */
 int a64_br_sys_spec(uint32_t i, struct a64_dec *d) {
@@ -111,19 +111,19 @@ int a64_br_sys(a64 *s, uint32_t i) {
         unsigned crn = B(i, 15, 12), crm = B(i, 11, 8), op2 = B(i, 7, 5), rt = B(i, 4, 0);
 
         if (op0 == 0 && rt == 0x1f) {
-            /* Hints are architecturally NOPS for us, including the BTI and PAC-on-LR hints: nothing in
+            /* HINTS ARE ARCHITECTURALLY NOPS FOR US, including the BTI and PAC-on-LR hints: nothing in
                   this interpreter has a branch-target or signature state for them to affect. */
             if (crn == 2) return A64_NEXT;
             if (crn == 3) {                                          /* barriers */
                 if (op2 == 2) { s->excl_size = 0; return A64_NEXT; } /* CLREX drops the reservation */
-                /* DSB/DMB/ISB/SB need no fence on x86: TSO is strictly stronger than arm64's model, which is
-                      why the lifter drops them too. On an arm64 host (where the instruction tests run
-                      their reference side) the compiler's own seq_cst atomics above carry the ordering. */
+                /* DSB/DMB/ISB/SB NEED NO FENCE ON x86: TSO is strictly stronger than arm64's model, which is
+                      why the lifter drops them too. On an arm64 host (an arm64 Mac, where the certifier's truth side
+                      runs) the compiler's own seq_cst atomics above carry the ordering these would ask for. */
                 if (op2 >= 4) return A64_NEXT;
                 return A64_UNDEF;
             }
             if (crn == 4) {                                          /* MSR (immediate): PSTATE fields */
-                /* Only the flag fields are ours. CFINV/XAFLAG/AXFLAG and the DAIF/SSBS/TCO writes change
+                /* ONLY THE FLAG FIELDS ARE OURS. CFINV/XAFLAG/AXFLAG and the DAIF/SSBS/TCO writes change
                       state this interpreter does not model, so they are refused rather than ignored: ignoring
                       a PSTATE write makes a later conditional branch silently take the wrong edge. */
                 if (op1 == 0 && op2 == 1) { s->nzcv ^= 1ULL << 29; return A64_NEXT; }   /* CFINV */
@@ -155,7 +155,7 @@ int a64_br_sys(a64 *s, uint32_t i) {
                 switch (r) {
                 case SR(3, 3, 13, 0, 3):                             /* TPIDRRO_EL0 */
                 case SR(3, 3, 13, 0, 2):                             /* TPIDR_EL0   */
-                    /* The TSD base, the one system register userland really reads: _pthread_getspecific,
+                    /* THE TSD BASE, the one system register userland really reads: _pthread_getspecific,
                           the stack protector and the ObjC fast paths all come through here. */
                     wz(s, rt, s->tsd, 1); return A64_NEXT;
                 case SR(3, 3, 13, 0, 5): wz(s, rt, s->tpidr2, 1); return A64_NEXT;       /* TPIDR2_EL0 */
@@ -166,10 +166,10 @@ int a64_br_sys(a64 *s, uint32_t i) {
                 case SR(3, 3, 14, 0, 2):                                                 /* CNTVCT_EL0 */
                     if (!s->cntvct) return A64_UNDEF;
                     wz(s, rt, s->cntvct(), 1); return A64_NEXT;
-                /* CTR_EL0 and DCZID_EL0 are read from real hardware, not invented numbers: 64-byte I and D
-                      lines (L1Ip = 3, physically-indexed) and a 64-byte DC ZVA block, which is what the
-                      DC ZVA above actually does. They must agree or a hand-written bzero reads the size
-                      here and clears a different amount. */
+                /* CTR_EL0 and DCZID_EL0 ARE MEASURED FACTS ABOUT THE MACHINE WE PRESENT, not invented
+                      numbers: 64-byte I and D lines (L1Ip = 3, physically-indexed) and a 64-byte DC ZVA
+                      block, which is what the DC ZVA above actually does. They must agree or a hand-written
+                      bzero reads the size here and clears a different amount. */
                 case SR(3, 3, 0, 0, 1):  wz(s, rt, 0x8444c004, 1); return A64_NEXT;      /* CTR_EL0 */
                 case SR(3, 3, 0, 0, 7):  wz(s, rt, 4, 1); return A64_NEXT;               /* DCZID_EL0 */
                 default: return A64_UNDEF;                           /* every other sysreg: say so, never guess */

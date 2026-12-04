@@ -44,12 +44,12 @@ def _p(repo, commit, date, licence, verdict, what, why):
 
 # commit = the head of the default branch when it was read, except where the row says a release tag.
 PROJECTS = (
-    _p("b00t0x/WhateverXe", "30f6604585988a80a6cc5e469f17c8b4da1a27d2", "2026-11-26", "BSD-3-Clause", INTEGRATED,
+    _p("b00t0x/WhateverXe", "9092eb48c4865df1136d5f472339ae5c8c735e5c", "2026-12-01", "BSD-3-Clause", INTEGRATED,
        "Intel Xe-LP graphics (Tiger, Alder, Raptor Lake) by running Apple's Tiger Lake driver; Lilu plugin",
-       "release 0.8.6 (this commit) pinned in the Mac app; earlier the Mac app offered 0.8.0 (commit db438fd) and 0.6.1 (commit 68a2427)"),
-    _p("b00t0x/WhateverXe-Graphics", "88d64a340e6f0d52e3f32a136c920d190ac43c53", "2026-11-08", "tools BSD-3 only; payloads not licensed",
+       "release 0.8.7 (this commit) pinned in the Mac app; earlier the Mac app offered 0.8.6 (commit 30f6604), 0.8.0 (commit db438fd) and 0.6.1 (commit 68a2427)"),
+    _p("b00t0x/WhateverXe-Graphics", "85767abfcebaa200b4fee22a1a198d08c9bdb1b0", "2026-12-01", "tools BSD-3 only; payloads not licensed",
        INTEGRATED, "the graphics payloads WhateverXe needs, as an installer package",
-       "release v0.4.5 pinned (its AMFIPass build and uninstall script unchanged at 88d64a3); fetched on the user's Mac from the author only, never mirrored (payloads are Apple's drivers)"),
+       "release v0.4.6 pinned (uninstall script unchanged since 88d64a3); its signing CA is trusted through AMFIAnchor 0.1.2 and its injector (b00t0x/AMFIAnchor, BSD-3-Clause), fetched on the user's Mac from the author only, never mirrored (payloads are Apple's drivers)"),
     _p("carnations-botanica/IntelMKLFixup", "b77cd912b74846cc3d625d18b15b33e0c68a68f8", "2026-09-20", "GPL-3.0", INTEGRATED,
        "in-memory patch so Intel MKL applications run on AMD processors; Lilu plugin",
        "release 1.0.0 pinned in p1401/community.py, experimental opt-in, AMD processors only"),
@@ -291,9 +291,6 @@ _NOTES = {
                  "Raptor Lake laptop panel; tested by its author on one laptop. It has no licence, so NullMoth cannot include or "
                  "download it: https://github.com/kitsuneislife/nmx-intel. NullMoth's own Hybrid laptop mode (Mac app) covers the "
                  "same job."),
-    "myintelgpu": ("Graphics: {name} - a community project (pongpan-bk) writes a kernel driver for this Raptor Lake-U GPU. It has no "
-                   "licence, so NullMoth cannot include or download it: "
-                   "https://github.com/pongpan-bk/First-Custom-iGPU-Driver-for-Intel-Core-5-120U-on-macOS. Unreviewed by NullMoth."),
     "xe3": ("Graphics: {name} (Panther Lake, Xe3) - a community project (ericek111) drives this GPU with NullMoth's AMD / Intel test "
             "driver in a virtual machine. It has no licence, so NullMoth cannot include or download it: "
             "https://github.com/ericek111/vibe-nullmoth-xe3-qemu."),

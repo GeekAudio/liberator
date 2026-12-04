@@ -1,5 +1,6 @@
 """A build continues without OcBinaryData when GitHub cannot deliver it: HFS+ comes from OpenCore's own driver, a
 build that needs apfs_aligned.efi stops with a network message, and OpenCore is not recorded as fully downloaded."""
+import hashlib
 import os
 import plistlib
 import tempfile
@@ -13,6 +14,12 @@ def driver(path, enabled=True):
     return {"Arguments": "", "Comment": "", "Enabled": enabled, "LoadEarly": False, "Path": path}
 
 
+TEST_COMMIT = "b" * 40
+TEST_FILES = {"Drivers/HfsPlus.efi": b"hfs", "Drivers/apfs_aligned.efi": b"apfs"}
+TEST_PIN = {"schema": 1, "commit": TEST_COMMIT,
+            "files": {n: hashlib.sha256(d).hexdigest() for n, d in TEST_FILES.items()}}
+
+
 class Fetcher:
     def __init__(self, ok):
         self.ok, self.asked = ok, []
@@ -22,8 +29,10 @@ class Fetcher:
         if self.ok == "raise":
             raise RuntimeError("timed out")
         if self.ok:
-            with open(path, "wb") as fh:
-                fh.write(b"real")
+            # the build now asks for the pinned commit archive: serve one whose files match the test pin
+            with zipfile.ZipFile(path, "w") as z:
+                for name, data in TEST_FILES.items():
+                    z.writestr("OcBinaryData-" + TEST_COMMIT + "/" + name, data)
         return bool(self.ok)
 
 
@@ -39,9 +48,12 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.t = tempfile.TemporaryDirectory()
         ocbinarydata.reset()
+        self._load_pin = ocbinarydata.load_pin
+        ocbinarydata.load_pin = lambda path=None: TEST_PIN
 
     def tearDown(self):
         ocbinarydata.reset()
+        ocbinarydata.load_pin = self._load_pin
         self.t.cleanup()
 
     def classes(self, ok):
@@ -81,6 +93,19 @@ class Download(Base):
         self.assertFalse(ocbinarydata.missing())
         g._save_download_history({}, "OpenCorePkg", "id", "u", "s")
         self.assertEqual(g.saved, ["OpenCorePkg"])
+        with zipfile.ZipFile(os.path.join(self.t.name, "o.zip")) as z:
+            self.assertEqual(set(z.namelist()), {"OcBinaryData-master/" + n for n in TEST_FILES})
+        self.assertEqual(f.asked, ["https://github.com/acidanthera/OcBinaryData/archive/" + TEST_COMMIT + ".zip"])
+
+    def test_an_archive_that_does_not_match_the_pin_is_treated_as_a_failed_download(self):
+        f, _ = self.classes(True)
+        bad = dict(TEST_PIN, files=dict(TEST_PIN["files"], **{"Drivers/HfsPlus.efi": "0" * 64}))
+        ocbinarydata.load_pin = lambda path=None: bad
+        path = os.path.join(self.t.name, "o.zip")
+        self.assertTrue(f.download_and_save_file(ocbinarydata.URL, path))
+        self.assertTrue(ocbinarydata.missing())
+        with zipfile.ZipFile(path) as z:
+            self.assertEqual(z.namelist(), ["OcBinaryData-master/"])
 
     def test_negative_control_other_failed_downloads_still_fail(self):
         f, _ = self.classes(False)
@@ -114,6 +139,32 @@ class Config(Base):
         self.assertEqual(ocbinarydata.apply(p, []), [])
         with open(p, "rb") as fh:
             self.assertEqual(fh.read(), before)
+
+    def test_a_driver_missing_from_the_folder_is_handled_even_when_the_download_reported_success(self):
+        # field, 3.1: HfsPlus.efi absent from EFI/OC/Drivers with the flag unset -> the validator refused the build
+        p = self.config([driver("HfsPlus.efi"), driver("OpenRuntime.efi"), driver("OpenHfsPlus.efi")])
+        d = os.path.join(self.t.name, "Drivers")
+        os.makedirs(d)
+        for n in ("OpenRuntime.efi", "OpenHfsPlus.efi"):
+            open(os.path.join(d, n), "wb").close()
+        changes = ocbinarydata.apply(p, [])
+        self.assertEqual([c["before"] for c in changes], ["HfsPlus.efi"])
+        with open(p, "rb") as fh:
+            self.assertEqual([x["Path"] for x in plistlib.load(fh)["UEFI"]["Drivers"]], ["OpenRuntime.efi", "OpenHfsPlus.efi"])
+
+    def test_a_missing_apfs_driver_stops_with_the_network_message_even_with_the_flag_unset(self):
+        p = self.config([driver("apfs_aligned.efi")])
+        os.makedirs(os.path.join(self.t.name, "Drivers"))
+        with self.assertRaisesRegex(ocbinarydata.NeedsOcBinaryData, "VPN"):
+            ocbinarydata.apply(p, [])
+
+    def test_negative_control_drivers_that_are_on_disk_change_nothing(self):
+        p = self.config([driver("HfsPlus.efi"), driver("apfs_aligned.efi")])
+        d = os.path.join(self.t.name, "Drivers")
+        os.makedirs(d)
+        for n in ("HfsPlus.efi", "apfs_aligned.efi"):
+            open(os.path.join(d, n), "wb").close()
+        self.assertEqual(ocbinarydata.apply(p, []), [])
 
 
 if __name__ == "__main__":

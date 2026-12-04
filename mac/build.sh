@@ -1,12 +1,13 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
+bash ../tools/build/print_versions.sh || true   # prints the tool versions and warns when they differ from tools/build/versions.env
 OUT=${1:-build}; APP=$OUT/Liberator.app
 [ -f Resources/NullMothSafe.efi ] || { echo "STOP: Resources/NullMothSafe.efi missing (build efi-safe first)"; exit 1; }
 SDK=$(xcrun --sdk macosx --show-sdk-path)
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # The EFI checker reads the same rule file 1401 for Windows builds from; it ships only when it decides every case the
-# Python checker decided the same way (tests/efi_rules, cases from tools/efi_rules_vectors.py).
+# Python checker decided the same way (tests/efi_rules, cases from tools/corpus/efi_rules_vectors.py).
 T=$(mktemp -d)
 xcrun swiftc -warnings-as-errors -O -target x86_64-apple-macos15.0 -sdk "$SDK" Sources/EfiRules.swift tests/efi_rules/main.swift -o "$T/efi_rules_test"
 RUN=(/usr/bin/arch -x86_64)
@@ -17,6 +18,8 @@ xcrun swiftc -warnings-as-errors -O -target x86_64-apple-macos15.0 -sdk "$SDK" S
 "${RUN[@]}" "$T/mirror_test" || { echo "STOP: the download mirror maps an address it must refuse"; exit 1; }
 xcrun swiftc -warnings-as-errors -O -target x86_64-apple-macos15.0 -sdk "$SDK" Sources/OSGate.swift tests/os_gate/main.swift -o "$T/os_gate_test"
 "${RUN[@]}" "$T/os_gate_test" || { echo "STOP: the app would install the driver on a macOS it is not built for"; exit 1; }
+xcrun swiftc -warnings-as-errors -O -target x86_64-apple-macos15.0 -sdk "$SDK" Sources/StateFile.swift tests/state_file/main.swift -o "$T/state_file_test"
+"${RUN[@]}" "$T/state_file_test" || { echo "STOP: a choice that could not be saved is not reported"; exit 1; }
 xcrun swiftc -warnings-as-errors -O -target x86_64-apple-macos15.0 -sdk "$SDK" Sources/Privileged.swift Sources/BundleHashes.swift tests/privileged/main.swift -o "$T/privileged_test"
 "${RUN[@]}" "$T/privileged_test" || { echo "STOP: the password prompt still reads as a hang while logs are collected"; exit 1; }
 xcrun swiftc -warnings-as-errors -O -target x86_64-apple-macos15.0 -sdk "$SDK" Sources/Privileged.swift Sources/BundleHashes.swift Sources/GameMode.swift tests/gamemode/main.swift -o "$T/gamemode_test"
@@ -32,15 +35,20 @@ xcrun swiftc -warnings-as-errors -O -target x86_64-apple-macos15.0 -sdk "$SDK" S
 "${RUN[@]}" "$T/gpufacts_test" || { echo "STOP: the GPU facts in the settings window are read wrongly"; exit 1; }
 xcrun swiftc -warnings-as-errors -O -target x86_64-apple-macos15.0 -sdk "$SDK" Sources/RyzenPower.swift tests/ryzen_args/main.swift -o "$T/ryzen_args_test"
 "${RUN[@]}" "$T/ryzen_args_test" || { echo "STOP: the Ryzen power profile would pass a limit the script refuses"; exit 1; }
+xcrun swiftc -warnings-as-errors -O -target x86_64-apple-macos15.0 -sdk "$SDK" Sources/NetDriver.swift tests/netdriver/main.swift -o "$T/netdriver_test"
+"${RUN[@]}" "$T/netdriver_test" || { echo "STOP: the YT6801 driver check accepts a file or an extension state it must refuse"; exit 1; }
 xcrun swiftc -warnings-as-errors -O -target x86_64-apple-macos15.0 -sdk "$SDK" Sources/ConfigChoice.swift tests/config_choice/main.swift -o "$T/config_choice_test"
 "${RUN[@]}" "$T/config_choice_test" || { echo "STOP: the config.plist choice accepts a path it must refuse"; exit 1; }
 xcrun swiftc -warnings-as-errors -O -target x86_64-apple-macos15.0 -sdk "$SDK" Sources/GPUBoost.swift tests/gpu_boost/main.swift -o "$T/gpu_boost_test"
 "${RUN[@]}" "$T/gpu_boost_test" || { echo "STOP: the GPU boost status text says something the daemon is not doing"; exit 1; }
 xcrun swiftc -warnings-as-errors -O -target x86_64-apple-macos15.0 -sdk "$SDK" Sources/PackagePin.swift tests/package_pin/main.swift -o "$T/package_pin_test"
 "${RUN[@]}" "$T/package_pin_test" || { echo "STOP: a root action would run a package the page named without the pinned hash"; exit 1; }
+xcrun swiftc -warnings-as-errors -O -target x86_64-apple-macos15.0 -sdk "$SDK" Sources/Privileged.swift Sources/BundleHashes.swift tests/shell_quote/main.swift -o "$T/shell_quote_test"
+"${RUN[@]}" "$T/shell_quote_test" || { echo "STOP: a value put into a root shell line did not come back as one argument"; exit 1; }
 xcrun swiftc -warnings-as-errors -O -target x86_64-apple-macos15.0 -sdk "$SDK" Sources/Experimental.swift tests/experimental/main.swift -o "$T/experimental_test"
 "${RUN[@]}" "$T/experimental_test" || { echo "STOP: the experimental features list accepts something it must refuse"; exit 1; }
 rm -rf "$T"
+rm -rf Resources/__pycache__   # a test run that imported from Resources leaves one; the app never carries it
 cp Resources/* "$APP/Contents/Resources/"
 # What exists only for the tests is removed from the copies the app carries (the sources keep it): the options that
 # stand in for what a script would measure on the Mac, and the looser file-owner rule the tests run under.
@@ -80,6 +88,7 @@ xcrun swiftc -warnings-as-errors -O -target x86_64-apple-macos15.0 -sdk "$SDK" -
 codesign --force -s - "$APP/Contents/Resources/nullmoth-gamemode-indicator"
 chmod 755 "$APP/Contents/Resources/nullmoth-setup.sh"
 chmod 755 "$APP/Contents/Resources/nullmoth-golden-gate.sh"
+chmod 755 "$APP/Contents/Resources/nullmoth-apple-hda.sh"
 chmod 755 "$APP/Contents/Resources/nullmoth-v3-kit.sh"
 # macOS 27 is offered only by a build that is given the pin of its v3 kit (tools/pack_v3_kit.sh writes it): the name,
 # release tag, size and SHA-256 of the one archive this build accepts. Without V3_KIT_PIN the app carries none.
@@ -117,8 +126,8 @@ cat > "$APP/Contents/Info.plist" <<PL
 <key>CFBundleName</key><string>Liberator ZH</string>
 <key>CFBundleDisplayName</key><string>Liberator ZH</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.7.0</string>
-<key>CFBundleVersion</key><string>6</string>
+<key>CFBundleShortVersionString</key><string>0.8.0</string>
+<key>CFBundleVersion</key><string>7</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHumanReadableCopyright</key><string>© 2026 NullMoth Systems</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -144,7 +153,7 @@ HASHES=$(mktemp -d)/BundleHashes.swift
 # flat resource set passed to privileged operations.
 cp -RX Localizations/{zh-Hans,zh-Hant}.lproj "$APP/Contents/Resources/"
 xcrun swiftc -warnings-as-errors -O -target x86_64-apple-macos15.0 -sdk "$SDK" -framework WebKit -framework Metal -framework IOKit \
-  Sources/main.swift Sources/L10n.swift Sources/RyzenPower.swift Sources/PackagePin.swift Sources/Experimental.swift Sources/GPUBoost.swift Sources/ConfigChoice.swift Sources/TesterLane.swift Sources/ArmApps.swift Sources/ReachedDesktop.swift Sources/profile.swift Sources/redaction.swift Sources/actions.swift Sources/diagnostics.swift Sources/HardwareMap.swift Sources/HardwareMapWorker.swift Sources/NativePeripheralFacts.swift Sources/SavedReports.swift Sources/ReportQueue.swift Sources/Privileged.swift Sources/ReleaseSignature.swift Sources/UpdateChannel.swift Sources/Mirror.swift Sources/EfiRules.swift Sources/EfiCheck.swift Sources/TitleBar.swift Sources/DriverSettings.swift Sources/GpuFacts.swift Sources/SettingsPanel.swift Sources/GameMode.swift Sources/GameModeUI.swift Sources/OSGate.swift "$HASHES" -o "$APP/Contents/MacOS/Liberator"
+  Sources/StateFile.swift Sources/SoftFail.swift Sources/main.swift Sources/L10n.swift Sources/App+Scan.swift Sources/App+Update.swift Sources/App+Usb.swift Sources/App+Logs.swift Sources/App+Run.swift Sources/Package.swift Sources/IORegistry.swift Sources/CrashReports.swift Sources/ReportUpload.swift Sources/Shell.swift Sources/Net.swift Sources/NetDriver.swift Sources/RyzenPower.swift Sources/PackagePin.swift Sources/Experimental.swift Sources/GPUBoost.swift Sources/ConfigChoice.swift Sources/TesterLane.swift Sources/ArmApps.swift Sources/App+Arm.swift Sources/ReachedDesktop.swift Sources/ReachedDesktopHardware.swift Sources/Profile.swift Sources/Redaction.swift Sources/Actions.swift Sources/Diagnostics.swift Sources/HardwareMap.swift Sources/HardwareMapWorker.swift Sources/NativePeripheralFacts.swift Sources/SavedReports.swift Sources/ReportQueue.swift Sources/Privileged.swift Sources/ReleaseSignature.swift Sources/UpdateChannel.swift Sources/Mirror.swift Sources/EfiRules.swift Sources/EfiCheck.swift Sources/TitleBar.swift Sources/DriverSettings.swift Sources/GpuFacts.swift Sources/SettingsPanel.swift Sources/GameMode.swift Sources/GameModeUI.swift Sources/OSGate.swift "$HASHES" -o "$APP/Contents/MacOS/Liberator"
 # --options runtime,library: library validation, so only code signed by the
 # same identity loads into the bundle. Was a bare ad-hoc signature, which let
 # any dropped-in library load into the process that asks for the password.
@@ -160,4 +169,6 @@ cat > "$ENT" <<PL
 </dict></plist>
 PL
 codesign --force --runtime-version 15.0.0 --options runtime,library --entitlements "$ENT" -s - "$APP"
+# Release gate: nothing Apple's goes into the app (bundle, signed Mach-O, shared cache, patch file).
+python3 ../tools/build/v3_kit.py scan "$APP" || { echo "STOP: the app holds Apple code (see the list above)"; exit 1; }
 echo "built $APP ($(du -sh "$APP" | cut -f1))"

@@ -10,7 +10,9 @@ import subprocess
 import unittest
 import os as _os, pathlib as _pl
 # the NVIDIA driver checkout these app/driver contract tests read (NULLMOTH_DRIVER, else the sibling driver/)
-DRV = _pl.Path(_os.environ.get("NULLMOTH_DRIVER") or next((p for p in (_pl.Path(__file__).resolve().parents[3] / n for n in ("driver-29", "driver")) if p.is_dir()), _pl.Path("/nonexistent")))
+import sys as _sys; _sys.path[0:0] = [str(_pl.Path(__file__).resolve().parents[2] / "tools" / g) for g in ("build", "check", "corpus")]
+import driver_tree as _dt  # noqa: E402
+DRV = _dt.resolve(__file__)
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPTS = ["nullmoth-setup.sh", "nullmoth-uninstall.sh", "nullmoth-runtime-check.sh", "nullmoth-mac-parity.sh", "nullmoth-ipa2mac.py", "nullmoth-gamemode-policy.py", "nullmoth-gamemode-service.sh"]

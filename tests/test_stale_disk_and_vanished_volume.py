@@ -1,6 +1,8 @@
 """Two 2.0.2 write failures that were not the stick: a disk number Windows had already reassigned (the write stopped
 before touching anything and told the user the stick was faulty), and a volume that went away between being listed and
 being opened for the lock ("cannot open \\\\?\\Volume{...} (Windows error 2)")."""
+import sys as _sys, os as _os
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import unittest
 from unittest.mock import patch
 
@@ -20,7 +22,7 @@ class StaleNumber(unittest.TestCase):
 
     def test_the_window_reloads_its_list_on_that_stop(self):
         import pathlib
-        src = (pathlib.Path(__file__).resolve().parents[1] / "windows/App/MainForm.cs").read_text()
+        src = __import__("winsrc").main_form()
         self.assertIn('l.Contains("1401-DISK-RENUMBERED"))) FillDisks();', src)
 
 
@@ -106,7 +108,7 @@ class Renumbered(unittest.TestCase):
 
     def test_the_window_passes_the_stick_identity(self):
         import pathlib
-        src = (pathlib.Path(__file__).resolve().parents[1] / "windows/App/MainForm.cs").read_text()
+        src = __import__("winsrc").main_form()
         self.assertIn('args += " --stick-id " + Engine.Q(d.UniqueId)', src)
 
 
@@ -184,7 +186,8 @@ class VanishedVolume(unittest.TestCase):
              patch.object(rawdisk, "_volumes_on", lambda k, d: ["\\\\?\\Volume{6cff5f1e}"]), \
              patch.object(rawdisk, "_open", opener), patch.object(rawdisk, "_lock_volume", lambda k, h: True), \
              patch.object(rawdisk, "_ioctl", lambda k, h, code, inbuf=b"", outsize=0: (True, b"", 0)), \
-             patch.object(rawdisk, "_write_at", lambda k, h, off, data: 0):
+             patch.object(rawdisk, "_write_at", lambda k, h, off, data: 0), \
+             patch.object(rawdisk, "run_health", lambda *a: None):
             rawdisk.wipe_mbr_fat32(3, 16 << 30, 1 << 30, say=said.append)
         return said
 

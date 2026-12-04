@@ -20,15 +20,41 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
 sys.path.insert(0, str(REPO))
-sys.path.insert(0, str(REPO / "tools"))
+sys.path[0:0] = [str(REPO / "tools" / g) for g in ("build", "check", "corpus")]
 sys.path.insert(0, str(REPO / "tests"))
 from p1401 import golden_gate as gg, v3_macos27  # noqa: E402
 from test_v3_macos27 import Fixture  # noqa: E402
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[2] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 
 SCRIPT = str(ROOT / "Resources/nullmoth-golden-gate.sh")
 TOOLS = tempfile.mkdtemp(prefix="gg-tools-")
+# The script makes its private copy of a kit with `mktemp -d -t 1401-golden-gate`, and macOS's mktemp -t ignores $TMPDIR (it
+# uses the per-user temp folder), so a second test run sharing the machine saw this run's copy come and go and the leftover
+# check failed. The script also resets PATH, so a stand-in on PATH would not be found. Every script run here therefore gets a
+# BASH_ENV file that defines a `mktemp` function, which puts -t files in a folder private to this run; the leftover check
+# reads only that folder.
+SCRIPT_TMP = os.path.realpath(tempfile.mkdtemp(prefix="gg-tmp-"))
+SHIM_DIR = tempfile.mkdtemp(prefix="gg-shim-")
+SHIM = os.path.join(SHIM_DIR, "mktemp-shim.sh")
+with open(SHIM, "w") as fh:
+    fh.write('# -t NAME -> $GG_TEST_TMP/NAME.XXXXXXXXXX; every other form is the real mktemp\n'
+             'mktemp() {\n  local args=() name=""\n  while [ $# -gt 0 ]; do\n'
+             '    if [ "$1" = -t ] && [ $# -ge 2 ]; then name="$2"; shift 2; else args+=("$1"); shift; fi\n  done\n'
+             '  if [ -n "$name" ]; then /usr/bin/mktemp "${args[@]}" "$GG_TEST_TMP/$name.XXXXXXXXXX"; else /usr/bin/mktemp "${args[@]}"; fi\n}\n')
+
+
+def script_env():
+    env = {k: v for k, v in os.environ.items() if k != v3_macos27.KIT_ENV}
+    env["GG_TEST_TMP"] = SCRIPT_TMP
+    env["BASH_ENV"] = SHIM
+    return env
+
+
+def leftover_copies(folder):
+    return [p for p in os.listdir(folder) if p.startswith("1401-golden-gate")]
 READY = ["--macos-major", "26", "--gpu-id", "2D05", "--disk-free-gb", "110", "--cpu-vendor", "GenuineIntel", "--laptop", "no", "--tools", TOOLS]
 fails = 0
+# private kit folders that were already in the temp folder before this run (left by an earlier killed run) are not this run's
 
 
 def arm(name, ok, detail=""):
@@ -81,6 +107,8 @@ key=$3; [ "$key" = / ] && key=root
 """
 
 
+
+
 def run(step, root, kit="", *more):
     flat, i, more = [], 0, list(more)
     while i < len(more):                       # a Vols, with or without the old option name before it, becomes its options
@@ -94,8 +122,7 @@ def run(step, root, kit="", *more):
             flat.append(more[i])
             i += 1
     args = ["/bin/bash", SCRIPT, step, "--root", root] + (["--kit", kit] if kit else []) + flat
-    env = {k: v for k, v in os.environ.items() if k != v3_macos27.KIT_ENV}
-    r = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=300, env=env)
+    r = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=300, env=script_env())
     return r.returncode, r.stdout + r.stderr
 
 
@@ -199,10 +226,10 @@ with tempfile.TemporaryDirectory() as td:
         rc == 0 and "NOTE macOS 27 has been started on one desktop PC so far. On a different board or processor generation it is untried" in out
         and "the 1401 USB stick still starts macOS 26" in out, out)
     arm("PC 1 (RTX 5060, Intel desktop, the card it has run on): passes with no extra notice",
-        rc == 0 and "OK NVIDIA card NVIDIA GeForce RTX 5060 (2D05) is one the driver takes" in out and "has not been run on" not in out and SEND not in out, out)
+        rc == 0 and "OK   NVIDIA card NVIDIA GeForce RTX 5060 (2D05) is one the driver takes" in out and "has not been run on" not in out and SEND not in out, out)
     rc, out = run("preflight", fx.efi, fx.kit_path, *pc("2484"))
     arm("PC 2 (RTX 3070, Intel desktop): passes, and is told macOS 27 has not been run on this card, that it is a beta, and how a failure reaches us",
-        rc == 0 and "FAIL" not in out and "OK NVIDIA card NVIDIA GeForce RTX 3070 (2484) is one the driver takes" in out
+        rc == 0 and "FAIL" not in out and "OK   NVIDIA card NVIDIA GeForce RTX 3070 (2484) is one the driver takes" in out
         and "NOTE macOS 27 has not been run on NVIDIA GeForce RTX 3070 yet (so far: NVIDIA GeForce RTX 5060 (2D05)). This is a beta: it may not start. "
         "If macOS 27 does not reach its desktop, " + SEND in out and tree(fx.efi) == before, out)
     rc, out = run("preflight", fx.efi, fx.kit_path, *pc("1B80"))
@@ -265,7 +292,7 @@ with tempfile.TemporaryDirectory() as td:
         "this kit has no macOS 27 graphics for it yet (it carries: nvidia)" in out and tree(fx.efi) == before, out)
     rc, out = run("preflight", fx.efi, applek, *mac([POLARIS], APPLE))
     arm("a kit that carries Apple's drivers accepts a Mac with a Radeon Apple shipped, on the apple path, and says it is untried",
-        rc == 0 and "FAIL" not in out and "OK this Mac has AMD graphics (1002:67DF), which Apple's own driver in this macOS runs, and this kit carries macOS 27 graphics for it" in out
+        rc == 0 and "FAIL" not in out and "OK   this Mac has AMD graphics (1002:67DF), which Apple's own driver in this macOS runs, and this kit carries macOS 27 graphics for it" in out
         and "NOTE graphics path: apple" in out and "macOS 27 has not been started on AMD graphics with this kit yet" in out and out.count(SEND) == 1, out)
     rc, out = run("preflight", fx.efi, applek, *mac([UHD630], APPLE))
     arm("the same kit accepts a Mac whose only graphics are Intel's on Apple's driver", rc == 0 and "Intel graphics (8086:3E92), which Apple's own driver" in out and "NOTE graphics path: apple" in out, out)
@@ -287,7 +314,7 @@ with tempfile.TemporaryDirectory() as td:
     rc, out = run("preflight", fx.efi, allk, *mac([XE, POLARIS], APPLE))
     arm("with both kinds present, the chip on Apple's own driver is the one chosen", rc == 0 and "NOTE graphics path: apple" in out and "1002:67DF" in out, out)
     rc, out = run("preflight", fx.efi, allk, *mac([XE, POLARIS], APPLE, card="2D05"))
-    arm("an NVIDIA card the driver takes still wins over both", rc == 0 and "NOTE graphics path: nvidia" in out and "OK NVIDIA card NVIDIA GeForce RTX 5060 (2D05)" in out and "test driver" not in out, out)
+    arm("an NVIDIA card the driver takes still wins over both", rc == 0 and "NOTE graphics path: nvidia" in out and "OK   NVIDIA card NVIDIA GeForce RTX 5060 (2D05)" in out and "test driver" not in out, out)
     rc, out = run("preflight", fx.efi, allk, *mac(["1234:1111"], APPLE))
     arm("a display device from no maker we have a driver for is refused, and named", rc == 1 and "FAIL no NVIDIA card the driver takes was found (found: none; other graphics: 1234:1111)" in out, out)
     rc, out = run("preflight", fx.efi, allk, *mac([], APPLE))
@@ -312,7 +339,7 @@ with tempfile.TemporaryDirectory() as td:
     rc, out = run("preflight", fx.efi, fx.kit_path, *kept, "--disk-free-gb", "66")
     arm("a link in that folder is not counted as a download", rc == 0 and "66 GB needed (26 GB is already downloaded)" in out, out)
     rc, out = run("preflight", fx.efi, fx.kit_path, "--macos-major", "15", "--gpu-id", "2D05", "--disk-free-gb", "110", "--cpu-vendor", "GenuineIntel", "--laptop", "no", "--tools", TOOLS)
-    arm("Golden Gate starts from macOS 15 as well as 26", rc == 0 and "OK this Mac runs macOS 15; Golden Gate starts from macOS 15 or 26" in out, out)
+    arm("Golden Gate starts from macOS 15 as well as 26", rc == 0 and "OK   this Mac runs macOS 15; Golden Gate starts from macOS 15 or 26" in out, out)
     # what the later steps need from the running macOS is probed before anything is staged; a miss is said in one
     # fixed sentence that names the way out, and no version number is refused by itself
     SYSMSG = "cannot prepare macOS 27. Update to macOS 26.7.1, then run Golden Gate again. Reason: "
@@ -1116,7 +1143,7 @@ echo "$me $mode $pay ${A2X_BOARD:--}" >> "$data/Library/calls.log"
     want_md5 = kit_id(kc.kit_path)
     arm("stage records the checksum of the kit's manifest in the state record", rc == 0 and rec.get("kit_md5") == want_md5, out + repr(rec))
     rc, out = run("kit-current", kc.efi, kc.kit_path)
-    arm("kit-current says yes for the kit the files were staged from", rc == 0 and "OK the macOS 27 startup files were staged from this kit" in out, out)
+    arm("kit-current says yes for the kit the files were staged from", rc == 0 and "OK   the macOS 27 startup files were staged from this kit" in out, out)
     rc, out = run("activate", kc.efi, kc.kit_path, "--confirm")
     rec = json.load(open(os.path.join(kc.efi, "EFI", "golden-gate.json")))
     arm("the switch carries the recorded kit on", rc == 0 and rec.get("state") == "active" and rec.get("kit_md5") == want_md5, out + repr(rec))
@@ -1201,6 +1228,25 @@ echo "$me $mode $pay ${A2X_BOARD:--}" >> "$data/Library/calls.log"
         and os.path.getsize(os.path.join(dest, "OC-20261101-010101", "config.plist")) == 300000
         and not os.path.exists(os.path.join(bks, "OC-20261101-010101")) and not os.path.exists(os.path.join(dest, "OC-20261120-010101"))
         and "are now this kit's" in out, out)
+    # Old boot logs and earlier backups that make the room only together (each alone falls short): both go and the step
+    # goes on. Measured on a Mac Pro 6,1: 3 MB free, 46 MB of logs, 37 MB of backups, 75 MB needed, and it stopped.
+    rl = fresh(td, "refresh-both"); run("stage", rl.efi, rl.kit_path, *PCARGS); run("activate", rl.efi, rl.kit_path, "--confirm")
+    edit(rl.kit_path, lambda m: m.update({"kit": m.get("kit", "kit") + " (newer)"}))
+    for d in range(1, 11):
+        open(os.path.join(rl.efi, "opencore-2026-11-%02d-101010.txt" % d), "wb").write(b"\0" * 200000)
+    bl = os.path.join(rl.efi, "EFI", "NullMoth-backups", "OC-20261101-010101")
+    os.makedirs(os.path.join(bl, "Kexts"))
+    open(os.path.join(bl, "config.plist"), "wb").write(b"\0" * 900000)
+    logs_k = sum(du_k(os.path.join(rl.efi, "opencore-2026-11-%02d-101010.txt" % d)) for d in range(1, 8))   # all but the 3 newest
+    back_k = du_k(bl)
+    need2 = du_k(os.path.join(rl.efi, "EFI", "OC")) + du_k(os.path.join(rl.kit_path, "Kexts")) + 8192
+    free2 = need2 - logs_k - back_k + 64                 # short by more than either alone gives, enough with both
+    assert free2 + logs_k < need2 and free2 + back_k < need2 <= free2 + logs_k + back_k
+    dest2 = os.path.join(td, "refresh-both-backups")
+    rc, out = run("refresh", rl.efi, rl.kit_path, "--confirm", *R27, "--esp-free-kb", str(free2), "--esp-backup", dest2)
+    arm("refresh short of room clears old boot logs AND moves earlier backups when only both together make the room",
+        rc == 0 and "removed old OpenCore start-up logs" in out and "moved earlier backups" in out
+        and os.path.getsize(os.path.join(dest2, "OC-20261101-010101", "config.plist")) == 900000 and "are now this kit's" in out, out)
     setup_all = (ROOT / "Resources/nullmoth-setup.sh").read_text()
     i_kc = setup_all.find('"$GGS" kit-current'); i_cancel = setup_all.find('"$GGS" cancel --root', i_kc); i_case = setup_all.find('none) ggmark "STAGE check"; gg preflight')
     arm("the one-button run asks kit-current first, takes an older kit's startup files back, and then runs as a first run does",
@@ -1334,7 +1380,7 @@ echo "$me $mode $pay ${A2X_BOARD:--}" >> "$data/Library/calls.log"
     rc, out = run("drivers", dv.efi, dv.kit_path, "--on", "all", "--confirm")
     arm("with nothing turned off, turning everything back on says so", rc == 0 and "no driver is off by your choice" in out, out)
     page_d = (ROOT / "Resources/index.html").read_text(); js_d = (ROOT / "Resources/app.js").read_text()
-    sw_d = (ROOT / "Sources/OSGate.swift").read_text(); main_d = (ROOT / "Sources/main.swift").read_text()
+    sw_d = (ROOT / "Sources/OSGate.swift").read_text(); main_d = read_swift(ROOT / "Sources/main.swift")
     arm("the app has the two driver buttons, sends them as their own steps, asks first, and setup hands them to the drivers step",
         'id="ggdoff" disabled' in page_d and 'id="ggdon" disabled' in page_d and '["ggdoff", "drivers-off"], ["ggdon", "drivers-on"]' in js_d
         and '.union(["drivers-off", "drivers-on"])' in sw_d and 'step == "drivers-off" || step == "drivers-on"' in main_d
@@ -1343,7 +1389,7 @@ echo "$me $mode $pay ${A2X_BOARD:--}" >> "$data/Library/calls.log"
     setup_drv = (ROOT / "Resources/nullmoth-setup.sh").read_text()
     arm("Send logs carries the driver choices and the log of changes from the startup partition",
         '"$mp/EFI/golden-gate-drivers.txt"' in setup_drv and '"$mp/EFI/golden-gate-drivers.log"' in setup_drv and "driver changes (newest 40)" in setup_drv, "")
-    kit_tool = (ROOT.parent / "tools/v3_kit.py").read_text()
+    kit_tool = (ROOT.parent / "tools/build/v3_kit.py").read_text()
     arm("the kit tool writes both driver lists into every kit it makes, and no driver is on both or on the known list",
         'manifest["try_27"] = list(TRY_27)' in kit_tool and 'manifest["may_27"] = list(MAY_27)' in kit_tool, "")
     # --- preflight on a Mac where macOS 27 is already laid down (an update to a newer release of this app) ---
@@ -1357,7 +1403,7 @@ echo "$me $mode $pay ${A2X_BOARD:--}" >> "$data/Library/calls.log"
     vols = volumes("pre-laid")
     rc, out = run("preflight", pf.efi, pf.kit_path, *LOW, vols)
     arm("with macOS 27 already on its recorded volumes, 51 GB free is not refused for room, and the line says why",
-        rc == 0 and "OK room for macOS 27: macOS 27 is already on its own volumes, so no download room is needed (51 GB free)" in out
+        rc == 0 and "OK   room for macOS 27: macOS 27 is already on its own volumes, so no download room is needed (51 GB free)" in out
         and "FAIL" not in out and pre_calls(vols) == [], out + repr(pre_calls(vols)))
     vols = volumes("pre-laid-unmounted", mounted=False, mountable=True)
     for uuid in (SYS_UUID, DATA_UUID):
@@ -1383,7 +1429,7 @@ echo "$me $mode $pay ${A2X_BOARD:--}" >> "$data/Library/calls.log"
     vols = volumes("pre-roomy")
     rc, out = run("preflight", pf.efi, pf.kit_path, *LOW[:-1], "110", vols)
     arm("with room to spare the volumes are not asked about and the room line is the usual one",
-        rc == 0 and "OK room for macOS 27: 110 GB free, 92 GB needed" in out and pre_calls(vols) == [], out)
+        rc == 0 and "OK   room for macOS 27: 110 GB free, 92 GB needed" in out and pre_calls(vols) == [], out)
     # --- Remove macOS 27: the startup files go back and the two recorded volumes are taken away, nothing else ---
     GROUP = DATA_UUID
 
@@ -1608,7 +1654,7 @@ case " $* " in *" --apply "*) [ "$1" = --out ] && echo boot > "$2/BootKernelExte
     vols = volumes("pre-laid-dry")
     rc, out = run("preflight", fl.efi, fl.kit_path, *LOW, vols)
     arm("with macOS 27 already laid down, the lay-down step's dry run is not asked and the check passes",
-        rc == 0 and "OK macOS 27 is already laid down, so the lay-down step is not asked" in out and "Asking the lay-down step" not in out
+        rc == 0 and "OK   macOS 27 is already laid down, so the lay-down step is not asked" in out and "Asking the lay-down step" not in out
         and not os.path.exists(prelog), out)
     vols = volumes("pre-none-dry", record=False)
     rc, out = run("preflight", fl.efi, fl.kit_path, *LOW[:-1], "110", vols)
@@ -1664,7 +1710,7 @@ case " $* " in *" --apply "*) [ "$1" = --out ] && echo boot > "$2/BootKernelExte
     slog = os.path.join(lv.gg, "steps.log")
     text1 = open(slog).read() if os.path.exists(slog) else ""
     arm("a step's lines are also appended to the step log, under a line that names the step and the time",
-        "STEP Laying macOS 27 down" in text1 and "OK macOS 27 is on its own volumes" in text1 and text1.startswith("== 20") and " installer\n" in text1, text1[-600:])
+        "STEP Laying macOS 27 down" in text1 and "OK   macOS 27 is on its own volumes" in text1 and text1.startswith("== 20") and " installer\n" in text1, text1[-600:])
     rc, out, got = lay(f, "collections")
     text2 = open(slog).read()
     arm("the next step appends to the same log, and a step that stops leaves its reason there",
@@ -1730,10 +1776,10 @@ case " $* " in *" --apply "*) [ "$1" = --out ] && echo boot > "$2/BootKernelExte
     appjs_flow = (ROOT / "Resources/app.js").read_text()
     arm("the app shows the newest line of the step log while a step runs, and gives the install step hours",
         'if (event === "ggprogress") $("ggt").textContent = t(data);' in appjs_flow
-        and "limit = GoldenGate.timeLimit(step: extra.count > 1 ? extra[1] : \"\")" in (ROOT / "Sources/main.swift").read_text()
-        and "let run = Privileged.run(cmd, timeout: limit)" in (ROOT / "Sources/main.swift").read_text())
+        and "limit = GoldenGate.timeLimit(step: extra.count > 1 ? extra[1] : \"\")" in read_swift(ROOT / "Sources/main.swift")
+        and "let run = Privileged.run(cmd, timeout: limit)" in read_swift(ROOT / "Sources/main.swift"))
     setup_flow = (ROOT / "Resources/nullmoth-setup.sh").read_text()
-    main_flow = (ROOT / "Sources/main.swift").read_text()
+    main_flow = read_swift(ROOT / "Sources/main.swift")
     page = (ROOT / "Resources/index.html").read_text()
     appjs_flow = (ROOT / "Resources/app.js").read_text()
     arm("the app: the account is brought over unless the box for a new Mac is ticked (unticked as shipped), the user is told which before the run, and setup passes the name on",
@@ -1773,8 +1819,7 @@ echo "$me $mode" >> "@LOG@"
 
     def local(f, *more):
         args = ["/bin/bash", SCRIPT, "local", "--kit", f.kit_path] + list(more)
-        r = subprocess.run(args, capture_output=True, text=True, timeout=300,
-                           env={k: v for k, v in os.environ.items() if k != v3_macos27.KIT_ENV})
+        r = subprocess.run(args, capture_output=True, text=True, timeout=300, env=script_env())
         return r.returncode, r.stdout + r.stderr
 
     def lines(log):
@@ -1935,14 +1980,23 @@ echo "$me $mode" >> "@LOG@"
     arm("the script refuses a link as a package folder or installer on its own, apart from the walk of the tree",
         script_text.count('[ ! -L "$PAY/$inst" ]') == 1 and script_text.count('[ ! -L "$SPAY/$sinst" ]') == 1
         and script_text.count('links_inside "$1" || return 1') == 1)
-    left = [p for p in os.listdir(tempfile.gettempdir()) if p.startswith("1401-golden-gate")]
+    left = leftover_copies(SCRIPT_TMP)
     arm("no private copy of a kit is left behind", not left, left)
+    # control: the check sees a copy that is left behind, and another run's copy in the shared temp dir does not count
+    planted = os.path.join(SCRIPT_TMP, "1401-golden-gate.PLANTED"); os.mkdir(planted)
+    arm("control: a planted leftover in this run's temp folder is found", leftover_copies(SCRIPT_TMP) == ["1401-golden-gate.PLANTED"])
+    os.rmdir(planted)
+    arm("control: the check reads this run's own temp folder, not the shared one", SCRIPT_TMP != os.path.realpath(tempfile.gettempdir()))
+    probe = subprocess.run(["/bin/bash", "-c", 'mktemp -d -t 1401-golden-gate'], capture_output=True, text=True, env=script_env())
+    arm("control: the script's `mktemp -d -t` lands in this run's folder (so a leftover would be seen)",
+        probe.returncode == 0 and os.path.dirname(probe.stdout.strip()) == SCRIPT_TMP, probe.stdout + probe.stderr)
+    shutil.rmtree(probe.stdout.strip(), ignore_errors=True)
     script = open(SCRIPT).read()
     arm("as root only root may own the kit: the running user is accepted only because the script has that user's rights",
         'ME=$(id -u)\n# test-hook-end\n# ship: ME=0\nowner_ok() { [ "$1" = 0 ] || [ "$1" = "$ME" ]; }' in script)
     arm("the kit is copied to a private folder and only the copy is used, before anything reads it",
         script.index("chain_trusted \"$KIT\" && tree_trusted \"$KIT\"") < script.index('cp -R "$KIT" "$PRIV/kit"')
-        < script.index('KIT="$PRIV/kit"') < script.index("  kit_ok || stop \"$NOT_OFFERED Nothing was changed\"\n  kit_allowed"))
+        < script.index('KIT="$PRIV/kit"') < script.index("  kit_ok || stop \"$(kit_refusal) Nothing was changed\"\n  kit_allowed"))
     kit_runs = (script.count('/bin/bash "$PAY/$inst"') + script.count('/bin/bash "$SPAY/$sinst"') + script.count('/bin/bash "$LDIR/$linst"')
                 + script.count('run_kit "$LDIR/$linst"') + script.count('run_kit "$KM"') + script.count('run_kit "$LDIR/make-kernel-collections.sh"'))
     # The collections refresh in finish (kc_refresh) runs the maker twice more, from its own name for the lay-down folder
@@ -1985,7 +2039,7 @@ arm("the script's lists of what a kit may set are the builder's",
 import re
 html = (ROOT / "Resources/index.html").read_text()
 appjs = (ROOT / "Resources/app.js").read_text()
-main = (ROOT / "Sources/main.swift").read_text()
+main = read_swift(ROOT / "Sources/main.swift")
 setup = (ROOT / "Resources/nullmoth-setup.sh").read_text()
 arm("the card is hidden in the page as shipped and every button on it starts disabled",
     '<div class="pane card" id="ggcard" hidden>' in html
@@ -2051,10 +2105,12 @@ arm("setup answers the two download steps without looking for a startup partitio
     and '/bin/bash "$GGS" "$GG" ${GGCONFIRM:+--confirm}; exit $?;; esac' in setup)
 refuse = setup.index('[ -f "${GGKIT:-}/v3-kit.json" ] || { echo "STOP macOS 27 is not offered by this build of 1401')
 arm("setup refuses a forward step without a kit before it looks for the OpenCore partition or opens a package",
-    0 < refuse < setup.index('step "Checking the driver package"') < setup.index('if [ -n "$CFG" ]; then C=$CFG;'), refuse)
+    0 < refuse < setup.index('\nphase_prepare_check\n') < setup.index('\nphase_check_package\n') < setup.index('\nphase_native\n'), refuse)  # the phases are called in this order
 arm("setup hands Golden Gate to its script only after the partition is found, and skips the driver package path",
     setup.index('if [ -n "${GG:-}" ]; then\n  # Prepare for Golden Gate: the steps live') > setup.index('OCREL=$(ocrel_in "$MP")')
     and '[ -z "${GG:-}" ] && { [ -z "$UPD" ] || [ $INSTALL_THEN_PREPARE = 1 ]; }; then' in setup)
 
+shutil.rmtree(SCRIPT_TMP, ignore_errors=True)
+shutil.rmtree(SHIM_DIR, ignore_errors=True)
 print("FAILED" if fails else "all passed")
 sys.exit(1 if fails else 0)

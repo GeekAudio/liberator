@@ -1,0 +1,17 @@
+# ruff 's rule set for p1401 and tools: errors, pyflakes, warnings, bugbear, pyupgrade. Line length is not enforced yet.
+line-length = 120
+target-version = "py312"
+
+[lint]
+select = ["E", "F", "W", "B", "UP"]
+# House style, kept on purpose (12-03): short guard clauses on one line (E701, E702), %-formatting in log text (UP031),
+# one-letter names in byte and table code (E741), and small one-line helper lambdas (E731).
+ignore = ["E501", "E701", "E702", "UP031", "E741", "E731"]
+
+[lint.per-file-ignores]
+# B023: each of these closures is called in the same loop pass that defines it (reviewed 12-03), so the late-binding
+# bug the rule looks for cannot happen there. New files still get the rule.
+"p1401/fwres.py" = ["B023"]
+"p1401/hwcapture.py" = ["B023"]
+"p1401/selftest.py" = ["B023"]
+"p1401/v3_macos27.py" = ["B023"]

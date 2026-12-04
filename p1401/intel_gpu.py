@@ -23,7 +23,7 @@ NO_DRIVER = "none"          # no Apple driver and no driver 1401 can offer yet; 
 
 INTEL_VENDOR = "8086"
 
-# The IDs WhateverXe 0.8.6 selects a backend for (its docs/device-selection.md). Same order as App.xeIds.
+# The IDs WhateverXe 0.8.7 selects a backend for (its docs/device-selection.md). Same order as App.xeIds.
 WHATEVERXE_IDS = (
     "9A40", "9A49", "9A59", "9A60", "9A68", "9A70", "9A78", "9AC0", "9AC9", "9AD9", "9AF8", "46D0", "46D1", "46D2",
     "46D3", "46D4", "4626", "4628", "462A", "46A0", "46A1", "46A2", "46A3", "46A6", "46A8", "46AA", "46B0", "46B1",
@@ -83,6 +83,17 @@ _NOTE = {
     NO_DRIVER: ("Graphics: {name} ({family}) has no Apple driver, and no driver 1401 can offer for it yet. " + _BASIC
                 + "."),
 }
+# What is being worked on for a family with no driver today, so the notice names a way forward instead of a dead end
+# (routes: ROUTE-IGPU-NEXTGEN). Nothing here promises acceleration: each text says "in progress" or names the missing
+# piece. A family not listed gets the plain "no driver yet" text.
+_ROUTE = {
+    "Lunar Lake (Xe2)": "Graphics acceleration for this generation is in progress in NullMoth's own Intel driver work.",
+    "Panther Lake (Xe3)": "Graphics acceleration for this generation is in progress in NullMoth's own Intel driver work.",
+    "Arc B-series (Battlemage)": "Graphics acceleration for this generation is in progress in NullMoth's own Intel driver work.",
+    "Rocket Lake (Xe-LP)": "It is the same graphics generation WhateverXe already runs on Tiger Lake, but its author has "
+                           "not added this GPU yet; the Mac app offers it as soon as a WhateverXe release lists it. The display works "
+                           "through NullMoth's Intel display driver in the meantime.",
+}
 _WITH_NVIDIA = (" WhateverXe has not been tested together with the NullMoth NVIDIA driver on the same machine.")
 
 
@@ -94,6 +105,8 @@ def note(name, gpu, nvidia=False):
         return None
     family, path = c
     text = _NOTE[path].format(name=name, family=family)
+    if path == NO_DRIVER and family in _ROUTE:
+        text += " " + _ROUTE[family]
     return text + _WITH_NVIDIA if (nvidia and path == WHATEVERXE) else text
 
 

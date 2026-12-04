@@ -21,6 +21,8 @@ This module only classifies and explains; it changes no config. policy.py and nu
 
 # Path each family takes. The value is what the user is told they will get.
 NATIVE = "full"                # Apple's own AMD driver: full acceleration.
+NATIVE_UNPROVEN = "unproven"   # In Apple's era of cards but not on its supported list for this macOS; may be basic display.
+SPOOF = "spoof"                # Apple's driver covers a sibling id; macOS 15 builds add a device-id spoof (see AMD_SPOOFS).
 NATIVE_LEGACY = "legacy"       # Native only on an older macOS; basic display on 15/26.
 RDNA3 = "rdna3"                # No Apple driver (RX 7000); basic display, opt-in test driver for acceleration.
 RDNA4 = "rdna4"                # No Apple driver (RX 9070/9060); basic display, experimental community driver only.
@@ -45,7 +47,9 @@ _RANGES = (
     (0x66A0, 0x66AF, "Vega 20 - Radeon VII (GCN 5)", NATIVE),
     (0x67C0, 0x67DF, "Polaris 10/20/30 - RX 470-590", NATIVE),
     (0x67E0, 0x67FF, "Polaris 11/21 - RX 460-560", NATIVE),
-    (0x6FDF, 0x6FDF, "Polaris 20 - RX 580 2048SP", NATIVE),
+    # Lexa 699F sits inside a wider native range below; it needs a spoof, so it is listed first.
+    (0x699F, 0x699F, "Lexa (Polaris 12) - RX 540/550", SPOOF),
+    (0x6FDF, 0x6FDF, "Polaris 20 - RX 580 2048SP", NATIVE_UNPROVEN),
     (0x6980, 0x699F, "Polaris 12 - RX 540-550", NATIVE),
     (0x6860, 0x687F, "Vega 10 - RX Vega 56/64", NATIVE),
     (0x69A0, 0x69AF, "Vega 12 - Pro Vega 16/20", NATIVE),
@@ -54,9 +58,9 @@ _RANGES = (
     (0x7340, 0x734F, "Navi 14 - RX 5300/5500", NATIVE),
     (0x7360, 0x736F, "Navi 12 - Pro 5600M", NATIVE),
     (0x73A0, 0x73BF, "Navi 21 - RX 6800/6900", NATIVE),
-    (0x73C0, 0x73DF, "Navi 22 - RX 6700", NATIVE),
+    (0x73C0, 0x73DF, "Navi 22 - RX 6700", NATIVE_UNPROVEN),
     (0x73E0, 0x73FF, "Navi 23 - RX 6600/6650", NATIVE),
-    (0x7420, 0x743F, "Navi 24 - RX 6400/6500", NATIVE),
+    (0x7420, 0x743F, "Navi 24 - RX 6400/6500", NATIVE_UNPROVEN),
     # --- Navi 3x (RDNA 3): no Apple driver ---
     (0x7448, 0x745F, "Navi 31 - RX 7900", RDNA3),
     (0x7470, 0x747F, "Navi 32 - RX 7700/7800", RDNA3),
@@ -90,6 +94,43 @@ _APUS = {
 # The community RDNA 4 projects, named so the notice can point users at them. Both are source-only (no release asset to
 # pin) and the authors report roughly 1080p, so 1401 does not bundle or auto-install either one.
 RDNA4_COMMUNITY = ("RX4Darwin/AMDRadeonRDNA4 (BSD-3)", "Almosst-DEV/Cobalt64 (MIT)")
+
+
+# Cards whose own id Apple's driver does not match but that run on it when the PCI device-id is changed to a sibling's.
+# Source: Dortania GPU-Buyers-Guide, modern-gpus/amd-gpu.md (written for macOS 15): Lexa RX 540/550 (699F) "Spoof to RX 550
+# (Baffin)" (67FF, the Baffin RX 550 row). The RX 6650 XT (73EF), which the guide also lists, is deliberately not here: ten
+# field machines report Metal with it on macOS 15 without a spoof, and a working card is never changed. Add it back
+# (target 73FF) only from a report that shows Metal missing. The page also lists 6981, 6985,
+# 6987 and 6995 as spoof-required but names the target only as a card ("WX 4100"), so those four are not here.
+# A spoof is only applied on macOS 15 (Darwin 24) until one macOS 26 report shows Metal with it (GPU-G4 step 4).
+AMD_SPOOFS = {0x699F: 0x67FF}
+
+
+def spoof_plan(gpus, darwin=None):
+    """[(name, gpu, old_id, new_id)] for the cards that get the AMD_SPOOFS device-id, or [] when none may.
+    A card is left alone when: it has no PCI path or is not on a PCI bus; the scan has an NVIDIA GPU (the card that drives
+    the display is not known, and a spoof on the other card could change what loads for it); or the scan already holds a real
+    card with the id the spoof would write (a genuine 73FF or 67FF next to the spoofed card must never be touched or
+    confused with it). darwin=None skips the macOS check (the build notice does not know the target yet); a given darwin
+    other than 24 (macOS 15) returns []."""
+    gpus = {n: g for n, g in (gpus or {}).items() if isinstance(g, dict)}
+    if darwin is not None and darwin[0] != 24:
+        return []
+    if any((g.get("Device ID") or "").upper().startswith("10DE-") for g in gpus.values()):
+        return []
+    real = {device_id(g) for g in gpus.values() if (g.get("Device ID") or "").upper().startswith("1002-")}
+    out = []
+    for name, g in gpus.items():
+        if not g.get("PCI Path") or not str(g.get("Bus Type", "PCI")).startswith("PCI"):
+            continue
+        if not (g.get("Device ID") or "").upper().startswith("1002-"):
+            continue
+        old = device_id(g)
+        new = AMD_SPOOFS.get(old)
+        if new is None or new in real:
+            continue
+        out.append((name, g, old, new))
+    return out
 
 
 def device_id(gpu):
@@ -136,10 +177,18 @@ _NOTE = {
             "acceleration is not yet available for any RDNA 4 GPU."),
     APU_VEGA: ("Graphics: {name} ({family}) AMD integrated graphics has no Apple driver. macOS installs on the "
                "firmware framebuffer (basic display). The community NootedRed kext supports this iGPU, but its licence "
-               "stops 1401 from bundling it; install NootedRed yourself for acceleration."),
+               "stops 1401 from bundling or downloading it; it is the author's project (github.com/ChefKissInc/NootedRed), "
+               "and you can download and install it yourself for acceleration."),
     APU_RDNA: ("Graphics: {name} ({family}) AMD integrated graphics has no Apple driver and no proven community driver "
                "(NootedRed does not reliably accelerate RDNA iGPUs). macOS installs on the firmware framebuffer "
-               "(basic display: desktop and apps work, no acceleration). Use a discrete supported GPU for acceleration."),
+               "(basic display: desktop and apps work, no acceleration). Acceleration for this iGPU is in progress in NullMoth's "
+               "own AMD driver work; until then a discrete supported GPU gives acceleration.{extra}"),
+    NATIVE_UNPROVEN: ("Graphics: {name} ({family}) is not on Apple's supported list for this macOS; it may run with "
+                      "basic display only. If it shows no Metal after the first start, send the report."
+                      "{extra}"),
+    SPOOF: ("Graphics: {name} ({family}) needs a different device id before Apple's AMD driver attaches. On a macOS 15 "
+            "build 1401 adds it (the id Dortania's AMD guide names for this card). On macOS 26 it is not added, because no "
+            "report shows it working there. If the screen stays on basic display after the first start, send the report."),
     UNKNOWN: ("Graphics: {name} ({family}) is an AMD card not yet in 1401's family table. macOS installs on the "
               "firmware framebuffer (basic display). Please report this device ID so it can be classified."),
 }
@@ -151,7 +200,18 @@ def note(name, gpu):
     if c is None:
         return None
     family, path = c
-    return _NOTE[path].format(name=name, family=family)
+    extra = ""
+    if path == NATIVE_UNPROVEN and 0x73C0 <= (device_id(gpu) or 0) <= 0x73DF:
+        extra = " A community driver, NootRX, exists for this card; its licence stops us from bundling it."
+    if path == APU_RDNA and (device_id(gpu) or 0) in (0x164E, 0x13C0):
+        # Raphael and Granite Ridge carry only 2 compute units: valid and slow, not unsupported (ROUTE-IGPU-NEXTGEN R5)
+        extra = " This chip has only 2 graphics compute units, so graphics will stay light even when acceleration arrives."
+    if path == RDNA4 and 0x7590 <= (device_id(gpu) or 0) <= 0x75AF:
+        # Navi 44 (RX 9060): the RDNA 4 community kext's author lists it as not handled, so no driver we know of covers it.
+        return (f"Graphics: {name} ({family}) has no Apple driver and no community driver we know of covers it (the "
+                "RDNA 4 community drivers handle only the RX 9070, Navi 48). macOS installs and runs on the firmware "
+                "framebuffer (basic display: desktop and apps work, no acceleration).")
+    return _NOTE[path].format(name=name, family=family, extra=extra)
 
 
 def notes(report, skip_ids=()):

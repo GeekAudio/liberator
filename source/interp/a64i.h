@@ -1,12 +1,13 @@
 // a64i.h — the arm64 interpreter core: one instruction at a time against an explicit register file.
-// // RUNG 1 OF UNIVERSAL-27-PLAN.md. Translation stays the fast path; this runs code the translator never
-// saw (a target outside every lifted function, a first launch before the background translation exists), so a
-// miss in __arm2x86_lookup becomes execution instead of `no entry for <addr>` + abort.
+//
+// RUNG 1 OF UNIVERSAL-27-PLAN.md. Translation stays the fast path; this runs code the translator never
+//    saw (a target outside every lifted function, a first launch before the background translation exists), so a
+//    miss in __arm2x86_lookup becomes execution instead of `no entry for <addr>` + abort.
 // The core is host-independent C: memory is the process's own (arm64 images are mapped at their addresses),
-// so a load is a load. It is certified by the same 2,224-form, 16-state M4 truth the lifter is (ops/risu,
-// interp/idriver), on an arm64 Mac and on an x86 PC.
+//    so a load is a load. It is certified by the same 2,224-form, 16-state M4 truth the lifter is (ops/risu,
+//    interp/idriver), on an arm64 host and on an x86 host.
 // It never guesses. An encoding it does not implement returns A64_UNDEF with the pc unchanged, and the caller
-// reports the word and the address; nothing is approximated.
+//    reports the word and the address; nothing is approximated.
 #pragma once
 #include <stdint.h>
 

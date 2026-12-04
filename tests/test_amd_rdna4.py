@@ -86,6 +86,17 @@ class RegisterAndApply(unittest.TestCase):
         amd_rdna4.apply_kexts(ocpe, {"GPU": {"RX 9070 XT": amd("7550")}}, "24.0.0", notices)
         self.assertEqual(ocpe.k.checked, [])
         self.assertTrue(any("Include experimental drivers" in n for n in notices), notices)
+        # Field 12-02: the only RX 9070 XT PC in the uploads never had stage 2 run. The notice must name the Mac app route
+        # as well, which does not need a rebuild (setup adds the kext and the Metal package itself).
+        self.assertTrue(any("open the 1401 app" in n and "AMD Radeon RX 9070" in n for n in notices), notices)
+
+    def test_navi44_rx9060_never_gets_the_kext_even_with_experimental_on(self):
+        # Field: two RX 9060 XT (7590) uploads, no Metal. The kext does not handle Navi 44, so it must not be added.
+        amd_rdna4.register()
+        ocpe, notices = FakeOcpe(), []
+        amd_rdna4.apply_kexts(ocpe, {"GPU": {"RX 9060 XT": amd("7590")}}, "24.0.0", notices, experimental=True)
+        self.assertEqual(ocpe.k.checked, [])
+        self.assertFalse(amd_rdna4.applies({"GPU": {"RX 9060 XT": amd("7590")}}))
 
     def test_negative_control_no_navi48_means_no_kext_and_no_notice(self):
         amd_rdna4.register()

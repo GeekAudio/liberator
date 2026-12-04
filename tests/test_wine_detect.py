@@ -2,6 +2,8 @@
 
 Wine's WMI has no device database: Win32_PnPEntity raised DISP_E_EXCEPTION three times and the scan gave up with
 "Windows could not read its device database (WMI) 3 times", blaming a Windows that was never there."""
+import sys as _sys, os as _os
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -71,7 +73,7 @@ class WineDetection(unittest.TestCase):
         self.assertIn('"wine_get_version"', checks)
         self.assertIn(r'@"Software\Wine"', checks)
         self.assertIn('needs real Windows; Wine cannot read the hardware', checks)
-        form = (ROOT / 'windows/App/MainForm.cs').read_text()
+        form = __import__("winsrc").main_form()
         scan_step = form[form.index('if (page == 1 && !scanned)'):form.index('"p1401.scan "')]
         self.assertIn('SystemChecks.UnderWine()', scan_step)
         self.assertIn('SystemChecks.WineMessage', scan_step)

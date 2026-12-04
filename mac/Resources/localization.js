@@ -38,7 +38,8 @@ if (localization) {
     if (Object.hasOwn(strings, source)) node.data = node.data.replace(text, () => t(source));
   }
   const attributes = ["aria-label", "title", "placeholder", "data-title", "data-ready", "data-other-os", "data-driver-here",
-    "data-on27", "data-off27", "data-done", "data-kept", "data-need", "data-from", "data-kit", "data-keep", "data-none"];
+    "data-on27", "data-off27", "data-loaded27", "data-no-mux", "data-no-nvidia-gg", "data-done", "data-kept",
+    "data-need", "data-from", "data-kit", "data-keep", "data-none"];
   for (const attribute of attributes) {
     document.querySelectorAll(`[${attribute}]`).forEach((element) => {
       element.setAttribute(attribute, t(element.getAttribute(attribute)));

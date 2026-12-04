@@ -2,7 +2,7 @@
 
 Two parts:
 
-1. Always: a synthetic reference (a macOS 27.2 config with its kexts) is turned into a kit with tools/v3_kit.py, a
+1. Always: a synthetic reference (a macOS 27.2 config with its kexts) is turned into a kit with tools/build/v3_kit.py, a
    synthetic macOS 26 build is turned into a macOS 27 one with v3_macos27.apply(), and the result is compared with the
    reference. Each guard is checked in both directions: the unchanged macOS 26 build must FAIL the comparison, a kit
    without -v must be refused, and with no kit at all the build must refuse macOS 27.
@@ -23,13 +23,16 @@ import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# The kit builder picks up a built NMXRTC.kext from realmac27/kext/NMXRTC/out by itself. A test must never see one built into a real
+# checkout, so every module that imports this one runs with that folder pinned to an empty temporary one.
+os.environ["NMX_OWN_RTC_DEFAULT_DIR"] = tempfile.mkdtemp(prefix="no-default-rtc-")
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(HERE, "tools"))
+sys.path[0:0] = [os.path.join(HERE, "tools", g) for g in ("build", "check", "corpus")]
 from p1401 import engine, v3_macos27  # noqa: E402
 import v3_kit  # noqa: E402
 
 NV = "7C436110-AB2A-4BBB-A880-FE41995C9F82"
-# The platform kexts every macOS 27 build carries beside A2XACPIPlatform (tools/v3_kit.py SPEC).
+# The platform kexts every macOS 27 build carries beside A2XACPIPlatform (tools/build/v3_kit.py SPEC).
 PLATFORM = ["NetArm2x86IOAPIC.kext", "AppleRTC.kext", "efiruntime.kext", "efinvram.kext", "NativeUSBHIDRoute.kext"]
 
 
@@ -677,3 +680,112 @@ class FirstRealUpgrade(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class LegacyBroadcomWifi(unittest.TestCase):
+    """The older Broadcom Wi-Fi stack is renamed on the machine from its own macOS 26 kexts; nothing of Apple's is in
+    the kit. The converter itself is not run here (it needs Apple's binaries): a stand-in writes what it would."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.kdir = os.path.join(self.tmp, "Kexts")
+        for src, _, exe in v3_macos27.LEGACY_WIFI:
+            os.makedirs(os.path.join(self.kdir, src, os.path.dirname(exe)))
+            open(os.path.join(self.kdir, src, exe), "wb").write(b"old")
+        os.makedirs(os.path.join(self.kdir, "IO80211FamilyLegacy.kext", "Contents", "PlugIns", "AirPortBrcmNIC.kext"))
+        self.tool = os.path.join(self.tmp, "nmwifirename")
+        open(self.tool, "w").write("#!/bin/sh\nexit 0\n")
+        os.chmod(self.tool, 0o755)
+        self.calls = []
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def fake_run(self, argv):
+        self.calls.append(argv)
+        # the bundles the tool is given are copies, already without the old family's plug-ins
+        self.assertFalse(os.path.exists(os.path.join(argv[2], "Contents", "PlugIns")))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def add_rows(self, names):
+        return [{"BundlePath": n, "Enabled": True, "MaxKernel": "26.99.99"} for n in names]
+
+    def test_all_three_present_adds_the_three_27_entries_once(self):
+        add = self.add_rows([s for s, _, _ in v3_macos27.LEGACY_WIFI])
+        rows = v3_macos27._legacy_wifi(add, self.kdir, [], self.tool, run=self.fake_run)
+        made = [e for e in add if e.get("Comment") == v3_macos27.LEGACY_WIFI_COMMENT]
+        self.assertEqual([e["BundlePath"] for e in made], [d for _, d, _ in v3_macos27.LEGACY_WIFI])
+        self.assertTrue(all(e["MinKernel"] == "27.0.0" and e["MaxKernel"] == "" for e in made))
+        self.assertEqual(len(rows), 3)
+        # the old family's plug-in copy of the card driver is left out of the 27 copy
+        self.assertFalse(os.path.exists(os.path.join(self.kdir, "NM80211FamilyLegacy.kext", "Contents", "PlugIns")))
+        # a second build (a machine already carrying the copies) does not add the entries again
+        v3_macos27._legacy_wifi(add, self.kdir, [], self.tool, run=self.fake_run)
+        self.assertEqual(sum(e.get("Comment") == v3_macos27.LEGACY_WIFI_COMMENT for e in add), 3)
+
+    def test_a_partial_stack_adds_nothing_and_says_so(self):
+        add = self.add_rows(["IOSkywalkFamily.kext", "IO80211FamilyLegacy.kext"])
+        notices = []
+        v3_macos27._legacy_wifi(add, self.kdir, notices, self.tool, run=self.fake_run)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(len(add), 2)
+        self.assertIn("older Broadcom Wi-Fi", notices[0])
+
+    def test_a_mac_without_the_stack_gets_nothing(self):
+        add = self.add_rows(["Lilu.kext"])
+        self.assertEqual(v3_macos27._legacy_wifi(add, self.kdir, [], self.tool, run=self.fake_run), [])
+        self.assertEqual(self.calls, [])
+
+    def test_a_disabled_stack_is_not_converted(self):
+        add = self.add_rows([s for s, _, _ in v3_macos27.LEGACY_WIFI])
+        add[0]["Enabled"] = False
+        v3_macos27._legacy_wifi(add, self.kdir, [], self.tool, run=self.fake_run)
+        self.assertFalse(any(e.get("Comment") == v3_macos27.LEGACY_WIFI_COMMENT for e in add))
+
+    def test_a_kit_without_the_tool_stops_the_build(self):
+        add = self.add_rows([s for s, _, _ in v3_macos27.LEGACY_WIFI])
+        with self.assertRaises(v3_macos27.KitError):
+            v3_macos27._legacy_wifi(add, self.kdir, [], os.path.join(self.tmp, "absent"), run=self.fake_run)
+
+    def test_a_converter_failure_stops_the_build(self):
+        add = self.add_rows([s for s, _, _ in v3_macos27.LEGACY_WIFI])
+        bad = lambda argv: subprocess.CompletedProcess(argv, 1, "", "machine code changed")  # noqa: E731
+        with self.assertRaises(v3_macos27.KitError):
+            v3_macos27._legacy_wifi(add, self.kdir, [], self.tool, run=bad)
+
+
+class ClockKeptOnUpgrade(unittest.TestCase):
+    """A macOS 27 setup that already starts with AppleRTC keeps it; one without gets our NMXRTC."""
+
+    def fixture(self, efi_has_apple_rtc):
+        from unittest import mock  # noqa: PLC0415
+        tmp = tempfile.mkdtemp(prefix="v3rtc-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        own = os.path.join(tmp, "own")
+        kext(own, "NMXRTC.kext")
+        with mock.patch.dict(os.environ, {"NMX_OWN_RTC": os.path.join(own, "NMXRTC.kext")}):
+            f = Fixture(tmp)
+        self.assertIn("NMXRTC.kext", [k["name"] for k in f.kit["kexts"]])
+        if efi_has_apple_rtc:
+            cpath = os.path.join(f.efi, "EFI", "OC", "config.plist")
+            cfg = read(cpath)
+            e = kext(f.efi_kexts, "AppleRTC.kext")
+            e["MinKernel"] = "27.0.0"
+            cfg["Kernel"]["Add"].append(e)
+            write(cpath, cfg)
+        return f
+
+    def names(self, f):
+        return [e["BundlePath"] for e in f.built()["Kernel"]["Add"] if e.get("Enabled")]
+
+    def test_an_existing_27_applertc_is_kept_and_nmxrtc_not_added(self):
+        f = self.fixture(True)
+        changes = v3_macos27.apply(f.efi, f.kit, [], f.report)
+        self.assertIn("AppleRTC.kext", self.names(f))
+        self.assertNotIn("NMXRTC.kext", self.names(f))
+        self.assertTrue(any(c["v3"] == "kept AppleRTC" for c in changes), changes)
+
+    def test_a_setup_without_it_gets_nmxrtc(self):
+        f = self.fixture(False)
+        v3_macos27.apply(f.efi, f.kit, [], f.report)
+        self.assertIn("NMXRTC.kext", self.names(f))

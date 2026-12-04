@@ -2,17 +2,17 @@
  *
  * reuses: CoreFoundation's own rule (a main bundle with an empty info dictionary takes the one embedded in the
  *   executable); ws_quartz.c's arm-from-main shape; slice_arm64() supplies the guest slice.
- * new-because: on an unmodified macOS 27 system, WindowServer exits 139, ud2 in +[BSServiceConnectionListener
+ * new-because: stock-27 bench: WindowServer exit 139 x9, ud2 in +[BSServiceConnectionListener
  *   _listenerWithManager:configuration:handler:], "failed to find domain 'BKSHIDServices'" (BSServiceConnectionListener.m:194).
  *
- * The bug: CF reads __TEXT,__info_plist from the x86_64 slice of the running file, which is our host and has none.
+ * THE BUG: CF reads __TEXT,__info_plist from the x86_64 slice of the running file, which is our host and has none.
  *    Apple's copy sits in the arm64e slice, so every daemon's main bundle was empty: no id, no BSServiceDomains.
- *    An older-release x86 WindowServer carried its own copy, so this only appears once that part is removed.
- * Checked on an x86_64 process with the real x86 BoardServices and the same call: no plist = the identical
+ *    The old-release x86 WindowServer carried its own copy, so this wall appeared only when that part was removed.
+ * MEASURED (x86_64 under Rosetta, real x86 BoardServices, the same call): no plist = the identical
  *    :194 failure; plist merged = "initializing automatic domain BKSHIDServices"; dict class __NSDictionaryM.
- * BSServiceDomains only. Merging for every guest with a section hung boot: all vCPUs idle, no panic,
+ * BSServiceDomains only. Merging for every guest with a section hung the boot: all vCPUs idle, no panic,
  *    serial silent from spawn 61 (logd, xpcproxy, and trustd all carry a plist and now called CF at start). Cause within CF
- *    not proven; the trigger is limited to the key the x86 frameworks are known to need.
+ *    not proven; the trigger is limited to the key the x86 frameworks are measured to need.
  * Empty dict only: a bundle with a real Info.plist wins, exactly as in CF. Never pid 1: launchd has no use for it
  *    and a CF surprise there takes the machine down. A guest with no section does not touch CF at all.
  */
@@ -60,9 +60,9 @@ void a2x_guest_infoplist(const uint8_t *macho, size_t len) {
     size_t n = 0;
     const uint8_t *x = find_section(macho, len, &n);
     if (!x || !n || getpid() == 1) return;
-    /* the carriers known to need their plist: BSServiceDomains (WindowServer) and CMIOExtension
+    /* the carriers measured to need their plist: BSServiceDomains (WindowServer,) and CMIOExtension
           (camera extensions: +[CMIOExtensionProvider startServiceWithProvider:] throws "CMIOExtension information
-          dictionary missing from the Info.plist"). Still never every guest (that hung boot, see above). */
+          dictionary missing from the Info.plist", serial-1101au.log). Still never every guest (the hang). */
     const char *key = memmem(x, n, "BSServiceDomains", 16) ? "BSServiceDomains"
                     : memmem(x, n, "CMIOExtension", 13) ? "CMIOExtension" : 0;
     if (!key) return;

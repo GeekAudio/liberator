@@ -1,6 +1,7 @@
 #!/bin/bash
 # Starts the login window once the window server answers. It is the login window's launch entry.
 
+set -u   # an unset variable is a bug here, not an empty string
 LW=/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow
 LOG=/var/log/nullmoth-ws-gate.log
 GATE_DONE=/var/run/lw-gate.done                       # this gate's per-boot record (/var/run is emptied at boot)
@@ -49,9 +50,9 @@ console_login_since_boot() {
   now=$(date +%s); year=$(date +%Y)
   while IFS= read -r line; do
     set -- $line
-    [ "$2" = console ] && [ $# -ge 6 ] || continue
-    t=$(date -j -f "%Y %a %b %e %H:%M" "$year $3 $4 $5 $6" +%s 2>/dev/null) || continue
-    [ "$t" -gt "$now" ] && t=$(date -j -f "%Y %a %b %e %H:%M" "$((year - 1)) $3 $4 $5 $6" +%s 2>/dev/null)
+    [ "${2:-}" = console ] && [ $# -ge 6 ] || continue
+    t=$(date -j -f "%Y %a %b %e %H:%M" "$year ${3:-} ${4:-} ${5:-} ${6:-}" +%s 2>/dev/null) || continue
+    [ "$t" -gt "$now" ] && t=$(date -j -f "%Y %a %b %e %H:%M" "$((year - 1)) ${3:-} ${4:-} ${5:-} ${6:-}" +%s 2>/dev/null)
     [ -n "$t" ] && [ "$t" -ge $((boot - 60)) ] && { echo yes; return; }
   done <<< "$out"
   echo no

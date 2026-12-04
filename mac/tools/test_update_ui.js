@@ -64,3 +64,7 @@ assert(!says('which hides discrete GPUs') && says('No NVIDIA card was found'));
 event('scan',bare({hiddenNvidia:['RTX 4060 Laptop']}));
 assert(says('RTX 4060 Laptop') && says('disable-gpu'));
 console.log('A machine with no visible NVIDIA card is told why, and hiding boot-args keep their own advice.');
+event('scan',machine(26,{goldenGate:true,ggKit:'current',gpus:[],kexts:0,metal:[],files:false}));
+assert(V.noNvidiaGg && says(V.noNvidiaGg));
+assert(!says("can't be used here") && !element('ggprep').disabled);
+console.log('Golden Gate stays available when only the NVIDIA driver is unsupported.');

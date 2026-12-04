@@ -22,13 +22,33 @@ if [ -n "$SYS" ] || [ -n "$DATA" ]; then
   [ -f "$SYS/System/Library/CoreServices/SystemVersion.plist" ] || { echo "STOP: $SYS is not a macOS system volume"; exit 1; }
   [ -d "$DATA/Library" ] || { echo "STOP: $DATA is not a macOS data volume"; exit 1; }
 fi
+# >>> common.sh ownpath
 r() { case "$1" in /Library|/usr/local|/private/var|/Users|/Library/*|/usr/local/*|/private/var/*|/Users/*) printf '%s' "$DATA$1";; *) printf '%s' "$SYS$1";; esac; }
+# <<< common.sh ownpath
 STATE=$(r /Library/NullMoth/golden-gate)
 ORIG=$STATE/orig
 LOG=$STATE/install.log
 PB=/usr/libexec/PlistBuddy
 say() { echo "$*"; [ -d "$STATE" ] && echo "$(date '+%F %T') $*" >> "$LOG"; }
+# >>> common.sh kitdie
 die() { say "STOP: $*"; exit 1; }
+# <<< common.sh kitdie
+# >>> common.sh work
+# mk_work: one private working folder per run (mode 0700) under /private/var/tmp, removed on exit, interrupt or
+# termination. Sets NM_WORK and returns; call it once. Callers use sub-paths of $NM_WORK instead of their own mktemp.
+# A script with its own cleanup() calls nm_cleanup_work from it.
+mk_work() {
+  [ -n "${NM_WORK:-}" ] && return 0
+  NM_WORK=$(mktemp -d /private/var/tmp/nullmoth.XXXXXX 2>/dev/null || mktemp -d /tmp/nullmoth.XXXXXX) || return 1   # /tmp where the first is missing (Recovery)
+  chmod 700 "$NM_WORK"
+  trap nm_cleanup_work EXIT
+  trap 'nm_cleanup_work; exit 130' INT
+  trap 'nm_cleanup_work; exit 143' TERM
+}
+nm_cleanup_work() { [ -n "${NM_WORK:-}" ] && [ -d "$NM_WORK" ] && rm -rf "$NM_WORK"; NM_WORK=; return 0; }
+# <<< common.sh work
+# every temporary file of this run lives in one private folder that is removed on exit, including a stop
+mk_work || { echo "STOP: could not make a private working folder"; exit 1; }
 run() { if [ "$MODE" = "--apply" ]; then "$@"; else echo "  would run: $*"; fi; }
 # A file this install replaces is kept, never deleted: when what is in place differs from what is placed, the copy in
 # place goes to a dated folder under /Library/NullMoth/backups first (the originals above are the files from before the
@@ -88,6 +108,7 @@ if [ "$MODE" = "--uninstall" ]; then
            /Library/LaunchDaemons/com.nullmoth.keepdisplayawake.boot.plist /Library/LaunchDaemons/com.nullmoth.startreport.plist /Library/LaunchDaemons/com.nullmoth.spotlightown.plist; do
     [ -f "$(r "$f")" ] && { [ -z "$SYS" ] && launchctl bootout system "$f" 2>/dev/null; rm -f "$(r "$f")"; }
   done
+  rm -rf "$(r /Library/NullMoth/cacheset)" "$(r /Library/NullMoth/cacheset.stamp)"
   rm -rf "$(r /usr/libexec/a2x)" "$(r /Library/NullMoth/bringup)" "$(r /usr/local/libexec/a2x-keepalive.sh)" "$(r /usr/local/lib/arm2x86)"
   if [ -f "$STATE/added.list" ]; then
     while IFS= read -r p; do [ -n "$p" ] || continue; [ -e "$ORIG$p" ] || rm -f "$(r "$p")"; done < "$STATE/added.list"
@@ -119,7 +140,7 @@ fi
 [ "$MODE" = "--apply" ] && { mkdir -p "$ORIG" || die "cannot create $STATE"; chmod 755 "$STATE"; }
 
 echo "== 2. the interpreter in /usr/libexec/a2x"
-SIGNED=$(mktemp /tmp/gg-host.XXXXXX)
+SIGNED=$(mktemp "$NM_WORK/host.XXXXXX")
 cp "$HERE/a2x/a2xhost-mac.unsigned" "$SIGNED" || die "copy"
 /usr/bin/codesign -f -s - -i .a2xhost-mac --entitlements "$HERE/a2x/a2xhost-standalone.entitlements.plist" "$SIGNED" >/dev/null 2>&1 || die "could not sign the interpreter"
 /usr/bin/codesign --verify --strict "$SIGNED" || die "the signed interpreter does not verify"
@@ -141,7 +162,7 @@ BOARDSRC="$HERE/a2x/board"
 case "${A2X_BOARD:-}" in
   "") ;;
   *[!A-Za-z0-9-]*) die "the board name '$A2X_BOARD' is not a board name";;
-  *) BOARDSRC=$(mktemp /tmp/gg-board.XXXXXX) && printf '%s' "$A2X_BOARD" > "$BOARDSRC" || die "could not write the board name";;
+  *) BOARDSRC=$(mktemp "$NM_WORK/board.XXXXXX") && printf '%s' "$A2X_BOARD" > "$BOARDSRC" || die "could not write the board name";;
 esac
 if [ -f "$BOARDSRC" ]; then
   run mkdir -p "$(r /Library/NullMoth/a2x)"
@@ -156,6 +177,9 @@ run mkdir -p "$(r /usr/local/lib/arm2x86)"
 place 755 "$HERE/a2x/libc++.1.0.dylib" "$(r /usr/local/lib/arm2x86/libc++.1.0.dylib)"
 
 place 755 "$HERE/a2x/libcsfill.dylib" "$(r /usr/libexec/a2x/libcsfill.dylib)"
+# Find My: the builder of arm64 library copies, its list, and the start-up step that runs it (a2x-keepalive.sh)
+for f in guestset cacheset.sh; do place 755 "$HERE/a2x/$f" "$(r "/usr/libexec/a2x/$f")"; done
+place 644 "$HERE/a2x/cacheset.list" "$(r /usr/libexec/a2x/cacheset.list)"
 for cs_job in /System/Library/LaunchAgents/com.apple.corespotlightd.plist /System/Library/LaunchAgents/com.apple.managedcorespotlightd.plist; do
 cs_f=$(r "$cs_job")
 if [ ! -f "$cs_f" ]; then echo "  no $cs_job on this system; skipped"
@@ -163,7 +187,7 @@ elif [ "$("$PB" -c "Print :EnvironmentVariables:DYLD_INSERT_LIBRARIES" "$cs_f" 2
 elif "$PB" -c "Print :EnvironmentVariables:DYLD_INSERT_LIBRARIES" "$cs_f" >/dev/null 2>&1; then die "$cs_job already inserts another library; not touched"
 elif [ "$MODE" != "--apply" ]; then echo "  would edit: $cs_job"
 else
-  cs_t=$(mktemp /tmp/gg-job.XXXXXX) && cp "$cs_f" "$cs_t" || die "copy of $cs_job"
+  cs_t=$(mktemp "$NM_WORK/job.XXXXXX") && cp "$cs_f" "$cs_t" || die "copy of $cs_job"
   "$PB" -c "Print :EnvironmentVariables" "$cs_t" >/dev/null 2>&1 || "$PB" -c "Add :EnvironmentVariables dict" "$cs_t" >/dev/null || die "could not edit $cs_job"
   "$PB" -c "Add :EnvironmentVariables:DYLD_INSERT_LIBRARIES string /usr/libexec/a2x/libcsfill.dylib" "$cs_t" >/dev/null || die "could not edit $cs_job"
   /usr/bin/plutil -lint "$cs_t" >/dev/null || die "the edited $cs_job does not parse; not installed"
@@ -212,6 +236,11 @@ run mkdir -p "$(r /Library/NullMoth/menubar)" "$(r /Library/LaunchAgents)"
 place 755 "$HERE/menubar/NullMoth Menu Bar" "$(r "/Library/NullMoth/menubar/NullMoth Menu Bar")"
 /usr/bin/plutil -lint "$HERE/agents/com.nullmoth.menubar-guard.plist" >/dev/null || die "com.nullmoth.menubar-guard.plist does not parse"
 place 644 "$HERE/agents/com.nullmoth.menubar-guard.plist" "$(r /Library/LaunchAgents/com.nullmoth.menubar-guard.plist)"
+# Generative search (hybridsearchd) needs Apple silicon: its framework stops with "Not supported on non-Apple silicon
+# device" when its indexing task starts, and Intel Tahoe does not ship it at all. Apple's feature-flag override is not
+# read on this build, so this agent turns the job off for each user at login with launchd's own per-service disable.
+/usr/bin/plutil -lint "$HERE/agents/com.nullmoth.intel-unsupported.plist" >/dev/null || die "com.nullmoth.intel-unsupported.plist does not parse"
+place 644 "$HERE/agents/com.nullmoth.intel-unsupported.plist" "$(r /Library/LaunchAgents/com.nullmoth.intel-unsupported.plist)"
 
 echo "== 3b. Apple's own macOS updates are not downloaded or installed by themselves"
 # The kernel collections and the system patches of this package are made for one build ($KITBUILD). A newer macOS 27 build
@@ -222,7 +251,21 @@ echo "== 3b. Apple's own macOS updates are not downloaded or installed by themse
 add 644 "$HERE/hold/com.apple.SoftwareUpdate.plist" /Library/Preferences/com.apple.SoftwareUpdate.plist
 
 echo "== 3a. two files macOS 27 needs on an Intel PC and does not have"
-add 644 "$HERE/driverkit/dyld_shared_cache_x86_64" /System/DriverKit/System/Library/dyld/dyld_shared_cache_x86_64
+# The DriverKit cache is Apple's file and is not in this package. The app fetched it from Apple's macOS 27 restore image on this
+# machine, applied driverkit/dsc-recipe.json and left the result in the folder NMX_APPLE_FETCHED names (the same setting the
+# kext rows use).
+# The laydown makes it from Apple's own file in the restore image (laydown/nmdsc); an install already running macOS 27 has it
+# from then (or from an earlier kit, which carried the same bytes). Either way the file in place must be the recipe's.
+DKFIN=$(/usr/bin/plutil -extract final_sha256 raw -o - "$HERE/driverkit/dsc-recipe.json") || die "the DriverKit recipe does not read"
+DKT=$(r /System/DriverKit/System/Library/dyld/dyld_shared_cache_x86_64)
+DSC=${NMX_APPLE_FETCHED:+${NMX_APPLE_FETCHED%/}/dyld_shared_cache_x86_64}
+if [ -f "$DKT" ] && [ "$(/usr/bin/shasum -a 256 "$DKT" | awk '{print $1}')" = "$DKFIN" ]; then
+  echo "  DriverKit cache: in place and the recipe's file; kept"
+elif [ -n "$DSC" ] && [ -f "$DSC" ] && [ "$(/usr/bin/shasum -a 256 "$DSC" | awk '{print $1}')" = "$DKFIN" ]; then
+  add 644 "$DSC" /System/DriverKit/System/Library/dyld/dyld_shared_cache_x86_64
+else
+  die "the DriverKit cache is missing: it is made from Apple's own file in the macOS 27 restore image when macOS 27 is laid down, and this system has none that matches the recipe"
+fi
 CHG="$HERE/lib/charging-init.dylib"
 [ -f "$CHG" ] || die "kit has no lib/charging-init.dylib"
 chgsum=$(/usr/bin/shasum -a 256 "$CHG" | awk '{print $1}')
@@ -242,7 +285,7 @@ gate_job() {  # <job path> <Apple's program> <gate script> <ws|lw>
   if [ "$cur" = "$gate" ]; then echo "  already through its gate: $lf"; return 0; fi
   [ "$cur" = "$apple" ] || die "$lf starts $cur, which is neither Apple's program nor the gate; not touched"
   if [ "$MODE" != "--apply" ]; then echo "  would edit: $lf"; return 0; fi
-  t=$(mktemp /tmp/gg-job.XXXXXX) && cp "$f" "$t" || die "copy of $lf"
+  t=$(mktemp "$NM_WORK/job.XXXXXX") && cp "$f" "$t" || die "copy of $lf"
   "$PB" -c "Set :ProgramArguments:0 $gate" "$t" >/dev/null || die "could not edit $lf"
   if [ "$kind" = ws ]; then
     for k in StandardErrorPath StandardOutPath; do
@@ -271,7 +314,7 @@ drop_service() {  # <job path> <service name>
   f=$(r "$lf"); [ -f "$f" ] || die "$lf is missing on this system"
   if ! "$PB" -c "Print :MachServices:$svc" "$f" >/dev/null 2>&1; then echo "  already without $svc: $lf"; return 0; fi
   if [ "$MODE" != "--apply" ]; then echo "  would edit: $lf"; return 0; fi
-  t=$(mktemp /tmp/gg-job.XXXXXX) && cp "$f" "$t" || die "copy of $lf"
+  t=$(mktemp "$NM_WORK/job.XXXXXX") && cp "$f" "$t" || die "copy of $lf"
   "$PB" -c "Delete :MachServices:$svc" "$t" >/dev/null || die "could not edit $lf"
   /usr/bin/plutil -lint "$t" >/dev/null || die "the edited $lf does not parse; not installed"
   "$PB" -c "Print :MachServices:$svc" "$t" >/dev/null 2>&1 && die "the edit of $lf did not take; not installed"
@@ -308,7 +351,7 @@ bt_force1m() {
   if [ -f "$f" ] && [ "$("$PB" -c "Print :Stack:force1M" "$f" 2>/dev/null)" = true ]; then echo "  already set: $lf"; return 0; fi
   if [ "$MODE" != "--apply" ]; then echo "  would set Stack:force1M in $lf"; return 0; fi
   mkdir -p "$(dirname "$f")" || die "could not make the folder for $lf"
-  t=$(mktemp /tmp/gg-bt.XXXXXX) || die "temp file for $lf"
+  t=$(mktemp "$NM_WORK/bt.XXXXXX") || die "temp file for $lf"
   if [ -f "$f" ]; then cp "$f" "$t" || die "copy of $lf"; else rm -f "$t"; fi
   "$PB" -c "Print :Stack" "$t" >/dev/null 2>&1 || "$PB" -c "Add :Stack dict" "$t" >/dev/null || die "could not edit $lf"
   "$PB" -c "Delete :Stack:force1M" "$t" >/dev/null 2>&1
@@ -331,7 +374,9 @@ KEEP_EDITED=" /System/Library/LaunchDaemons/com.apple.WindowServer.plist /System
 # Unknown", model "Mac") instead of this Mac's chip and model.
 # lsd: Apple's file has its own Intel half, so without a route it runs natively and LaunchServices marks every
 # ARM-only app it registers "unsupported" (System Settings by bundle id, widgets, menu bar items all disappear).
-KEEP_ROUTED="/usr/sbin/system_profiler /usr/libexec/lsd /System/Library/CoreServices/talagentd /System/Library/CoreServices/diagnostics_agent /System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter"
+# hybridsearchd: Apple's file has an Intel half that refuses to run on this build, and the exec hook only hosts
+# programs without one, so without a route search's helper never starts.
+KEEP_ROUTED="/usr/sbin/system_profiler /usr/libexec/lsd /usr/libexec/hybridsearchd /System/Library/CoreServices/talagentd /System/Library/CoreServices/diagnostics_agent /System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter"
 # 4a. A kit from before the exec hook kept "originals" that were themselves routes, and left routes on the system
 # volume with no original at all. Putting those back would put an old interpreter back. A route is Apple's universal
 # file with one Intel half added: a2x/unroute takes that half out, and the result is accepted only when it carries
@@ -345,7 +390,7 @@ apple_signed() { local cand=$1 real=$2 b t rc
   /usr/bin/codesign -v -R="anchor apple" "$cand" >/dev/null 2>&1 && return 0
   case "$real" in */Contents/MacOS/*) b=${real%/Contents/MacOS/*};; *) return 1;; esac
   [ -f "$b/Contents/Info.plist" ] || return 1
-  t=$(mktemp -d /private/tmp/ggsig.XXXXXX) || return 1
+  t=$(mktemp -d "$NM_WORK/sig.XXXXXX") || return 1
   mkdir -p "$t/b.${b##*.}/Contents/MacOS" "$t/b.${b##*.}/Contents/_CodeSignature" \
     && cp "$b/Contents/Info.plist" "$t/b.${b##*.}/Contents/" && cp "$cand" "$t/b.${b##*.}/Contents/MacOS/${real##*/}" || { rm -rf "$t"; return 1; }
   [ -f "$b/Contents/_CodeSignature/CodeResources" ] && cp "$b/Contents/_CodeSignature/CodeResources" "$t/b.${b##*.}/Contents/_CodeSignature/"

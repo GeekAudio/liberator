@@ -86,6 +86,63 @@ if [ -n "$BOARD" ] && sysctl -n a2x.board_id >/dev/null 2>&1; then
     fi
 fi
 
+# The Apple identity macOS 27 sees (model, serial, chip IDs, processor name), only while it runs: the firmware tables
+# keep the Intel identity Tahoe on the same drive needs. /Library/NullMoth/a2x/identity holds
+# "<model>|<processor name>|<chip id>" (e.g. "Mac17,15|Apple M5 Ultra|0x6050"); the serial and the unique chip ID
+# are made from this machine's own platform UUID, so they are stable across starts and differ between machines.
+# Apple silicon serials are 10 characters with no model code: the 12-character Intel serial is what made About This
+# Mac call the PC an "iMac Pro (2017)".
+IDF=/Library/NullMoth/a2x/identity
+# Applied in the background once the display is up (nvload's HEALTHY line for this start, or 3 minutes): changing
+# the model while the graphics hand-over runs is not something to risk, and the heartbeat below must never wait.
+a2x_identity_apply() {
+    local bt t=0
+    bt=$(sysctl -n kern.boottime 2>/dev/null | sed -E 's/.*sec = ([0-9]+).*/\1/')
+    until [ $t -ge 180 ]; do
+        grep -q "HEALTHY: WindowServer" <(tail -n 5 /var/log/nullmoth-nvload.log 2>/dev/null) && [ "$(stat -f %m /var/log/nullmoth-nvload.log 2>/dev/null || echo 0)" -gt "${bt:-0}" ] && break
+        sleep 5; t=$((t + 5))
+    done
+if [ -f "$IDF" ] && [ ! -L "$IDF" ] && sysctl -n a2x.identity >/dev/null 2>&1; then
+    IFS='|' read -r IDM IDB IDC < "$IDF"
+    UUID=$(ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | awk -F'"' '/IOPlatformUUID/{print $4}')
+    if printf '%s' "$IDM|$IDB|$IDC" | grep -Eq '^Mac[0-9]+,[0-9]+\|[A-Za-z0-9 -]{3,40}\|0x[0-9A-Fa-f]{1,4}$' && [ -n "$UUID" ]; then
+        H=$(printf 'nullmoth-identity %s' "$UUID" | shasum -a 256 | cut -c1-64)
+        # The serial is the firmware's, NEVER generated. A made-up serial does not match the MLB the same
+        # firmware reports, and Apple's sign-in rejects that pair: measured 11-22, SRP got ec -22410 with a
+        # generated serial and succeeded on the same machine, same boot chain, with the firmware one.
+        # The model and the serial both belong in SMBIOS; this script only adds what SMBIOS cannot express.
+        SER=$(ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | awk -F'"' '/IOPlatformSerialNumber/{print $4}')
+        ECID=${H:20:16}
+        if [ -z "$SER" ]; then say "no firmware serial: identity not applied"; return 0 2>/dev/null || exit 0; fi
+        # Accepted when the kernel reads the model back. hw.model is the firmware's SMBIOS name and only follows when
+        # SMBIOS carries the same model, so it is reported, not required.
+        if sysctl -w a2x.identity="$IDM|$SER|$IDC|$ECID|$IDB" >/dev/null 2>&1 && [ "$(sysctl -n a2x.identity 2>/dev/null)" = "$IDM" ]; then
+            HWM=$(sysctl -n hw.model 2>/dev/null)
+            say "identity for macOS 27: $IDM ($IDB)$([ "$HWM" = "$IDM" ] || printf '; hw.model stays %s (SMBIOS)' "$HWM")"
+            # what cached the old identity: the Apple Account daemons and System Information's processor-name cache
+            for u in $(/usr/bin/stat -f %Su /dev/console 2>/dev/null); do
+                [ "$u" = root ] || /usr/bin/sudo -u "$u" /usr/bin/defaults delete com.apple.SystemProfiler "CPU Names" >/dev/null 2>&1
+            done
+            /usr/bin/killall akd adid AppleIDSettings >/dev/null 2>&1
+        else
+            say "identity $IDM was not accepted"
+        fi
+    else
+        say "identity file $IDF is not one this kit wrote"
+    fi
+fi
+}
+# A Mac set up by Golden Gate has no identity file: its processor name and chip ID come from the model Golden Gate
+# gave it in SMBIOS, so System Information names its chip ("Apple M2 Ultra") instead of "Unknown". Only models whose
+# chip is known for certain are listed; any other model is left alone and says so.
+if [ ! -e "$IDF" ]; then
+    case "$(sysctl -n hw.model 2>/dev/null)" in
+        Mac15,14) mkdir -p "$(dirname "$IDF")" && printf 'Mac15,14|Apple M2 Ultra|0x6022\n' > "$IDF.tmp" && chmod 644 "$IDF.tmp" && mv -f "$IDF.tmp" "$IDF" && say "identity file made from the model: Mac15,14 (Apple M2 Ultra)";;
+        *) say "no identity file and no known chip for model $(sysctl -n hw.model 2>/dev/null): processor name left as it is";;
+    esac
+fi
+[ -f "$IDF" ] && { a2x_identity_apply & }
+
 if [ "$(sysctl -n a2xa.adopt_enable 2>/dev/null)" = "1" ]; then
     if /usr/bin/notifyutil -p com.apple.oah.did-install; then
         say "runtime availability announced; pending executable events rechecked"
@@ -107,6 +164,13 @@ if [ -f "$CHG" ] && [ "$(/usr/bin/shasum -a 256 "$CHG" | awk '{print $1}')" = "$
 else
     say "charging listener: $CHG missing or wrong sha; dasd may wedge"
 fi
+# Apple-silicon-only system services (they look for hardware an Intel Mac does not have, exit at once and leave
+# a failed job): deviceinterfaced (the DockChannel serial driver; Intel macOS does not ship it), iomfb_fdr_loader.
+for j in com.apple.deviceinterfaced com.apple.iomfb_fdr_loader; do
+    launchctl print-disabled system 2>/dev/null | grep -q "\"$j\" => disabled" || { launchctl disable system/$j; launchctl bootout system/$j 2>/dev/null; say "disabled $j (Apple silicon only)"; }
+done
+# Find My's libraries, built from this Mac's own cache (again after an Apple update); in the background, the heartbeat never waits
+[ -x /usr/libexec/a2x/cacheset.sh ] && /usr/libexec/a2x/cacheset.sh </dev/null >/dev/null 2>&1 &
 beats=0
 while :; do
     en=$(sysctl -n a2x.exec_hook_enable 2>/dev/null)

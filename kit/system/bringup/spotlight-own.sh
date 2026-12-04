@@ -9,7 +9,9 @@ set -u
 V=${NM_SPOTLIGHT_DIR:-/System/Volumes/Data/.Spotlight-V100}
 LOG=${NM_SPOTLIGHT_LOG:-/var/log/nullmoth-spotlight.log}
 JOB=${NM_MDS_JOB:-/System/Library/LaunchDaemons/com.apple.metadata.mds.plist}
+# >>> common.sh logsay
 say() { echo "$(date '+%F %T') $*" >> "$LOG"; }
+# <<< common.sh logsay
 OS=$(/usr/bin/sw_vers -productVersion 2>/dev/null); MAJOR=${OS%%.*}
 [ -n "$MAJOR" ] || { say "no system version read; nothing done"; exit 0; }
 [ -f "$V/VolumeConfiguration.plist" ] || exit 0

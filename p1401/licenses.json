@@ -2,6 +2,7 @@
  "schema": 1,
  "about": "The licence of everything 1401 can download, and whether NullMoth may host a copy on its mirror. permissive and nullmoth: hosted. copyleft: hosted only beside its corresponding source. none, restricted and tool-payload: never hosted; grandfathered items stay fetchable from their authors because people rely on them today, and a new item must be permissive or copyleft.",
  "projects": {
+  "MiniYv/yt6801-for-macOS": {"license": "GPL-2.0", "class": "copyleft", "evidence": "repo licence GPL-2.0; release v1.0.13 of the author's installer app (DriverKit extension) is named in a build notice pinned by size and SHA-256 (p1401/community_net.py); never hosted or bundled"},
   "0xFireWolf/RealtekCardReader": {
    "license": "BSD-3-Clause",
    "class": "permissive"
@@ -122,7 +123,7 @@
   "b00t0x/WhateverXe": {
    "license": "BSD-3-Clause",
    "class": "permissive",
-   "evidence": "LICENSE in the repo; the Mac app fetches release 0.8.6 from its author, pinned by sha256 (nullmoth-setup.sh)"
+   "evidence": "LICENSE in the repo; the Mac app fetches release 0.8.7 from its author, pinned by sha256 (nullmoth-setup.sh)"
   },
   "Baio1977/RealtekCardReader": {
    "license": "BSD-3-Clause",
@@ -199,6 +200,12 @@
    "class": "tool-payload",
    "grandfathered": true
   },
+  "firmware/linux-firmware": {
+   "license": "LicenseRef-LICENCE.mediatek",
+   "class": "restricted",
+   "note": "per file: the MediaTek rows follow LICENSES/LICENCE.mediatek (redistribution allowed for use with MediaTek chipsets, never under the GPL or LGPL); fetched from the linux-firmware tag by the user's machine, never hosted by NullMoth",
+   "fetch_only": true
+  },
   "flxxxxddd/SimpleMtkWlan": {
    "license": "GPL-2.0",
    "class": "copyleft"
@@ -211,6 +218,10 @@
    "license": "PolyForm-Noncommercial-1.0.0",
    "class": "restricted",
    "grandfathered": true
+  },
+  "jonasw8/Ath10kMac": {
+   "license": "GPL-3.0",
+   "class": "copyleft"
   },
   "laobamac/AMD_Vanilla": {
    "license": "none",
@@ -231,7 +242,7 @@
    "license": "none",
    "class": "none",
    "refused": true,
-   "evidence": "the project states no licence; 1401 removes it from every build (engine._tahoe_audio_keep_choice)"
+   "evidence": "the project states no licence, and its release (v1.0.2) holds one SimpleHDA.kext program of 5.4 MB with AppleHDA 600.2 and the Tahoe OSvKernDSPLib/vecLib embedded in it (NOTICE.md), so the Apple parts cannot be replaced from Apple: link only; 1401 removes it from every build (engine._tahoe_audio_keep_choice)"
   },
   "laobamac/SimpleMtkBtFw": {
    "license": "GPL-3.0",
@@ -330,9 +341,9 @@
    "evidence": "built by NullMoth from a pinned commit (amd_rdna4.py)"
   },
   "SongXiaoXi/AppleIGC": {
-   "license": "none",
-   "class": "none",
-   "grandfathered": true
+   "license": "GPL-2.0",
+   "class": "copyleft",
+   "evidence": "SPDX-License-Identifier: GPL-2.0 header in AppleIGC/igc/*.c (Linux igc code); the repo has no LICENSE file; fetched from the author, never hosted by us (no source is hosted beside it)"
   },
   "souissiak1-maker/AirportRTW": {
    "license": "GPL-2.0",
@@ -357,6 +368,10 @@
    "class": "none",
    "grandfathered": true
   },
+  "retropineaple/ForbiddenItlwm": {
+   "license": "GPL-2.0",
+   "class": "copyleft"
+  },
   "VoodooI2C/VoodooI2C": {
    "license": "GPL-3.0",
    "class": "copyleft"
@@ -369,19 +384,19 @@
    "license": "GPL-2.0",
    "class": "copyleft"
   },
-  "watchthelight-labs/LegionCbmrFix": {
+  "watchthelight-labs/WTLLegionCbmrFix": {
    "license": "BSD-3-Clause",
    "class": "permissive"
   },
-  "watchthelight-labs/LegionCpuPower": {
+  "watchthelight-labs/WTLLegionCpuPower": {
    "license": "ISC",
    "class": "permissive"
   },
-  "watchthelight-labs/LegionI2CArrowLake": {
+  "watchthelight-labs/WTLI2CArrowLake": {
    "license": "ISC",
    "class": "permissive"
   },
-  "watchthelight-labs/LegionITEKbdFix": {
+  "watchthelight-labs/WTLLegionITEKbdFix": {
    "license": "ISC",
    "class": "permissive"
   },
@@ -396,6 +411,18 @@
   "zxystd/AthBluetoothFirmware": {
    "license": "BSD-3-Clause",
    "class": "permissive"
+  },
+  "Ersiter/Eric-BlueToolFixup": {
+   "license": "GPL-2.0",
+   "class": "copyleft"
+  },
+  "b00t0x/AMFIAnchor": {
+   "license": "BSD-3-Clause",
+   "class": "permissive"
+  },
+  "Ersiter/Eric-AirportItlwm": {
+   "license": "GPL-2.0",
+   "class": "copyleft"
   }
  },
  "build_repo": {

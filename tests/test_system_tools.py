@@ -24,7 +24,7 @@ class SystemTools(unittest.TestCase):
 
     def test_the_letter_check_rejects_anything_but_a_to_z(self):
         import inspect
-        src = inspect.getsource(usbwriter.write)
+        src = inspect.getsource(usbwriter._write_erased)
         self.assertIn("'^[A-Za-z]$'", src)
         self.assertIn("-lt 5 -and -not $letter;", src)
         self.assertNotIn("-and -not $letter.Trim();", src)
@@ -138,6 +138,7 @@ class PartitionNotShown(unittest.TestCase):
              mock.patch("p1401.validate.validate", lambda d: {"ok": True}), \
              mock.patch.object(usbwriter, "_ps", ps), mock.patch.object(rawdisk, "wipe_mbr_fat32", lambda *a, **k: None), \
              mock.patch.object(usbwriter, "_free_letter", lambda: "Q"), \
+             mock.patch.object(usbwriter, "_write_payload", lambda *a, **k: {"root": "Q:\\"}), \
              mock.patch.object(usbwriter, "release", lambda x: calls.append("release")), \
              mock.patch.object(usbwriter, "_diskpart", dp), \
              mock.patch.object(usbwriter.os.path, "isdir", lambda p: made["diskpart"] and p.startswith("Q:")), \
@@ -149,6 +150,8 @@ class PartitionNotShown(unittest.TestCase):
             except Exception:  # noqa: BLE001 - later stages (the Apple download) are not part of this test
                 pass
         self.assertEqual(calls[-2:], ["release", "diskpart"])
+        # a Windows drive path is a relative name on macOS: the payload step used to create it in the working folder
+        self.assertFalse(os.path.exists("Q:\\"), "the test wrote a 'Q:\\' folder into the working directory")
 
 
 if __name__ == "__main__":

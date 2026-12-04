@@ -14,8 +14,9 @@ import tempfile
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-src = (ROOT / "Sources/ArmApps.swift").read_text()
+src = (ROOT / "Sources/ArmApps.swift").read_text() + "\n" + (ROOT / "Sources/App+Arm.swift").read_text()
 main = (ROOT / "Sources/main.swift").read_text()
+all_sources = "\n".join(p.read_text() for p in sorted((ROOT / "Sources").glob("*.swift")))
 build = (ROOT / "build.sh").read_text()
 html = (ROOT / "Resources/index.html").read_text()
 js = (ROOT / "Resources/app.js").read_text()
@@ -57,8 +58,8 @@ arm("translation is refused unless the package is installed and the check passes
 arm("the app answers the page's arm messages", 'case "arm": armAction(b)' in main)
 arm("build.sh compiles ArmApps.swift", "Sources/ArmApps.swift" in build)
 arm("Send logs copies ~/Library/Logs/NullMoth/arm into the session, where the queue redacts every file",
-    "files += self.armLogCopies(into: dir)" in main and 'logs.appendingPathComponent("arm")' in src
-    and "redact(String(decoding: bytes" in main)
+    "files += self.armLogCopies(into: dir)" in all_sources and 'logs.appendingPathComponent("arm")' in src
+    and "redact(String(decoding: bytes" in all_sources)
 arm("the page has the card and its controls",
     all(f'id="{i}"' in html for i in ("armcard", "armon", "armoff", "armchk", "armclt", "armtr", "armbar", "armcancel", "armapps")))
 ev = js.split("function armEvent(d)", 1)[1].split("\nfunction render(", 1)[0]
@@ -240,7 +241,7 @@ with tempfile.TemporaryDirectory() as d:
     (d / "stubs.swift").write_text(STUBS)
     (d / "main.swift").write_text(HARNESS)
     exe = d / "t"
-    c = subprocess.run(["xcrun", "swiftc", "-Onone", str(ROOT / "Sources/ArmApps.swift"), str(d / "stubs.swift"), str(d / "main.swift"),
+    c = subprocess.run(["xcrun", "swiftc", "-Onone", str(ROOT / "Sources/ArmApps.swift"), str(ROOT / "Sources/StateFile.swift"), str(ROOT / "Sources/SoftFail.swift"), str(d / "stubs.swift"), str(d / "main.swift"),
                         "-o", str(exe)], capture_output=True, text=True, timeout=900)
     arm("ArmApps.swift compiles", c.returncode == 0, c.stderr[-800:])
     if c.returncode:
@@ -383,7 +384,7 @@ with tempfile.TemporaryDirectory() as d:
     out = sandboxed(run("install", str(good), sha))
     del os.environ["FAKE_RC"]
     arm("negative control: an installer that exits 4 gives its reason and no success marker",
-        "NULLMOTH_ARM_INSTALLED" not in out and "cannot run on this Mac" in out, out.strip())
+        "NULLMOTH_ARM_INSTALLED" not in out and "code generator (an Intel program) does not run on this Mac" in out, out.strip())
     arm("a quote in the SHA-256 yields no command at all", run("install", str(good), "a" * 63 + "'") == "NIL")
 
     # the uninstall line: absent package = already off; refused when not root-owned or writable by others

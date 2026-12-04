@@ -20,6 +20,18 @@
       <key>IOPCIClassMatch</key><string>0x04030000&amp;0xffff0000</string>
       <key>IOProbeScore</key><integer>5000</integer>
     </dict>
+    <!-- An Intel controller whose firmware runs it in DSP mode presents PCI class 0x0401 (multimedia audio) instead of
+         0x0403 (HD Audio), although its HD Audio registers are live. Restricted to Intel vendor 8086 so no other
+         class-0401 device is probed. -->
+    <key>HDAudioDSPMode</key>
+    <dict>
+      <key>CFBundleIdentifier</key><string>com.nullmoth.NMXAudio</string>
+      <key>IOClass</key><string>NMXAudio</string>
+      <key>IOProviderClass</key><string>IOPCIDevice</string>
+      <key>IOPCIClassMatch</key><string>0x04010000&amp;0xffff0000</string>
+      <key>IOPCIMatch</key><string>0x00008086&amp;0x0000ffff</string>
+      <key>IOProbeScore</key><integer>5000</integer>
+    </dict>
   </dict>
   <key>OSBundleLibraries</key>
   <dict>

@@ -1,7 +1,7 @@
 """Which downloads NullMoth may host a copy of, by the licence of the project they come from.
 
 licenses.json names every project 1401 can download from and its licence, read from the project itself (LICENSE file,
-or the licence grant in its source headers when there is no LICENSE file). The mirror (mirror.py, tools/record_mirror.py)
+or the licence grant in its source headers when there is no LICENSE file). The mirror (mirror.py, tools/build/record_mirror.py)
 hosts a copy only when that licence allows it:
 
 - permissive and nullmoth: hosted with the bytes unchanged.
@@ -9,6 +9,8 @@ hosts a copy only when that licence allows it:
   their commit, GitHub release assets their tag).
 - none, restricted, tool-payload: never hosted. The engine still downloads grandfathered ones from their authors, because
   machines rely on them today; a project added later must be permissive or copyleft.
+  The one other exception is `fetch_only`: a firmware set whose licence allows redistribution only for use with the vendor's
+  own chips (MediaTek in linux-firmware). It is never hosted or mirrored; the user's machine fetches it from the vendor's tag.
 
 A URL that matches no project is not hosted either: an unknown licence is not a licence."""
 import json

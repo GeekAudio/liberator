@@ -35,6 +35,21 @@ class Choice(unittest.TestCase):
         self.assertEqual(add, [])
         self.assertTrue(any("AirportRTW" in s and "NOT in this build" in s for s in said), said)
 
+    def test_the_rtl8821ae_card_is_covered_and_airportrtw_is_pinned_to_2_3_3(self):
+        add, said = community.chosen(machine(Network=["10EC-8821"]), TAHOE, experimental=False)
+        self.assertEqual(add, [])
+        self.assertTrue(any("AirportRTW" in s and "NOT in this build" in s for s in said), said)
+        add, _ = community.chosen(machine(Network=["10EC-8821"]), TAHOE, experimental=True)
+        self.assertEqual(names(add), ["AirportRTW"])
+        row = next(d for d in community.DRIVERS if d["name"] == "AirportRTW")
+        self.assertTrue(all("/V2.3.3/" in url for url, _, _ in row["builds"].values()))
+        self.assertEqual(row["builds"][community.TAHOE][1:], (20225204, "0ea85ab1558b9dbb61d8af1611fa8cad64bddbe2dcd732d92eb848801a737d93"))
+        self.assertEqual(row["builds"][community.SEQUOIA][1:], (20181030, "c34945ff6558bfa226be5398a4e97b8677e4280a9351b65fbcebc355f1521099"))
+
+    def test_the_rtl8723be_card_is_not_claimed_without_a_hardware_report(self):
+        add, said = community.chosen(machine(Network=["10EC-B723"]), TAHOE, experimental=True)
+        self.assertEqual(add, [])
+
     def test_the_opt_in_adds_it_with_the_build_for_that_macos(self):
         add, _ = community.chosen(machine(Network=["10EC-B852"]), SEQUOIA, experimental=True)
         self.assertEqual(names(add), ["AirportRTW"])
@@ -111,6 +126,16 @@ class Pins(unittest.TestCase):
                 self.assertRegex(sha, r"^[0-9a-f]{64}$")
                 self.assertGreater(size, 0)
 
+    def test_the_legion_rows_use_the_authors_current_repo_names_and_the_i2c_pin_is_1_2_0(self):
+        rows = {d["name"]: d for d in community.DRIVERS if "Legion" in d["name"]}
+        for d in rows.values():
+            self.assertTrue(d["repo"].startswith("watchthelight-labs/WTL"), d["repo"])
+            for url, _, _ in d["builds"].values():
+                self.assertIn("/" + d["repo"].split("/")[1] + "/releases/download/", url)
+        url, size, sha = rows["LegionI2CArrowLake"]["builds"][community.TAHOE]
+        self.assertTrue(url.endswith("/1.2.0/LegionI2CArrowLake-1.2.0.zip"), url)
+        self.assertEqual((size, sha), (1282, "69a0004ac6582071f4feb0222ff51b3206cf743c31cdf0afd399013bb7d04124"))
+
     def test_builds_are_only_for_the_macos_versions_1401_installs(self):
         for d in community.DRIVERS:
             self.assertTrue(set(d["builds"]) <= {community.SEQUOIA, community.TAHOE}, d["name"])
@@ -119,6 +144,9 @@ class Pins(unittest.TestCase):
         # watchthelight MtkWlan 0.11.3 ships MtkAutoOpenSsids=[Boingo...] in its Info.plist: it would join open
         # hotspots by itself. Kept out until that default is gone.
         self.assertFalse(any("mt7925-hackintosh-wifi" in u for d in community.DRIVERS for u, _, _ in d["builds"].values()))
+        # still true of WTLWireless 0.15.5: its Info.plist carries MtkAutoOpenSsids = [Boingo 5GHz, Boingo]. Not added
+        # until that default is gone; the build notice names the project instead (netsupport.apply_kexts).
+        self.assertFalse(any("WTLWireless" in u or "watchthelight-labs/MtkWlan" in u for d in community.DRIVERS for u, _, _ in d["builds"].values()))
 
 
 class EngineHooks(unittest.TestCase):
@@ -229,6 +257,35 @@ class UefiDrivers(unittest.TestCase):
             raise AssertionError("fetched without the opt-in")
         self.assertEqual(community.apply_efi_drivers(self.config, machine(USB_Controllers=["1022-161E"]), SEQUOIA,
                                                      [], refuse, experimental=False), [])
+
+
+class IntelBE200(unittest.TestCase):
+    """WIF-W1: Intel BE200/BE201 Wi-Fi 7 gets Eric's AirportItlwm build for its macOS, only with the opt-in."""
+    IDS = ("8086-272B", "8086-A840", "8086-7740", "8086-4D40")
+
+    def test_off_names_the_driver_and_adds_nothing(self):
+        add, said = community.chosen(machine(Network=["8086-272B"]), TAHOE, experimental=False)
+        self.assertEqual(add, [])
+        self.assertEqual(sum("BE200" in s and "NOT in this build" in s for s in said), 1, said)   # one notice, not one per macOS
+
+    def test_on_adds_exactly_the_build_for_that_macos_with_its_pinned_digest(self):
+        for mac, folder, size, sha in (
+                (TAHOE, "AirportItlwm-Tahoe-BE200", 18026183, "741171027ad07d03c5c745d93c9251ef129ffdb295d10de20285e9bd24b266f9"),
+                (SEQUOIA, "AirportItlwm-Sequoia-BE200", 18025467, "3951b1aba7d0b4c42ad24b80453165c9d40409920caf6b8737dd5ca7df5adb93")):
+            for dev in self.IDS:
+                add, said = community.chosen(machine(Network=[dev]), mac, experimental=True)
+                self.assertEqual(names(add), [folder], (dev, mac, said))
+                url, sz, h = community.build_for(add[0], mac)
+                self.assertIn("/FIX31-20261109/", url)
+                self.assertEqual((sz, h), (size, sha))
+
+    def test_the_engines_own_ax_cards_do_not_match_and_both_entries_conflict_with_the_engine_itlwm(self):
+        add, _ = community.chosen(machine(Network=["8086-2725"]), TAHOE, experimental=True)    # AX210
+        self.assertEqual([n for n in names(add) if "BE200" in n], [])
+        for d in community.DRIVERS:
+            if d["name"].endswith("-BE200"):
+                self.assertEqual(d["conflicts"], ["AirportItlwm", "itlwm"])
+                self.assertEqual(d["boot_args"], ["itlwm_he=1"])
 
 
 if __name__ == "__main__":

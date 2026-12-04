@@ -15,7 +15,7 @@
 
    Register file while in slots:
      rbx = the a64 state.  rax, rcx, rdx, r11 = scratch.
-     Ten guest registers live in host registers (the most used ones in an Apple silicon census): sp, x0, x1, x2, x8, x9, x19,
+     Ten guest registers live in host registers (the most used ones in the M6 census): sp, x0, x1, x2, x8, x9, x19,
      x20, x21, x30. The rest live in the state. All mapped registers are written back before any C call.
    Flags while in slots: s->nzcv holds an x86 flag image (AH from LAHF, AL = OF), with the carry stored INVERTED
    relative to arm64 C (x86 "borrow" form), so every arm64 condition is a single x86 condition code. slot_run()
@@ -34,7 +34,7 @@ enum { RAX = 0, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R
 #define GSP 31                      /* index of the guest stack pointer in map[] / goff() */
 
 /* THE MAPPING IS PER IMAGE, chosen from that image's own register use when it is converted (rmap_choose). A
-      fixed set (sp x0 x1 x2 x8 x9 x19 x20 x21 x30, from an Apple silicon census over whole programs) left a leaf kernel's
+      fixed set (sp x0 x1 x2 x8 x9 x19 x20 x21 x30, from the M6 census over whole programs) left a leaf kernel's
       x10-x17 in memory and measured 3.72x native on the PC. Eleven host registers carry guest registers; rax, rcx
       and rdx are scratch and rbx is the state. */
 static const int HOSTREGS[] = {RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R15};
@@ -161,7 +161,7 @@ static void gst(E *e, int r, int h, int w, int sp) {
     if (!w && !((OPT & OPT_NOZX) && ZXD)) mov_rr(e, 0, h, h);
     ZXD = 0;
     if (CM->g2h[g] >= 0) mov_rr(e, 1, CM->g2h[g], h); else st64(e, mb(RBX, goff(g)), h);
-    /* MEASURED: an `or byte [argw]` per x6/x7 write chained every write of the hash loop through one byte of
+    /* MEASURED an `or byte [argw]` per x6/x7 write chained every write of the hash loop through one byte of
           memory (11 a round). A plain byte store per register has no read and no flags. The runtime folds argwx into
           argw (a64_rt must read argw | argwx[0] | argwx[1] << 1 and clear all three at a call boundary). */
     if (r == 6 || r == 7) { op_m(e, 0, 0, 0, 0xc6, -1, 0, mb(RBX, OFF_ARGWX + (r - 6))); b1(e, 1); }
@@ -239,7 +239,8 @@ int slot_break;
 extern unsigned char *a2x_pg_sealed;
 extern unsigned long a2x_alias_delta;
 static uint32_t slot_word(uint64_t a) {
-    if (a2x_pg_sealed && a - 0x100000000ull < 0x80000000ull && a2x_pg_sealed[(a - 0x100000000ull) >> 12] == 1) a += a2x_alias_delta;
+    /* the whole guest range (host.c A2X_GUEST_LEN): cache-set libraries sit above 0x180000000 */
+    if (a2x_pg_sealed && a - 0x100000000ull < 0x260000000ull && a2x_pg_sealed[(a - 0x100000000ull) >> 12] == 1) a += a2x_alias_delta;
     uint32_t w; memcpy(&w, (const void *)(uintptr_t)a, 4); return w;
 }
 #else
@@ -560,7 +561,7 @@ static M ldst_addr(E *e, const struct a64_dec *d, int pair, int64_t *wboff, int 
         gld(e, RDX, d->rm, 0);
         switch (d->ra) { case 2: mov_rr(e, 0, RDX, RDX); break; case 6: op_r(e, 1, 0, 0x63, -1, RDX, RDX); break; default: break; }
         /* a Q register's index scales by 16 and x86 addressing stops at 8: the scale field took 4 & 3 = 0 and
-              every scaled q access with a register index went to the wrong address (certifier) */
+              every scaled q access with a register index went to the wrong address (certifier,) */
         if (d->S > 3) { sh_ri(e, 4, 1, RDX, d->S); M m = {RCX, RDX, 0, 0}; return m; }
         M m = {RCX, RDX, d->S, 0};
         return m;
@@ -838,12 +839,12 @@ static int emit_inplace(E *e, const img_t *m, uint64_t A, int id, const struct a
 /* ───────────────────────── FP / SIMD ─────────────────────────
     The vector registers stay in the state (s->v, 16-byte aligned); xmm0/xmm1 are scratch, nothing lives in them
    between instructions. Every form here copies the interpreter's own definition (a64_fpsc.c, a64_simd*.c):
- a scalar write zeroes the rest of the register (vzw), a 64-bit vector op zeroes the upper half;
- FP arithmetic is the host's IEEE double/single op, round-to-nearest, exactly what a64_fpsc.c computes;
- ANY NaN RESULT TAKES THE SLOW PATH: the inputs are untouched until the result is stored, so the helper
+   · a scalar write zeroes the rest of the register (vzw), a 64-bit vector op zeroes the upper half;
+   · FP arithmetic is the host's IEEE double/single op, round-to-nearest, exactly what a64_fpsc.c computes;
+   · ANY NaN RESULT TAKES THE SLOW PATH: the inputs are untouched until the result is stored, so the helper
      re-runs the instruction through a64_step and the NaN that comes out is the interpreter's, bit for bit
      (x86 and arm64 disagree on which NaN propagates and on the sign of a generated one);
- FCVTZS: cvtt*2si's out-of-range/NaN answer is one sentinel value, and that value also goes to the helper
+   · FCVTZS: cvtt*2si's out-of-range/NaN answer is one sentinel value, and that value also goes to the helper
      (which saturates the way the architecture says); a true INT_MIN result just takes the slow road. */
 #define OFF_V(r) ((int32_t)(offsetof(a64, v) + 16 * (r)))
 static void sse_m(E *e, unsigned pfx, unsigned op, int x, M m) {
@@ -1513,13 +1514,13 @@ void slot_stats_get(struct slot_stats *o) { *o = st; }
 
 /* ───────────────────────── consolidation: a learned skill for one function ─────────────────────────
    The worker has run the function (an episode: how often each instruction ran). Consolidation grows a native skill:
- registers: the eleven host registers go to the guest registers that actually carried the work (weighted by
+     · registers: the eleven host registers go to the guest registers that actually carried the work (weighted by
        how often each instruction ran, not by how often it is written down);
- flags: a flag-liveness pass over the function's own control flow; a compare whose flags are read only by the
+     · flags: a flag-liveness pass over the function's own control flow; a compare whose flags are read only by the
        very next instruction (a branch or a select) leaves them in EFLAGS - no image write, no image read - and a
        setter whose flags nobody reads writes nothing; anything the pass cannot see (a helper, an unknown branch)
        counts as a reader, so the image stays correct there;
- layout: the instructions packed back to back (no slot padding), direct branches straight to the skill's copy.
+     · layout: the instructions packed back to back (no slot padding), direct branches straight to the skill's copy.
    The function's entry slot is patched to jump into the skill; every other slot keeps its strict code, so a jump
    into the middle of the function from anywhere still runs correct code. */
 static void remap(E *e, const struct rmap *from, const struct rmap *to) {

@@ -49,8 +49,47 @@ while [ $# -gt 0 ]; do case "$1" in
   --pkgutil) PKGUTIL=${2:-}; shift;; --hdiutil) HDIUTIL=${2:-}; shift;; --curl) CURL=${2:-}; shift;;
   # test-hook-end
   *) echo "STOP unknown option $1"; exit 2;; esac; shift; done
+# >>> common.sh kitsay
 say() { echo "  $*"; }
 die() { echo "STOP $*"; exit 1; }
+# <<< common.sh kitsay
+# >>> common.sh kcset
+# The auxiliary kernel collection is ONE file shared by every NullMoth package (driver, igpu, apple). A package that links
+# it from only its own extensions drops the ones an earlier package placed there, so each links the union. Before it
+# writes anything it also refuses a union in which two different bundles define the same OSMetaClass: kmutil links such a
+# collection without complaint and the kernel refuses it at start.
+KC_NM=${KC_NM:-/usr/bin/nm}
+KC_PB=/usr/libexec/PlistBuddy
+kc_bundle_id() { "$KC_PB" -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist" 2>/dev/null; }
+# kc_installed_kexts <data volume, or empty for the running system> <this package: driver|igpu|apple>: the extensions the
+# OTHER packages placed in /Library/Extensions and that are still there, one folder per line
+kc_installed_kexts() {
+  local d=${1%/} me=$2 n st k
+  for n in driver igpu apple; do
+    [ "$n" = "$me" ] && continue
+    st="$d/Library/NullMoth/golden-gate/$n/added.list"; [ -f "$st" ] || continue
+    sed -E -n 's#^(D:)?(/Library/Extensions/[^/]+\.kext)(/.*)?$#\2#p' "$st"
+  done | sort -u | while IFS= read -r k; do [ -d "$d$k" ] && printf '%s\n' "$d$k"; done
+  return 0
+}
+# kc_classes <extension folder>: the OSMetaClass names its executable defines (the __ZN<n><Name>10gMetaClassE symbols)
+kc_classes() {
+  local exe
+  exe=$("$KC_PB" -c 'Print :CFBundleExecutable' "$1/Contents/Info.plist" 2>/dev/null) || return 0
+  [ -f "$1/Contents/MacOS/$exe" ] || return 0
+  { "$KC_NM" -gU -arch x86_64 "$1/Contents/MacOS/$exe" 2>/dev/null || "$KC_NM" -gU "$1/Contents/MacOS/$exe" 2>/dev/null; } \
+    | sed -E -n 's/^.* [A-Za-z] __ZN[0-9]+(.*)10gMetaClassE$/\1/p' | sort -u
+}
+# kc_clash_gate: extension folders on stdin, one per line. Prints one line per class that two different bundle ids define
+# and returns 1; the same bundle id twice (one extension in two places) is not a clash.
+kc_clash_gate() {
+  local k id c
+  while IFS= read -r k; do
+    [ -d "$k" ] || continue; id=$(kc_bundle_id "$k"); [ -n "$id" ] || continue
+    kc_classes "$k" | while IFS= read -r c; do printf '%s\t%s\t%s\n' "$c" "$id" "${k##*/}"; done
+  done | sort -u | awk -F'\t' '{ if (($1 in id) && id[$1] != $2) { print nm[$1] " (" id[$1] ") and " $3 " (" $2 ") both define the class " $1; bad = 1 } else { id[$1] = $2; nm[$1] = $3 } } END { exit bad }'
+}
+# <<< common.sh kcset
 
 [ -n "$SYS" ] && [ -d "$SYS/System/Library" ] || die "--system must name the mounted macOS 27 system volume"
 [ -n "$DATA" ] && [ -d "$DATA" ] || die "--data must name the mounted macOS 27 data volume"
@@ -124,6 +163,10 @@ P="$PAYLOAD/payload"; MAN="$PAYLOAD/MANIFEST"
 IL=System/Library/Extensions/AMDShared.bundle/Contents/PlugIns/libAMDIL902.dylib
 IL_SIZE=18187216
 HOOK=/usr/local/lib/nullmoth/amdil_rtfix.dylib
+# The Metal driver for this card family. Its Tahoe copy (with the legacy Metal support a root patch adds) is the only
+# build the two drawing helpers below were measured with.
+BRONZE=AMDMTLBronzeDriver.bundle; BRONZE_SIZE=4092848
+ONEQ=/usr/local/lib/nullmoth/amd_onequeue.dylib; RBD=/usr/local/lib/nullmoth/rbdest.dylib
 
 rel() { case "$1" in "$SYS"/*) echo "S:${1#"$SYS"}";; *) echo "D:${1#"$DATA"}";; esac; }
 abs() { case "$1" in S:*) echo "$SYS${1#S:}";; D:*) echo "$DATA${1#D:}";; esac; }
@@ -146,6 +189,8 @@ if [ "$MODE" = --uninstall ]; then
   fi
   # The kept originals are the only copy: they are deleted only when every one of them went back.
   [ "$bad" = 0 ] || die "some files could not be put back; the originals are still kept in $KEPT"
+  OTHERS=$(kc_installed_kexts "$DATA" apple)
+  [ -z "$OTHERS" ] || say "NOTE the collection in place is the one from before this package; the extensions of the other packages ($(printf '%s' "$OTHERS" | tr '\n' ' ')) may be missing from it. Install one of those packages again to rebuild it"
   rm -rf "$STATE"; say "removed; restart to finish"; exit 0
 fi
 
@@ -159,7 +204,7 @@ PC=0
 if [ "${GG_EFIKIND:-}" = pc ]; then PC=1; say "a PC: only the graphics drivers its Tahoe runs on are carried"
 elif [ "${GG_EFIKIND:-}" != mac ] && [ -z "$GIVEN" ]; then
   die "this package is for real Macs and PCs on Apple's graphics driver, and Golden Gate did not say which this is. Nothing was changed"; fi
-[ $PC = 1 ] || case "$MODEL" in *Mac*|Mac-*) say "a real Mac: $MODEL";; *) die "this package is for real Macs; this machine reads as '$MODEL'. Nothing was changed";; esac
+[ $PC = 1 ] || case "$MODEL" in *Mac*) say "a real Mac: $MODEL";; *) die "this package is for real Macs; this machine reads as '$MODEL'. Nothing was changed";; esac
 # Model class: what sits behind the keyboard, trackpad and audio (see MODELS.md), reported so a log shows it.
 # The model comes from the firmware's own board data first: a boot loader may show another model name to macOS.
 T2=0; SPI=0; REAL=$MODEL
@@ -180,7 +225,41 @@ fi
 # other driver. Said here so a report shows which class the Mac is in.
 [ "$T2" = 1 ] && say "$REAL has an Apple T2 chip: its storage, keyboard, trackpad and speaker drivers come from its own Tahoe"
 [ "$SPI" = 1 ] && say "$REAL has its keyboard and trackpad on an SPI bus: those drivers come from its own Tahoe"
+# MAC-M4: the 2016-2017 models use a CS8409 codec with amplifiers, which no driver in this package covers (NMXAudio has
+# quirk rows for the 2012-2015 CS4206/CS4208 Macs). Said before anything is changed so the user is not surprised at first boot.
+case "$MODEL" in MacBookPro13,*|MacBookPro14,*|MacBook9,1|MacBook10,1)
+  say "NOTE $REAL: there is no driver for its internal speakers in macOS 27 (CS8409 with amplifiers); use USB or Bluetooth audio";; esac
 [ -f "$MAN" ] || die "the package has no MANIFEST. Nothing was changed"
+# What the Mac itself reports about the parts the model lists cannot settle (which graphics chips and which one drives the
+# panel, the audio codec's subsystem id, whether the internal SSD is visible and behind what). Saved on a real Mac before
+# anything is linked, so a field report carries the data the next fix needs. Read-only; bounded; the support-log collector reads it.
+if [ "$MODE" = --apply ] && { [ -z "$GIVEN" ] || [ -n "${GG_HWFACTS_FORCE:-}" ]; }; then
+  HWIOREG=${GG_IOREG:-/usr/sbin/ioreg}; HWDISKUTIL=${GG_DISKUTIL:-/usr/sbin/diskutil}
+  HWF="$DATA/Library/NullMoth/golden-gate/apple-hardware-facts.log"
+  if mkdir -p "$(dirname "$HWF")" 2>/dev/null; then
+    { echo "== $(date '+%Y-%m-%d %H:%M:%S') $REAL T2=$T2 SPI=$SPI"
+      echo "-- PCI devices: name, vendor, device, subsystem, class"
+      "$HWIOREG" -rxc IOPCIDevice 2>/dev/null | grep -E '^ *\+-o |"(vendor-id|device-id|subsystem-vendor-id|subsystem-id|class-code)" =' | head -n 400
+      echo "-- Wi-Fi: the controller macOS publishes (none means no driver attached to the card)"
+      "$HWIOREG" -rxc IO80211Controller 2>/dev/null | grep -E '^ *\+-o ' | head -n 10
+      echo "-- display and graphics: who owns the panel"
+      "$HWIOREG" -rxc IOFramebuffer 2>/dev/null | grep -E '^ *\+-o |"(IOName|AAPL,boot-display|IOFBCurrentPixelCount)"' | head -n 80
+      "$HWIOREG" -rc IODisplayConnect 2>/dev/null | grep -E '^ *\+-o ' | head -n 20
+      echo "-- audio: controller and codec ids"
+      "$HWIOREG" -rxc AppleHDAController 2>/dev/null | grep -E '^ *\+-o |"(vendor-id|device-id|subsystem-id)" =' | head -n 40
+      # -c matches subclasses too (the graphics object on a test PC is a subclass of IOFramebuffer); nothing greps a class name.
+      # A Mac with no AppleHDA has no codec objects: the audio devices that are there are listed instead.
+      hdac=$("$HWIOREG" -rxc IOHDACodecDevice 2>/dev/null | grep -E '^ *\+-o |"(IOHDACodecVendorID|IOHDACodecRevisionID|IOHDACodecAddress)"' | head -n 40)
+      if [ -n "$hdac" ]; then printf '%s\n' "$hdac"
+      else echo "(no HDA codec objects; audio devices instead)"; "$HWIOREG" -rxc IOAudioDevice 2>/dev/null | grep -E '^ *\+-o ' | head -n 20; fi
+      echo "-- internal storage: controller and disks"
+      "$HWIOREG" -rxc IONVMeController 2>/dev/null | grep -E '^ *\+-o |"(Model Number|Vendor Name|IOName)"' | head -n 40
+      "$HWDISKUTIL" list internal 2>/dev/null | head -n 40
+    } 2>/dev/null | sed -e "s#/Users/[^/ ]*#~#g" | head -c 60000 > "$HWF"
+    say "this Mac's hardware facts are saved for the support log"
+  fi
+fi
+# shellcheck disable=SC2034 # assigned on purpose (a read field that is skipped, or a value kept for the log)
 while read -r kind mode sum path; do
   case "$kind" in F) [ "$(md5 -q "$P$path" 2>/dev/null)" = "$sum" ] || die "$path does not match the package's MANIFEST. Nothing was changed";; esac
 done < <(grep -v '^#' "$MAN")
@@ -240,6 +319,12 @@ for id in $GFXIDS; do [ $PC = 1 ] && ! is_gfx "$id" && continue
   k=$(kext_of "$id") || continue; KEXTPATHS="$KEXTPATHS$k$NL"; CARRY="$CARRY $id"
   case "$id" in *AMD*) VENDORS="$VENDORS AMD";; *AppleIntel*Graphics*|*AppleIntel*Framebuffer*) VENDORS="$VENDORS AppleIntel";; *nvidia*|*NVDA*|*GeForce*) VENDORS="$VENDORS GeForce NVDA";; esac; done
 [ -n "$CARRY" ] || die "found no driver of this machine's Tahoe to carry over. Nothing was changed"
+# A Mac whose keyboard and trackpad sit on the SPI bus has neither at the login window unless one SPI driver is carried
+# from its Tahoe or is already in macOS 27's own collections. Said before anything is changed, not found at first boot.
+# (the pattern is a name match: the bundle IDs of Apple's SPI drivers are UNVERIFIED here)
+if [ "$SPI" = 1 ] && ! { printf '%s\n' $CARRY; printf '%s\n' ${in27:-}; } | grep -qiE 'SPI|Multitouch'; then
+  die "$REAL has its keyboard and trackpad on an SPI bus, and none of the drivers for that bus is among those to carry or already in macOS 27: its keyboard and trackpad would not work there. Keep this Mac's Tahoe as the start-up system. Nothing was changed"
+fi
 # Drivers whose folder names a program and holds none: their code is only in Tahoe's kernel collection.
 pb() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null; }
 needs_code() { local e; e=$(pb "$1" CFBundleExecutable) || return 1; [ -n "$e" ] && [ ! -f "$1/Contents/MacOS/$e" ]; }
@@ -269,6 +354,20 @@ if [ "$NOCODE_N" -gt 0 ]; then
 fi
 # an array, like DIRS: these paths are on a Tahoe volume that is often named "Mac OS"
 BUNDLES=(); for d in "${DIRS[@]}"; do for v in $(echo $VENDORS | tr ' ' '\n' | sort -u); do for b in "$d"/$v*.bundle; do [ -d "$b" ] && BUNDLES+=("$b"); done; done; done
+# MAC-M3: a Mac whose only graphics (or whose display graphics) is an Ivy Bridge, Haswell or Broadwell Intel chip runs macOS 26
+# on that chip's older Metal driver, which Tahoe itself no longer carries: it is there only if the user ran the graphics
+# patch on this Tahoe. Without it there is nothing to carry for the display, so stop here, before anything is changed.
+# UNVERIFIED: the exact bundle names of the Metal 3802 driver and the compiler build are not checked; any Intel graphics
+# driver among those loaded counts.
+if [ $PC = 0 ]; then case "$MODEL" in
+  Macmini6,*|Macmini7,1|MacBook8,1|MacBookAir5,*|MacBookAir6,*|MacBookAir7,*|MacBookPro9,*|MacBookPro10,*|MacBookPro11,[1-3]|MacBookPro12,1|iMac13,*|iMac14,*|iMac16,*)
+    printf '%s\n' $CARRY | grep -qE '^com\.apple\.(driver|kext)\.AppleIntel.*(Graphics|Framebuffer)' ||
+      die "$REAL runs on an older Intel graphics chip, and this Mac's Tahoe has no driver for it loaded: this Mac needs OCLP's graphics patch on Tahoe first. Nothing was changed";;
+esac; fi
+# Wi-Fi: Apple has no Broadcom card driver in macOS 27's own collections, so the ones this Mac's Tahoe loaded are carried
+# like the graphics drivers. Whether 27's airportd can use them is untested (MAC-M1): said here so a report carries it.
+WIFI=$(printf '%s\n' $CARRY | grep -iE 'AirPort|IO80211|Brcm' | tr '\n' ' ')
+[ -n "$WIFI" ] && [ $PC = 0 ] && say "Wi-Fi drivers carried from this Mac's Tahoe: ${WIFI% } (macOS 27's Wi-Fi service using them is untested)"
 say "this Mac's Tahoe: $(echo $CARRY | wc -w | tr -d ' ') drivers that macOS 27 lacks, ${#BUNDLES[@]} graphics bundles"
 # Graphics bundles that name a program and hold none (their code is in Tahoe's shared library cache) are named, so a
 # report shows them: they are copied as they are.
@@ -365,16 +464,44 @@ if [ "$NOCODE_N" -gt 0 ]; then
 fi
 chown -R root:wheel "$WORK/repo"; chmod -R go-w "$WORK/repo"
 IDS="com.nullmoth.NMXAudio $CARRY"
+# The collection is one file for every NullMoth package: the extensions an earlier package placed stay in it, and the
+# union is refused before anything is written when two bundles define the same OSMetaClass.
+UNION=$(for k in "$WORK"/repo/*.kext; do [ -d "$k" ] && printf '%s\n' "$k"; done)
+while IFS= read -r k; do [ -n "$k" ] || continue
+  [ -d "$WORK/repo/${k##*/}" ] && continue
+  id=$(kc_bundle_id "$k"); [ -n "$id" ] || continue
+  cp -RX "$k" "$WORK/repo/" || die "could not copy ${k##*/}. Nothing was changed"
+  IDS="$IDS $id"; UNION="$UNION$NL$WORK/repo/${k##*/}"; say "kept in the collection from an earlier package: ${k##*/}"
+done <<< "$(kc_installed_kexts "$DATA" apple)"
+chown -R root:wheel "$WORK/repo"; chmod -R go-w "$WORK/repo"
+clash=$(printf '%s\n' "$UNION" | kc_clash_gate) || die "two extensions in the collection define the same class, and the kernel would refuse it at start: $clash. Nothing was changed"
+# When kmutil refuses, its own words go to a log the support-log collector reads, so the next report carries the evidence:
+# exit code, the attempt, the drivers asked for, and the end of kmutil's output. Bounded (last 300 lines, 24 KB); the work
+# folder is written as <work> and the home folder as ~.
+kmutil_evidence() {   # $1 = what stopped
+  local f="$DATA/Library/NullMoth/golden-gate/apple-kmutil-failure.log"
+  mkdir -p "$(dirname "$f")" 2>/dev/null || return 0
+  { echo "== $(date '+%Y-%m-%d %H:%M:%S') $1"
+    echo "kmutil exit code: ${kmrc:-unknown}; attempt ${try:-?}; drivers asked for: $(echo $IDS | wc -w | tr -d ' ')"
+    echo "$IDS"
+    [ -f "$WORK/aux.kc" ] && echo "(a collection file exists)" || echo "(no collection file was written)"
+    tail -n 300 "$WORK/kmutil.log" 2>/dev/null | sed -e "s#$WORK#<work>#g" -e "s#/Users/[^/ ]*#~#g" | tail -c 24000
+    echo; } >> "$f" 2>/dev/null
+  [ -f "$f" ] && [ "$(wc -c < "$f")" -gt 60000 ] && { tail -c 40000 "$f" > "$f.new" && mv "$f.new" "$f"; }
+  return 0
+}
 # A Tahoe driver that needs something macOS 27 does not have cannot link. kmutil names it ("Could not use 'id'"); it is
 # left out, said so, and the rest are linked again. The audio driver and at least one other must remain.
 for try in 1 2 3 4 5 6 7 8 9 10 11 12; do
   args=""; for id in $IDS; do args="$args -b $id"; done
   rm -f "$WORK/aux.kc"
   # shellcheck disable=SC2086
+  kmrc=0
   "$KMUTIL" create -n aux -a x86_64 --allow-missing-kdk --build 26B123 -z --no-authentication --kernel "$KERNEL" \
-    -B "$BOOTKC" -S "$SYSKC" --repository "$WORK/repo" -x $args -A "$WORK/aux.kc" > "$WORK/kmutil.log" 2>&1 && [ -f "$WORK/aux.kc" ] && break
+    -B "$BOOTKC" -S "$SYSKC" --repository "$WORK/repo" -x $args -A "$WORK/aux.kc" > "$WORK/kmutil.log" 2>&1 || kmrc=$?
+  [ "$kmrc" = 0 ] && [ -f "$WORK/aux.kc" ] && break
   bad=$(grep -oE "Could not use '[^']+'|Unable to resolve dependencies: '[^']+'" "$WORK/kmutil.log" | sed -E "s/.*'([^']+)'/\1/" | sort -u)
-  [ -n "$bad" ] || { grep -v '^$' "$WORK/kmutil.log" | tail -12; die "the drivers did not link against the macOS 27.2 collections. Nothing was changed"; }
+  [ -n "$bad" ] || { kmutil_evidence "kmutil refused with nothing it could name"; grep -v '^$' "$WORK/kmutil.log" | tail -12; die "the drivers did not link against the macOS 27.2 collections. Nothing was changed"; }
   for b in $bad; do [ "$b" = com.nullmoth.NMXAudio ] && die "the audio driver did not link. Nothing was changed"; say "left out (does not link on macOS 27): $b"; done
   # kmutil may name a driver that is not on the list: one a listed driver needs, or one kept inside a listed
   # driver's bundle. The listed drivers that need it or hold it are the ones to leave out.
@@ -389,11 +516,11 @@ for try in 1 2 3 4 5 6 7 8 9 10 11 12; do
       done
     done <<< "$(grep -rlF --include=Info.plist "<key>$b</key>" "$WORK/repo" 2>/dev/null; grep -rlF --include=Info.plist "<string>$b</string>" "$WORK/repo" 2>/dev/null)"
   done
-  [ -n "$drop" ] || { grep -v '^$' "$WORK/kmutil.log" | tail -12; die "the drivers did not link against the macOS 27.2 collections. Nothing was changed"; }
+  [ -n "$drop" ] || { kmutil_evidence "kmutil named a driver nothing listed needs"; grep -v '^$' "$WORK/kmutil.log" | tail -12; die "the drivers did not link against the macOS 27.2 collections. Nothing was changed"; }
   for b in $drop; do [ "$b" = com.nullmoth.NMXAudio ] && die "the audio driver did not link. Nothing was changed"; done
   IDS=$(printf '%s\n' $IDS | grep -vxF -f <(printf '%s\n' $drop) | tr '\n' ' ')
 done
-[ -f "$WORK/aux.kc" ] || die "kmutil wrote no collection. Nothing was changed"
+[ -f "$WORK/aux.kc" ] || { kmutil_evidence "kmutil wrote no collection"; die "kmutil wrote no collection. Nothing was changed"; }
 inside=$("$KMUTIL" inspect -A "$WORK/aux.kc" -B "$BOOTKC" -S "$SYSKC" 2>/dev/null)
 [ -n "$inside" ] || die "the new collection could not be read back. Nothing was changed"
 # The linker can leave a listed driver out without an error. The audio driver must be there; any other is said and
@@ -418,6 +545,33 @@ if [ -n "$src" ] && [ "$(stat -f %z "$src")" = "$IL_SIZE" ]; then
   codesign -f -s - "$WORK/libAMDIL902.dylib" >/dev/null 2>&1 || die "could not sign the patched shader compiler. Nothing was changed"
   HOOKIT=1
 elif [ -n "$src" ]; then say "this Tahoe's AMD shader compiler is another build; it is copied unchanged"; fi
+
+# Two helpers for the drawing library on this card, loaded by its Metal driver:
+#  - amd_onequeue keeps the window server's work on one queue (two queues strobed the glass effects) and, in every other
+#    program, loads rbdest;
+#  - rbdest hands the drawing library a corrected copy of its shader file (this card's shader compiler reads the wrong
+#    table entry for a signed 16-bit index from 128 up, which left the edges of icons and widgets patchy) and gives the
+#    blend modes that read the picture underneath a copy of it. It only acts on a shader file whose SHA-256 it knows.
+# The driver is changed only when it is the measured build; one already carrying the helper is left as it is.
+BRONZEIT=0; BRONZE_NEW=""
+if [ "$HOOKIT" = 1 ] && [ -f "$P$ONEQ" ] && [ -f "$P$RBD" ]; then
+  for b in ${BUNDLES[@]+"${BUNDLES[@]}"}; do
+    [ "${b##*/}" = "$BRONZE" ] || continue
+    bx="$b/Contents/MacOS/AMDMTLBronzeDriver"
+    [ -f "$bx" ] || continue
+    if grep -qF "$ONEQ" "$bx"; then BRONZEIT=1
+    elif [ "$(stat -f %z "$bx")" = "$BRONZE_SIZE" ]; then
+      echo "STEP preparing the Metal driver"
+      rm -rf "$WORK/$BRONZE" && cp -RX "$b" "$WORK/$BRONZE" || die "could not copy the Metal driver. Nothing was changed"
+      rm -f "$WORK/$BRONZE/Contents/MacOS/AMDMTLBronzeDriver"
+      "$PAYLOAD/ggmacho" addlc "$bx" "$WORK/$BRONZE/Contents/MacOS/AMDMTLBronzeDriver" "$ONEQ" >/dev/null \
+        || die "could not add the drawing helper to the Metal driver. Nothing was changed"
+      codesign -f -s - -i com.apple.AMDMTLBronzeDriver "$WORK/$BRONZE/Contents/MacOS/AMDMTLBronzeDriver" >/dev/null 2>&1 \
+        || die "could not sign the patched Metal driver. Nothing was changed"
+      BRONZEIT=1; BRONZE_NEW="$WORK/$BRONZE"
+    else say "this Tahoe's AMD Metal driver is another build; it is copied unchanged"; fi
+  done
+fi
 
 if [ "$FROMCACHE_N" -gt 0 ]; then
   echo "STEP rebuilding $FROMCACHE_N graphics programs from ${DSC##*/}"
@@ -445,7 +599,48 @@ put() {   # $1 = source (file or folder), $2 = destination, $3 = mode for a file
   else cp -X "$1" "$2.gg-new" && chown root:wheel "$2.gg-new"; chmod "$3" "$2.gg-new"; fi
   rm -rf "$2" && mv -f "$2.gg-new" "$2" || die "could not place $2"
   grep -qxF "$(rel "$2")" "$ADDED" || rel "$2" >> "$ADDED"; }
-for b in ${BUNDLES[@]+"${BUNDLES[@]}"}; do put "$b" "$SYS/System/Library/Extensions/${b##*/}" 755; done
+
+# Spotlight on a Mac that the previous kit (Beta 7) set up: its boot kernel collection gets this kit's Sandbox stand-in
+# fix (boot-spotlight.delta: the stand-in's bulk check writes "allowed" for each item, so Spotlight returns results).
+# Only on macOS 27 itself and only from exactly the Beta 7 collection (checksum); anything else is left as it is. The
+# boot collection's identity does not change, so the auxiliary collection still matches it.
+KC_B7_BOOT=e8aadd4736a06f34b403ee256e419d673ba8d8b412e44c0fdb7df7f87acd55ca
+KC_FIX_BOOT=46ec762055a482d6d3c8414a06e861deb1600211893576a8e09b8d69b2b11c3f
+spotlight_fix() {
+  local g pb sk t
+  [ "$SYS" = / ] || return 0
+  g=$(diskutil info / 2>/dev/null | awk -F': *' '/APFS Volume Group/{print $2}')
+  pb=/System/Volumes/Preboot/$g/boot/System/Library/KernelCollections/BootKernelExtensions.kc
+  sk=/System/Library/KernelCollections/BootKernelExtensions.kc
+  [ -n "$g" ] && [ -f "$pb" ] || return 0
+  [ "$(/usr/bin/shasum -a 256 "$pb" | awk '{print $1}')" = "$KC_B7_BOOT" ] || return 0
+  if [ "$MODE" != --apply ]; then echo "  would give the boot kernel collection the Spotlight fix"; return 0; fi
+  [ -f "$PAYLOAD/boot-spotlight.delta" ] || die "the package has no boot-spotlight.delta"
+  t=$(mktemp -d /private/var/tmp/nmkc.XXXXXX) || die "could not make a folder for the kernel collection"
+  bspatch "$pb" "$t/boot.kc" "$PAYLOAD/boot-spotlight.delta" && [ "$(/usr/bin/shasum -a 256 "$t/boot.kc" | awk '{print $1}')" = "$KC_FIX_BOOT" ] \
+    || { rm -rf "$t"; die "the boot kernel collection could not be given the Spotlight fix; nothing was changed"; }
+  mkdir -p "$STATE/kc-before" && cp -p "$pb" "$STATE/kc-before/preboot-BootKernelExtensions.kc" \
+    && { [ ! -f "$sk" ] || cp -p "$sk" "$STATE/kc-before/system-BootKernelExtensions.kc"; } \
+    || { rm -rf "$t"; die "could not keep the boot kernel collection in place; nothing was changed"; }
+  mount | grep -q ' on / (.*read-only' && { /sbin/mount -uw / 2>/dev/null || { rm -rf "$t"; die "the system volume could not be made writable; nothing was changed"; }; }
+  cp "$t/boot.kc" "$pb.nmnew" && cmp -s "$t/boot.kc" "$pb.nmnew" && mv -f "$pb.nmnew" "$pb" \
+    && { [ ! -f "$sk" ] || { cp "$t/boot.kc" "$sk.nmnew" && cmp -s "$t/boot.kc" "$sk.nmnew" && mv -f "$sk.nmnew" "$sk"; }; } \
+    || { rm -f "$pb.nmnew" "$sk.nmnew"; cp -p "$STATE/kc-before/preboot-BootKernelExtensions.kc" "$pb" 2>/dev/null
+         [ ! -f "$STATE/kc-before/system-BootKernelExtensions.kc" ] || cp -p "$STATE/kc-before/system-BootKernelExtensions.kc" "$sk" 2>/dev/null
+         rm -rf "$t"; die "the boot kernel collection could not be placed; the one that was there is back"; }
+  rm -rf "$t"; say "boot kernel collection: Spotlight fix placed (the previous one is kept in $STATE/kc-before)"
+}
+
+main() {
+spotlight_fix
+# The helpers go in before the driver that loads them: a driver naming a missing library does not load at all.
+if [ "$BRONZEIT" = 1 ]; then put "$P$RBD" "$DATA$RBD" 755; put "$P$ONEQ" "$DATA$ONEQ" 755
+  # the window server helper keeps the screen's buffers in step; it recognises them by this surface name
+  mkdir -p "$DATA/Library/NullMoth" && printf 'CoreDisplay Scanout\n' > "$DATA/Library/NullMoth/amd-ringsync" || die "could not write the screen-buffer setting"
+fi
+for b in ${BUNDLES[@]+"${BUNDLES[@]}"}; do
+  [ -n "$BRONZE_NEW" ] && [ "${b##*/}" = "$BRONZE" ] && b=$BRONZE_NEW
+  put "$b" "$SYS/System/Library/Extensions/${b##*/}" 755; done
 while IFS= read -r ip; do [ -n "$ip" ] && [ -f "$WORK/dscx$ip" ] && put "$WORK/dscx$ip" "$SYS$ip" 755; done <<< "$FROMCACHE"
 if [ "$HOOKIT" = 1 ]; then put "$WORK/libAMDIL902.dylib" "$SYS/$IL" 755; put "$P$HOOK" "$DATA$HOOK" 755; fi
 put "$P/Library/Extensions/NMXAudio.kext" "$DATA/Library/Extensions/NMXAudio.kext" 755
@@ -464,11 +659,21 @@ for f in "$P"/Library/LaunchDaemons/*.plist "$P"/Library/LaunchAgents/*.plist; d
 # renderer and correctly on the CPU one (measured on a Mac Pro 6,1, macOS 27.2: Calendar and Weather widgets). The
 # interpreter reads /Library/NullMoth/a2x/env when a program starts ("<program name> NAME=VALUE"), so only that program
 # gets the CPU renderer. Other lines already in the file are kept.
+# With rbdest in, the widgets draw correctly on the GPU as well (all 31 blend modes match), so the line is removed instead.
 if [ "$HOOKIT" = 1 ]; then
   ENVF="$DATA/Library/NullMoth/a2x/env"
   { [ -f "$ENVF" ] && grep -v '^NotificationCenter RB_DISABLE_GPU=' "$ENVF"
-    echo "NotificationCenter RB_DISABLE_GPU=1"; } > "$WORK/a2xenv" || die "could not write the program settings"
+    [ "$BRONZEIT" = 1 ] || echo "NotificationCenter RB_DISABLE_GPU=1"; } > "$WORK/a2xenv" || die "could not write the program settings"
   mkdir -p "$DATA/Library/NullMoth/a2x" && put "$WORK/a2xenv" "$ENVF" 644
+fi
+# Icons drawn before the helpers were in (patchy edges, or a placeholder) are kept in three caches; they are rebuilt on
+# first use, so they are removed when the helpers go in. Only these exact names are touched.
+if [ "$BRONZEIT" = 1 ]; then
+  rm -rf "$DATA/Library/Caches/com.apple.iconservices.store"
+  for c in "$DATA"/private/var/folders/*/*/C/com.apple.iconservices "$DATA"/private/var/folders/*/*/C/com.apple.dock.iconcache; do
+    [ -e "$c" ] && rm -rf "$c"; done
 fi
 put "$WORK/aux.kc" "$AUX" 644
 say "installed; restart into macOS 27 to finish"
+}
+main "$@"

@@ -1,14 +1,17 @@
 #!/bin/bash
 # Starts the window server once the NVIDIA display is ready. It is the window server's launch entry.
+set -u   # an unset variable is a bug here, not an empty string
 WS=/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
 MARK=/var/run/ws-gate.done          # /var/run is emptied at every boot
 LOG=/var/log/nullmoth-ws-gate.log
 WAIT_TRIES=150                      # x 2 s = 300 s
 COREDISPLAY=/Library/Preferences/com.apple.CoreDisplay
+# >>> common.sh logsay
 say() { echo "$(date '+%F %T') $*" >> "$LOG"; }
+# <<< common.sh logsay
 
-sysctl_r()    { /usr/sbin/sysctl -n "$1" 2>/dev/null; }
-sysctl_w()    { /usr/sbin/sysctl -w "$1=$2" >> "$LOG" 2>&1; }
+sysctl_r()    { /usr/sbin/sysctl -n "${1:-}" 2>/dev/null; }
+sysctl_w()    { /usr/sbin/sysctl -w "${1:-}=${2:-}" >> "$LOG" 2>&1; }
 IOREG=/usr/sbin/ioreg
 ACCEL_CLASS=NVAccel
 FB_CLASS=NVRMNVDAFramebuffer        # what ioreg is asked for (a subclass answers too)
@@ -28,7 +31,7 @@ start_windowserver() { exec "$WS" "$@"; }
 # Prints "yes <other chips>" or "no <why>"; DISPLAY_ELSEWHERE_IOREG lets a test feed it a registry listing.
 display_elsewhere() {
   local cds other
-  if [ -n "${DISPLAY_ELSEWHERE_IOREG:-}" ]; then cds=$(cat "$DISPLAY_ELSEWHERE_IOREG")
+  if [ -n "${DISPLAY_ELSEWHERE_IOREG:-}" ]; then cds=$(cat "${DISPLAY_ELSEWHERE_IOREG:-}")
   else cds=$(/usr/sbin/ioreg -lw0 2>/dev/null); fi
   other=$(printf '%s\n' "$cds" | LC_ALL=C awk '
     function flush() { if (disp && ven != "" && ven != "de10") n++; disp = 0; ven = "" }
@@ -80,8 +83,8 @@ nmx_select() {
 }
 nmx_off() {
   coredisplay_off
-  say "$1 - $IOP_KEY off, the window server composites in software onto NMXGPU's framebuffer"
-  echo "software $(date '+%T') $2" >> "$MARK"
+  say "${1:-} - $IOP_KEY off, the window server composites in software onto NMXGPU's framebuffer"
+  echo "software $(date '+%T') ${2:-}" >> "$MARK"
 }
 arm_nmx_pipe() {
   local i h ok=0 armed caps how
@@ -160,19 +163,20 @@ await_fb_link() {
   local r fbs linked id i=0 accel
   r=$(fb_link)
   while [ "$r" != unknown ] && [ $i -lt 10 ]; do
-    set -- $r; fbs=$1; linked=$2
+    set -- $r; fbs=${1:-}; linked=${2:-}
     [ "$fbs" -gt 0 ] && [ "$linked" -ge "$fbs" ] && break
     sleep 2; i=$((i + 1)); r=$(fb_link)
   done
   accel=$(accel_props | sed -n "s/.*<class $ACCEL_CLASS, id \(0x[0-9a-f]*\).*/\1/p" | head -n 1)
   if [ "$r" = unknown ]; then say "framebuffer link: the registry did not answer"; return; fi
-  set -- $r; fbs=$1; linked=$2; id=$3
+  set -- $r; fbs=${1:-}; linked=${2:-}; id=${3:-}
   say "framebuffer link: $linked of $fbs framebuffer(s) name their accelerator (framebuffer $id, accelerator ${accel:--})$([ $i -gt 0 ] && echo ", waited $((i * 2)) s")$([ "$fbs" -gt 0 ] && [ "$linked" -lt "$fbs" ] && echo " - NOT LINKED: the window server is expected to find no display pipe")"
 }
 
 record_preconditions() {
   local mpn caps iop missing=""
   mpn=$(plugin_name_back); caps=$(pipe_caps); iop=$(coredisplay_get)
+  # shellcheck disable=SC2209 # the value is the command name itself, not its output
   [ -z "$iop" ] && iop=unset
   case "$mpn" in 1) ;; unknown) missing="$missing accelerator-unreadable";; *) missing="$missing metal-plugin-name-withheld";; esac
   case "$caps" in unknown) [ "$mpn" = unknown ] || missing="$missing accelerator-unreadable";;
@@ -219,8 +223,22 @@ link_on() {
   return 1
 }
 
+# no_nvidia_card: the PCI bus was read and holds no NVIDIA function. A listing with no vendor line at all is a failed
+# read, not an answer. NO_NVIDIA_IOREG lets a test feed it a registry listing.
+no_nvidia_card() {
+  local out
+  if [ -n "${NO_NVIDIA_IOREG:-}" ]; then out=$(cat "${NO_NVIDIA_IOREG:-}")
+  else out=$("$IOREG" -c IOPCIDevice -lw0 2>/dev/null); fi
+  printf '%s\n' "$out" | grep -q '"vendor-id" = <' || return 1
+  ! printf '%s\n' "$out" | grep -q '"vendor-id" = <de100000>'
+}
+
 arm_pipe() {
   local i h ok=0
+  if no_nvidia_card; then
+    say "== first WindowServer start this boot: no NVIDIA card on this machine - starting WindowServer on the software compositor now"
+    return
+  fi
   say "== first WindowServer start this boot: waiting for NVAccel's display head (up to $((WAIT_TRIES * 2)) s)"
   local seen=0 why
   for i in $(seq 1 "$WAIT_TRIES"); do
@@ -279,7 +297,7 @@ arm_pipe() {
 }
 
 cap_log() {
-  local f=$1 n
+  local f=${1:-} n
   n=$(stat -f %z "$f" 2>/dev/null) || return 0
   [ "$n" -gt 1048576 ] || return 0
   tail -c 524288 "$f" > "$f.cap" 2>/dev/null && cat "$f.cap" > "$f"; rm -f "$f.cap"

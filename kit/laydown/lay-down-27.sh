@@ -85,15 +85,21 @@ done
 case "${QUOTA_GB:-20}" in *[!0-9]*|'') echo "STOP --data-quota-gb takes a whole number of GB"; echo "RESULT stop"; exit 2;; esac
 [ "${QUOTA_GB:-20}" -ge 20 ] && [ "${QUOTA_GB:-20}" -le 4096 ] || { echo "STOP --data-quota-gb takes 20 to 4096"; echo "RESULT stop"; exit 2; }
 
+# >>> common.sh progress
 step() { echo "STEP $*"; }
 ok()   { echo "OK   $*"; }
 note() { echo "NOTE $*"; }
+# A refusal that is the running macOS's doing (a system tool is missing or cannot do what is needed) ends with code 3
+# and one line starting "SYSTEM:".
+system_stop() { echo "SYSTEM: $*"; echo "RESULT system"; exit 3; }
+# <<< common.sh progress
 # Progress for the program that shows this run, one line each, never in a dry run:
 #   PLAN <phase>:<weight> ...                          once, the phases this run will go through; weights sum to 100
 #   PROGRESS <phase> <percent> <done bytes> <total bytes>   percent 0-100 within the phase; bytes 0 when they say nothing
 # While a long step runs, a watcher looks every 2 seconds at what the step has produced so far and prints a line when
 # the percent has moved. It never says 100: pg_end does, when the step is over and was checked.
 PG_WATCH=""
+# >>> common.sh pgwatch
 pg() { echo "PROGRESS $1 $2 $3 $4"; }
 pg_now() {  # <kind> <what>: bytes so far. file: a growing file; tree: a folder; used: a mounted volume; dd: a dd's own count
   case "$1" in
@@ -118,6 +124,7 @@ pg_watch() {  # <phase> <total bytes> <kind> <what> [<bytes to take off> [<perce
 # the wait below would then wait for ever.
 pg_stop() { [ -z "$PG_WATCH" ] || { kill -KILL "$PG_WATCH" 2>/dev/null; wait "$PG_WATCH" 2>/dev/null; PG_WATCH=""; }; }
 pg_end() { pg_stop; pg "$1" 100 "$2" "$2"; }
+# <<< common.sh pgwatch
 plan() {  # <phase>:<seconds> ... The PLAN line; each phase's share of the time, at least 1, summing to 100
   printf '%s\n' "$@" | awk -F: '{n[NR] = $1; s[NR] = $2; t += $2; if (!big || $2 > s[big]) big = NR}
     END { for (i = 1; i <= NR; i++) { w[i] = int(s[i] * 100 / t); if (w[i] < 1) w[i] = 1; sum += w[i] }
@@ -149,7 +156,9 @@ stop() {
   echo "RESULT stop"; exit 1
 }
 trap 'cleanup' EXIT
+# >>> common.sh freegb
 free_gb() { df -g "$1" 2>/dev/null | awk 'NR==2 {print $4}'; }
+# <<< common.sh freegb
 # A folder a root script reads from or writes to: it and every folder above it belong to root, none is writable by
 # group or others (the sticky temporary folders are not accepted), and no part of the path is a symbolic link.
 safe_dir() {
@@ -194,7 +203,7 @@ remove_recorded() {  # removes the volumes the record names (system first), then
   [ -z "$du" ] || remove_one "$du" "$NAME - Data" || rc=1
   if [ "$rc" = 0 ]; then
     pm=$(dinfo "${PREV:-none}" "Mount Point")
-    case "$du" in ????????-????-????-????-????????????) [ -z "$pm" ] || [ ! -d "$pm/$du" ] || [ -L "$pm/$du" ] || rm -rf "$pm/$du";; esac
+    case "$du" in ????????-????-????-????-????????????) [ -z "$pm" ] || [ ! -d "$pm/$du" ] || [ -L "$pm/$du" ] || rm -rf "${pm:?}/$du";; esac
     rm -f "$REC" "$DONE_MARK"
   fi
   return $rc
@@ -247,9 +256,7 @@ step "this machine"
 [ "$(sysctl -n hw.cputype 2>/dev/null)" = 7 ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ] \
   && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" != 1 ] || stop "this is not an Intel machine"
 OSV=$(sw_vers -productVersion 2>/dev/null)
-# A refusal that is the running macOS's doing (a system tool is missing or cannot do what is needed) ends with code 3
-# and one line starting "SYSTEM:". Every such check runs here, before anything is downloaded or written.
-system_stop() { echo "SYSTEM: $*"; echo "RESULT system"; exit 3; }
+# Every system check runs here, before anything is downloaded or written; a refusal is system_stop (common.sh).
 for t in curl unzip openssl aea hdiutil diskutil shasum plutil xxd ditto file base64 md5 stat df awk sed grep; do
   command -v "$t" >/dev/null 2>&1 || system_stop "the system tool '$t' is missing"
 done
@@ -274,6 +281,22 @@ unset tk tp
 "$HERE/apfsgroup" >/dev/null 2>&1; [ $? = 2 ] || system_stop "apfsgroup next to this script does not run on this macOS"
 "$HERE/cache4k" --info /dev/null >/dev/null 2>&1; [ $? = 1 ] || system_stop "cache4k next to this script does not run on this macOS"
 if [ "$MODE" = apply ]; then [ "$(id -u)" = 0 ] || stop "run with sudo"; fi
+# SIP preflight begin
+# The Preboot step adds a folder to the container's Preboot volume. With System Integrity Protection's filesystem
+# protection on, macOS refuses that write ("mkdir: Operation not permitted") after the system volume was already
+# copied, so the check runs here, before anything is downloaded or written. Only the filesystem-protection part of
+# SIP matters for it: csrutil status reports it as "Filesystem Protections" when SIP is customised, and as the whole
+# "status: enabled." line when SIP is fully on. The running system's answer is read, not the NVRAM value, because an
+# NVRAM value only counts once the boot loader has applied it at a boot. A Mac that works with the SIP value the 1401
+# builder writes (0xA03) reports "Filesystem Protections: disabled".
+SIPS=$(csrutil status 2>/dev/null)
+if printf '%s\n' "$SIPS" | grep -q 'status: enabled\.' || printf '%s\n' "$SIPS" | grep -q 'Filesystem Protections: enabled'; then
+  system_stop "System Integrity Protection's filesystem protection is on, so macOS will not let this script add the new system's folder to the Preboot volume. Turn off only that part: restart into Recovery (hold Command-R as the Mac starts), open Utilities > Terminal, run: csrutil enable --without fs, restart, then run this again. A Mac started through the 1401 boot loader already has it off after a restart. Nothing was changed."
+elif ! printf '%s\n' "$SIPS" | grep -qE 'Filesystem Protections: disabled|status: disabled\.'; then
+  note "UNKNOWN: csrutil status did not say whether SIP's filesystem protection is on; if the Preboot step stops with an Operation not permitted error, turn it off in Recovery with: csrutil enable --without fs"
+fi
+unset SIPS
+# SIP preflight end
 case "$NAME" in *[!A-Za-z0-9\ ._-]*|"") stop "the volume name may hold letters, digits, spaces, dots, dashes and underscores";; esac
 ok "macOS ${OSV:-?}, tools present"
 
@@ -294,7 +317,7 @@ if [ -n "$LEFT" ]; then
       set -- $LEFT; du=$(dinfo "$1" "Volume UUID"); su=$(dinfo "$2" "Volume UUID")
       remove_one "$su" "$NAME" && remove_one "$du" "$NAME - Data" || stop "could not remove the unfinished volumes of the last run ($LEFT); remove them yourself, then run again"
       pm=$(dinfo "${PREV:-none}" "Mount Point")
-      case "$du" in ????????-????-????-????-????????????) [ -z "$pm" ] || [ ! -d "$pm/$du" ] || [ -L "$pm/$du" ] || rm -rf "$pm/$du";; esac
+      case "$du" in ????????-????-????-????-????????????) [ -z "$pm" ] || [ ! -d "$pm/$du" ] || [ -L "$pm/$du" ] || rm -rf "${pm:?}/$du";; esac
       set --
     fi
     LEFT=""; LEFT_USED_GB=0
@@ -503,6 +526,7 @@ attach_ro() {
   cont=$(echo "$out" | awk '/EF57347C-0000-11AA-AA11/ {print $1; exit}'); cont=${cont#/dev/}
   [ -n "$cont" ] || { echo "no APFS container in $1"; return 1; }
   ATT_CONT=$cont
+  # shellcheck disable=SC2046 # word splitting is wanted here: the value is a list of plain words
   set -- $(vols_of "$cont")
   [ $# -ge 1 ] || { echo "no APFS volume in the image"; return 1; }
   ATT_VOLS="$*"; ATT_VOL=$1
@@ -675,6 +699,16 @@ if [ "$SSH" = 1 ]; then
   ok "enabled"
 fi
 
+# An account with no record from this macOS makes the first login run the post-login Setup Assistant, and loginwindow
+# starts no Dock or menu bar until it finishes (a wallpaper and nothing else, for a quarter of an hour). Every home on the
+# data volume gets the record and the skip cookie. A failure here is reported and does not stop the install.
+step "post-login Setup Assistant"
+if SK=$(/bin/bash "$HERE/skip-setup-assistant.sh" "$DATAMP" "$VERSION" "$BUILD" 2>&1); then
+  printf '%s\n' "$SK"
+else
+  note "the post-login Setup Assistant could not be marked done: $(printf '%s' "$SK" | tail -n 1)"
+fi
+
 # The log daemon reads this folder and never makes it: without it it exits at once, again and again, and the new
 # system has no log at all. An installed macOS has it; Apple's data template does not.
 if [ ! -d "$DATAMP/private/var/db/uuidtext" ]; then
@@ -724,6 +758,28 @@ done
 [ -n "$CACHEFILES" ] || stop "no cache file was written"
 pg dyld-cache 100 "$CACHE_BYTES" "$CACHE_BYTES"
 ok "$c files in System/Library/dyld; the cache files carry 4 KB signatures and unchanged contents"
+
+# The DriverKit x86_64 cache: Apple ships it only in this Rosetta image, and an Intel start of macOS 27 needs it. The kit
+# carries none of it: nmdsc takes Apple's file from the image mounted above, checks it is the exact base the recipe names,
+# applies the recipe's byte patches and signs it for 4 KB pages (see native/nmdsc). The result must be the recipe's final
+# file (measured: byte-equal to the cache every Intel macOS 27 start has run since Beta 7).
+REC=$HERE/../system/driverkit/dsc-recipe.json
+[ -f "$REC" ] || stop "the kit has no system/driverkit/dsc-recipe.json"
+[ -x "$HERE/nmdsc" ] || stop "the kit has no laydown/nmdsc"
+DKB=""; for c2 in "$ROSMP/System/DriverKit/System/Library/dyld" "$ROSMP/DriverKit/System/Library/dyld"; do
+  [ -f "$c2/dyld_shared_cache_x86_64" ] && { DKB=$c2/dyld_shared_cache_x86_64; break; }; done
+[ -n "$DKB" ] || stop "the Rosetta image has no DriverKit x86_64 dyld cache"
+DKSHA=$(plutil -extract base_sha256 raw -o - "$REC") && DKFIN=$(plutil -extract final_sha256 raw -o - "$REC") \
+  && DKN=$(plutil -extract patches raw -o - "$REC") || stop "the DriverKit recipe does not read"
+DKP=(); i=0; while [ "$i" -lt "$DKN" ]; do
+  DKP+=("$(plutil -extract "patches.$i.offset" raw -o - "$REC"):$(plutil -extract "patches.$i.old" raw -o - "$REC"):$(plutil -extract "patches.$i.new" raw -o - "$REC")")
+  i=$((i + 1)); done
+mkdir -p "$SYSMP/System/DriverKit/System/Library/dyld" || stop "could not make the DriverKit dyld folder"
+DKOUT=$SYSMP/System/DriverKit/System/Library/dyld/dyld_shared_cache_x86_64
+got=$("$HERE/nmdsc" "$DKB" "$DKOUT" "$DKSHA" "${DKP[@]}") || stop "the DriverKit cache could not be made from Apple's file"
+[ "$got" = "$DKFIN" ] || { rm -f "$DKOUT"; stop "the DriverKit cache is not the recipe's file (sha256 $got)"; }
+chown root:wheel "$DKOUT"; chmod 644 "$DKOUT"
+ok "DriverKit cache made from Apple's own file in the restore image ($DKN patches, 4 KB signature)"
 
 if [ -n "$KCDIR" ]; then
   step "Intel kernel collections"
@@ -830,6 +886,8 @@ cx_unpack() {  # $1 the image's name in the download, $2 the disk image to write
   esac
   hdiutil imageinfo "$2" >/dev/null 2>&1
 }
+
+main() {
 CXSTAGE=$PREMP/Cryptexes/.golden-gate-stage
 rm -rf "$CXSTAGE"; mkdir -p "$CXSTAGE" || stop "could not make the cryptex staging folder on Preboot"
 for pair in "OS:$CXOS" "App:$CXAPP"; do
@@ -847,7 +905,7 @@ done
 # the one file whose absence stopped the first login, and the one application that was missing
 [ -f "$CXSTAGE/OS/System/Library/PrivateFrameworks/PlugInKitDaemon.framework/Versions/A/PlugInKitDaemon" ] || stop "the OS cryptex content has no PlugInKitDaemon framework"
 [ -d "$CXSTAGE/App/System/Applications/Safari.app" ] || stop "the App cryptex content has no Safari"
-chown -R root:wheel "$CXSTAGE" 2>/dev/null
+chown -R root:wheel "$CXSTAGE" 2>/dev/null || note "could not hand the cryptex content to root; the files keep their current owner"
 # written last: the start-up script touches nothing without it, and it names the build the content is for
 printf '%s\n' "$BUILD" > "$CXSTAGE/ready" || stop "could not mark the cryptex content as complete"
 [ "$(head -n 1 "$CXSTAGE/ready")" = "$BUILD" ] || stop "the cryptex content's mark did not keep the build"
@@ -866,3 +924,5 @@ echo "NOTE not done here, needed before it starts:"
 echo "NOTE   - the kit's system installer and its driver installer (Golden Gate finish)"
 echo "NOTE   - the macOS 27 boot loader configuration (Golden Gate stage and activate)"
 echo "RESULT ok"
+}
+main "$@"

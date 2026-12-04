@@ -1,8 +1,8 @@
-; native_door.ll — the interpreter's call into native x86 code. App-independent, so it is compiled once and
+; native_door.ll — the interpreter's call into native x86 code. APP-INDEPENDENT, so it is compiled ONCE and
 ; linked into the host, not generated per program.
 ;
-; Why this is not C. The proven way to call an unknown native function with arm64's register state is a
-;    variadic call returning {i64, i64, double, double} — rax, rdx, xmm0, xmm1 — carrying 8 integers, 8
+; WHY THIS IS NOT C. The proven way to call an unknown native function with arm64's register state is a
+;    VARIADIC call returning {i64, i64, double, double} — rax, rdx, xmm0, xmm1 — carrying 8 integers, 8
 ;    doubles and 16 stack words. C cannot express that return, and the equivalent struct would be classified
 ;    MEMORY and returned through a hidden pointer, which is a different ABI. xlat2's native adapter makes
 ;    exactly this call for translated code; this is the same call reachable from the interpreter loop.

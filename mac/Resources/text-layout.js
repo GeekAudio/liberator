@@ -2,7 +2,7 @@
 
 const prose = "p:not(.row):not(.sh), .todo li, #efiout li, #efiout summary, #efiout .now, " +
   "#mac td, #ports caption, #ggkept, #ggt, #updr, #earlyr, #efimountr, #tccr, #gpumapr, " +
-  "#exppane p[data-l10n-rich], #armmsg, #gmr, #groups .h, #groups .msg, #warn";
+  "#exppane p[data-l10n-rich], #armmsg, #gmr, #ytr, #groups .h, #groups .msg, #warn";
 const punctuation = /[，、：；。！？]+[”’」』）】]*/gu;
 const endOfSentence = /[。！？]/u;
 const leadingWords = /(?:请|請|如果|否则|否則|需要|无法|無法|不要|不能)/u;

@@ -24,6 +24,7 @@ HERE=$(cd "$(dirname "$0")" && pwd -P)
 ROOT=; ROOT_UID=0
 if [ -f "$HERE/.nullmoth-test-harness" ]; then ROOT=${NM_ROOT:-}; ROOT_UID=${NM_TRUST_UID:-0}; fi
 PLIST=$ROOT/Library/LaunchDaemons/$LABEL.plist
+# shellcheck disable=SC1007 # an empty value on purpose
 STAPM=13 SLOW=14 FAST=15 TEMP=70 RYZENADJ= SHA=
 DEST_DIR=$ROOT/Library/PrivilegedHelperTools
 DEST=$DEST_DIR/ryzenadj
@@ -34,8 +35,10 @@ range() { num "$1" "$2"; [ "$2" -ge "$3" ] && [ "$2" -le "$4" ] || die "$1 must 
 
 # every directory from $1 up to the root of the install must belong to root and not be writable by group or others
 trusted_chain() {
-  d=$1
+  d=$1; depth=0
   while :; do
+    depth=$((depth + 1)); [ "$depth" -le 64 ] || return 1   # a relative path never reaches the root: stop instead of looping
+    # shellcheck disable=SC2046 # word splitting is wanted here: the value is a list of plain words
     set -- $(stat -f '%u %Lp' "$d" 2>/dev/null) || return 1
     [ "${1:-}" = "$ROOT_UID" ] && [ $((8#${2:-777} & 8#022)) -eq 0 ] || return 1
     [ "$d" = "${ROOT:-/}" ] || [ "$d" = / ] && return 0

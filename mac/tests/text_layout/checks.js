@@ -44,7 +44,8 @@ if (chinese) {
 } else {
   check(!document.querySelector(".chinese-prose") && document.querySelector("h1").textContent === "Your Mac, mapped", "English fallback layout");
 }
-NM.on({event:"scan",data:{version:"0.4.0",macos:"26.7.4",major:26,arch:"x86_64",gpus:[{name:"NVIDIA GeForce RTX 3080",vendor:"10DE",supported:true,tested:false}],
+NM.on({event:"scan",data:{version:"0.8.0",macos:"26.7.4",major:26,arch:"x86_64",gpus:[{name:"NVIDIA GeForce RTX 3080",vendor:"10DE",supported:true,tested:false}],
+  yt6801:true,hwModel:"MacPro6,1",
   kexts:4,metal:["NVIDIA GeForce RTX 3080","Intel UHD Graphics 770"],files:true,opencore:"DBG-108-2026-11-18",installedDriverVersion:"2.9.102",goldenGate:true,ggKit:"current",ggKeptMB:27000,packages:[]}});
 const path = "/Library/Logs/NullMoth/" + ("測試路徑-very-long-segment/".repeat(14)) + "status.json";
 const why = "無法下載更新，請檢查快取檔案 " + path + "，確認空間後再試一次。";
@@ -56,6 +57,7 @@ if (chinese) {
   check(error.querySelector(".sentence"), "dynamic error not laid out");
   const device = [...document.querySelectorAll("#mac .tech-value")].find(el=>el.textContent === "NVIDIA GeForce RTX 3080");
   check(device && device.getBoundingClientRect().width > 0, "dynamic device model missing");
+  check(document.querySelector("#mac").textContent.includes(t("runs the newest macOS to the desktop (measured)")), "the model verdict is not localized");
 }
 const content = document.querySelector(".content");
 for (const tab of document.querySelectorAll(".tab")) {
@@ -63,5 +65,12 @@ for (const tab of document.querySelectorAll(".tab")) {
   check(!document.getElementById("t-" + tab.dataset.t).hidden, "tab not shown: " + tab.dataset.t);
   const allowed = content.clientWidth + 2;
   check(content.scrollWidth <= allowed, "horizontal overflow: " + tab.dataset.t + " (" + content.scrollWidth + " > " + allowed + ")");
+}
+check(!document.querySelector("#ytcard").hidden && document.querySelector("#ytcard a").href.includes("MiniYv/yt6801-for-macOS"), "the Ethernet card or its source link is missing");
+check(document.querySelector("#itlwmcard a").href.includes("retropineaple/ForbiddenItlwm"), "the Intel Wi-Fi source link is missing");
+if (chinese) {
+  check(document.querySelector("#ytcard p").textContent === t("Ethernet: Motorcomm YT6801 (the author's driver, test)"), "the Ethernet card is not localized");
+  const done = document.querySelector("#ggprep").dataset.done;
+  check(done.includes("FileVault") && /\p{Script=Han}/u.test(done), "the localized FileVault warning is missing");
 }
 return {locale:document.documentElement.lang, width:innerWidth, ok:true};

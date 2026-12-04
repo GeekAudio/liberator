@@ -43,6 +43,9 @@
 #include <sys/param.h>
 #include <sys/sysctl.h>
 #include <sys/vnode.h>          /* vn_rdwr - the slide anchor */
+#include <sys/proc.h>           /* current_proc - the Catalyst reader */
+#include <sys/uio.h>
+#include <sys/kauth.h>          /* vfs_context_ucred */
 #include <sys/imgact.h>         /*  struct image_params, a public KPI header */
 #include <libkern/libkern.h>
 #include <kern/thread_call.h>
@@ -62,6 +65,7 @@
  */
 _Static_assert(A2X_IP_USER_FNAME == offsetof(struct image_params, ip_user_fname), "ip_user_fname");
 _Static_assert(A2X_IP_SEG == offsetof(struct image_params, ip_seg), "ip_seg");
+_Static_assert(A2X_IP_VP == offsetof(struct image_params, ip_vp), "ip_vp");
 _Static_assert(A2X_IP_ORIGCPUTYPE == offsetof(struct image_params, ip_origcputype), "ip_origcputype");
 _Static_assert(A2X_IP_ORIGCPUSUBTYPE == offsetof(struct image_params, ip_origcpusubtype), "ip_origcpusubtype");
 _Static_assert(A2X_IP_VDATA == offsetof(struct image_params, ip_vdata), "ip_vdata");
@@ -551,9 +555,33 @@ a2x_bootarm_fire(void *a __unused, void *b __unused)
 SYSCTL_INT(_a2x, OID_AUTO, exec_hook_bootarm_result, CTLFLAG_RD | CTLFLAG_LOCKED,
     &a2x_bootarm_result, 0, "boot-arm outcome: -1 not tried, 0 armed, else errno");
 
+/*
+ * The reader the logic uses to see load commands past the first page (Catalyst check). off is relative to the
+ * arm64 slice; the slice's own offset inside a fat file is ip_arch_offset, added here because the logic file
+ * knows nothing about the kernel. Same call shape as the reads in a2x_split.c, on the vnode the image was opened
+ * from. A short read or any error is a failure: the logic then keeps the launcher, so a bad read never costs an exec.
+ */
+static int
+a2x_cat_read(void *imgp, unsigned long long off, void *buf, unsigned long len)
+{
+	vnode_t vp = *(vnode_t *)(void *)((char *)imgp + A2X_IP_VP);
+	uint64_t base = *(volatile uint64_t *)(void *)((char *)imgp + A2X_IP_ARCH_OFFSET);
+	int resid = 0;
+
+	if (vp == NULLVP || len == 0 || len > 4096) {
+		return EINVAL;
+	}
+	if (vn_rdwr(UIO_READ, vp, (caddr_t)buf, (int)len, (off_t)(base + off), UIO_SYSSPACE,
+	    IO_NODELOCKED, vfs_context_ucred(vfs_context_current()), &resid, current_proc()) != 0 || resid != 0) {
+		return EIO;
+	}
+	return 0;
+}
+
 kern_return_t
 a2x_hook_start(kmod_info_t *ki __unused, void *d __unused)
 {
+	a2x_read_slice = a2x_cat_read;  /* before anything can arm the hook */
 	sysctl_register_oid(&sysctl__a2x);
 	(void)a2x_adopt_start(NULL, NULL);
 	(void)a2x_ident_start();

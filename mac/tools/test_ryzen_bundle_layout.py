@@ -9,7 +9,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 class Layout(unittest.TestCase):
     def test_resources_holds_only_plain_files(self):
-        self.assertEqual([p.name for p in (ROOT / "Resources").iterdir() if not p.is_file()], [])
+        self.assertEqual([p.name for p in (ROOT / "Resources").iterdir() if not p.is_file() and p.name != "__pycache__"], [])
 
     def test_the_ryzenadj_source_is_outside_the_bundle_and_the_script_and_hash_list_are_in(self):
         self.assertTrue((ROOT / "ryzenadj-macos/build.sh").is_file() and (ROOT / "ryzenadj-macos/osdep_macos.c").is_file())

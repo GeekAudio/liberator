@@ -1,9 +1,9 @@
-/* tlv.c — thread-local variables of a translated image. dyld never sees the arm64 image, so its __thread_vars
+/* tlv.c — rung 6: THREAD-LOCAL VARIABLES of a translated image. dyld never sees the arm64 image, so its __thread_vars
  * descriptors {thunk, key, offset} are ours to service. Each image gets one pthread key and one per-thread block, created on
  * a thread's first access: the __thread_data template copied in, the __thread_bss rest zero (calloc).
- * The descriptor's thunk becomes __arm2x86_tlv_get, a native function: translated code loads it and `blr`s, which the
+ * The descriptor's thunk becomes __arm2x86_tlv_get, a NATIVE function: translated code loads it and `blr`s, which the
  *    dispatcher hands to the native-pointer adapter with x0 = the descriptor. The key field holds our image index.
- * The template is read from the mapped image, after fixups, so a thread_local holding a pointer gets the rebased value. */
+ * The template is read from the MAPPED image, after fixups, so a thread_local holding a pointer gets the rebased value. */
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,9 +23,9 @@ void *__arm2x86_tlv_get(unsigned long *desc) {
     }
     return b + 16 + desc[2];
 }
-/* The block must not be freed by the first destructor pass. A thread_local's destructor (_tlv_atexit,
- *    run from dyld's own key) may run after ours in that pass and would then destroy freed memory — key order decides,
- *    and nothing promises it. The block survives one extra pass (pthread re-runs a key whose value is set again,
+/* rung 6 ( review): the block WAS freed by the first destructor pass. A thread_local's destructor (_tlv_atexit,
+ *    run from dyld's own key) may run AFTER ours in that pass and would then destroy freed memory — key order decides,
+ *    and nothing promises it. The block now survives one extra pass (pthread re-runs a key whose value is set again,
  *    up to PTHREAD_DESTRUCTOR_ITERATIONS = 4): the 16-byte header counts passes, the second one frees. */
 static pthread_key_t g_key_of[16];
 static void tlv_block_free(void *v) {

@@ -9,6 +9,7 @@
 #include <libkern/c++/OSNumber.h>
 #include "cpuint.h"
 #include "crumb.h"
+#include "s3.h"
 #include <kern/debug.h>
 #include <mach/mach_time.h>
 
@@ -118,10 +119,15 @@ bool A2XBootCPU::initNumber(UInt32 n)
     return true;
 }
 
-void A2XBootCPU::initCPU(bool boot) {}
-void A2XBootCPU::quiesceCPU(void) {}
+// The kernel calls these on the processor itself: initCPU when it starts (at boot and after sleep), quiesceCPU when
+// it is taken down for sleep (cpu_sleep, before the halt loop). The sleep code checks the state after waking: a
+// non-boot CPU still marked Running is "Spurious wakeup of cpu N" (IOCPUSleepKernel); only Stopped ones are woken.
+void A2XBootCPU::initCPU(bool boot) { setCPUState(3); }   // kIOCPUStateRunning
+void A2XBootCPU::quiesceCPU(void) { setCPUState(2); }   // kIOCPUStateStopped
 kern_return_t A2XBootCPU::startCPU(vm_offset_t, vm_offset_t) { return KERN_FAILURE; }
-void A2XBootCPU::haltCPU(void) {}
+// Intel sleeps inside the boot CPU's haltCPU (IOCPUSleepKernel); the others are parked by the kernel itself.
+void A2XBootCPU::haltCPU(void) { if (getCPUNumber() == 0) (void)A2XS3SleepBootCPU(); }
+processor_t A2XBootCPU::getMachProcessor(void) { return fMachProc; }
 const OSSymbol *A2XBootCPU::getCPUName(void)
 {
     char n[16];
@@ -212,6 +218,7 @@ bool A2XCPUInterruptController::initController(IOService *platform, const UInt32
         for (UInt32 i = 0; i < fCPUCount; i++) {
             kern_return_t kr = ml_processor_register(fCPU[i], fCPULapic[i], &proc, i == 0, FALSE);
             if (kr != KERN_SUCCESS) IOLog("ACPI: CPU%u (local APIC 0x%x) register: %d\n", i, fCPULapic[i], kr);
+            else fCPU[i]->keepMachProcessor(proc);
         }
     }
 
@@ -247,6 +254,7 @@ void A2XCPUInterruptController::startProcessors(void)
     for (UInt32 i = 0; i < fCPUCount; i++) {
         kern_return_t kr = ml_processor_register(fCPU[i], fCPULapic[i], &proc, i == 0, TRUE);
         IOLog("ACPI: CPU%u (local APIC 0x%x) start: %s\n", i, fCPULapic[i], kr == KERN_SUCCESS ? "ok" : "refused");
+        if (kr == KERN_SUCCESS) fCPU[i]->keepMachProcessor(proc);
         if (i) enableCPUInterrupt(fCPU[i]);
     }
 }

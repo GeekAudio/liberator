@@ -1,6 +1,8 @@
 """The Windows package's Python runtime is pinned in windows/release-inputs.json and installed over the baseline by
-tools/windows_release.py: the baseline's CPython 3.12.10 gets no more binary security releases, and its
+tools/build/windows_release.py: the baseline's CPython 3.12.10 gets no more binary security releases, and its
 certifi 2026.7.22 still trusted the emSign CAs whose intermediate keys were compromised (GHSA-6q48-6c7w-9gw2)."""
+import sys as _sys, os as _os
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import hashlib
 import io
 import json
@@ -12,7 +14,7 @@ import zipfile
 from unittest.mock import patch
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO / "tools"))
+sys.path[0:0] = [str(REPO / "tools" / g) for g in ("build", "check", "corpus")]
 import windows_release  # noqa: E402
 
 
@@ -104,14 +106,14 @@ class PackagedTexts(unittest.TestCase):
     reached Windows users. The build copies this release's NOTICE.md and LICENSE, and the window links to it."""
 
     def test_the_build_copies_this_releases_notice_and_licence(self):
-        src = (REPO / "tools/windows_release.py").read_text()
+        src = (REPO / "tools/build/windows_release.py").read_text()
         prep = src.split("def prepare(", 1)[1]
         self.assertIn("for name in ('NOTICE.md', 'LICENSE'):", prep)
         self.assertIn("shutil.copyfile(REPO / name, app / name)", prep)
         self.assertLess(prep.index("extract_baseline("), prep.index("for name in ('NOTICE.md', 'LICENSE'):"))
 
     def test_the_window_opens_the_packaged_credits(self):
-        form = (REPO / "windows/App/MainForm.cs").read_text()
+        form = __import__("winsrc").main_form()
         self.assertIn('creditsLink.Text = Loc.T("Credits")', form)
         self.assertIn('Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "engine", "app", "NOTICE.md")', form)
         self.assertIn("creditsLink, drvLink", form)

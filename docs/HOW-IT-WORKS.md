@@ -86,3 +86,8 @@ shows every change before making it, backs the config up, and sets the driver's 
 
 `loader/` is an experimental UEFI boot layer written in Rust, tested in QEMU only. Sticks made by 1401 boot with
 OpenCore.
+
+## What the loader does not check
+
+The loader that opens an APFS container on a PC loads Apple's APFS driver from the container but does not verify the driver's
+signature, so it needs Secure Boot to be off. OpenCore itself does verify it; the loader does not yet.

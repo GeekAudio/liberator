@@ -6,11 +6,13 @@ Windows verification still exercises the real form when a Windows runner is
 available.
 """
 from pathlib import Path
+import sys as _sys, os as _os
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = (ROOT / "windows/App/MainForm.cs").read_text()
+SOURCE = __import__("winsrc").main_form()
 
 
 class WindowsLayout(unittest.TestCase):
@@ -37,7 +39,7 @@ class WindowsLayout(unittest.TestCase):
         self.assertIn("guide.Height =", SOURCE)
 
     def test_picker_and_checkbox_follow_the_page_and_the_layout(self):
-        self.assertIn("refresh, osPick, expDrivers, persistNvram, externalTarget, newIdentity, utbPick, recoveryPick, storPrepare, storFinish, storUndo, guide", SOURCE)
+        self.assertIn("refresh, saveZip, osPick, expDrivers, persistNvram, externalTarget, newIdentity, utbPick, recoveryPick, storPrepare, storFinish, storUndo, guide", SOURCE)
         self.assertNotIn("osPick.Bounds = new Rectangle", SOURCE)
         self.assertNotIn("expDrivers.Bounds = new Rectangle", SOURCE)
         self.assertIn("osPick.SetBounds(", SOURCE)

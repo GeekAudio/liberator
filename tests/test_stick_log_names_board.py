@@ -1,10 +1,12 @@
 """Stick logs sent from the Windows app name the board and CPU the stick was built for (from the stick's
 NullMoth/system-profile.json). EXITBS:START freezes (49 uploads) could only be grouped by CPU because no upload named
 the board; the per-board quirk table needs it."""
+import sys as _sys, os as _os
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import pathlib
 import unittest
 
-FORM = (pathlib.Path(__file__).resolve().parents[1] / "windows/App/MainForm.cs").read_text()
+FORM = __import__("winsrc").main_form()
 
 
 class StickLogNamesBoard(unittest.TestCase):

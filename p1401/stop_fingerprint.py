@@ -46,7 +46,7 @@ def acpi_facts(acpi_dir):
             try:
                 ents = madt_mod.entries(m)
                 kinds = {}
-                for t, e in ents:
+                for t, _e in ents:
                     kinds[t] = kinds.get(t, 0) + 1
                 facts["madt"] = {"entry_types": {str(k): v for k, v in sorted(kinds.items())}, "enabled_uids": len(acpi_cpus.enabled_uids(m)),
                                  "x2apic_only": madt_mod.needs_rewrite(m)}

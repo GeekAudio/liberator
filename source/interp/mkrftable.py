@@ -14,25 +14,17 @@ These wrappers take no arguments and return nothing: they read and write the reg
 import os, re, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-
-def _translator(name):
-    # the translator sits in translator/ beside interp/ in this tree; a flat build copy keeps it one level up
-    for cand in (os.path.join(HERE, '..', 'translator', name), os.path.join(HERE, '..', name)):
-        if os.path.exists(cand):
-            return cand
-    return os.path.join(HERE, '..', 'translator', name)
-
-X = _translator('xlat2.py')
+X = os.path.join(HERE, '..', 'xlat2.py')
 src = open(X).read()
 
 # '<symbol>': '<wrapper>' pairs, exactly as xlat2 writes them
 pairs = dict(re.findall(r"'(_[A-Za-z0-9_$]+)':\s*'(__arm2x86[A-Za-z0-9_]*)'", src))
 
-# The routing table is in two files. xlat.py carries its own RF dict for the message sends — objc_msgSend
-#    and objc_msgSendSuper2 — and reading only xlat2.py left those bound natively: the native runtime then
+# THE ROUTING TABLE IS IN TWO FILES. xlat.py carries its own RF dict for the message sends — objc_msgSend
+#    and objc_msgSendSuper2 — and reading only xlat2.py left those bound NATIVELY: the native runtime then
 #    could not find a guest method and the message went to forwarding, which raises
 #    "unrecognized selector" from somewhere that looks nothing like the cause.
-XL = _translator('xlat.py')
+XL = os.path.join(HERE, '..', 'xlat.py')
 xsrc = open(XL).read()
 m = re.search(r"RF = \{([^}]*)\}", xsrc)
 if not m:
@@ -42,12 +34,12 @@ for sym, fn in re.findall(r"'([A-Za-z0-9_$]+)':\s*'(__arm2x86[A-Za-z0-9_]*)'", m
     pairs['_' + sym] = fn
 
 # the generated objc_retain_xN / objc_release_xN family: xlat2 builds those names in a loop
-# one wrapper per N, and the _swift_ family too. The shared 'xin' handler reads register-file
-#    slot 0, which is only the object when the per-app lifter has moved xN there first; the host interprets
+# ONE WRAPPER PER N, and the _swift_ family too. The shared 'xin' handler reads register-file
+#    slot 0, which is only the object when the per-app LIFTER has moved xN there first; the host interprets
 #    and never moves it, so N != 0 retained the wrong pointer and N > 8 was not even carried. The wrapper's
 #    own address is what a64_is_rf_callee keys on, so a distinct function per N is how N survives the call.
-# _swift_* is not a rename of _objc_*: a native Swift object has its own refcount word and must go to
-#    swift_retain/swift_release. Maps, for one, imports both families, x1 through x28.
+# _swift_* is NOT a rename of _objc_*: a native Swift object has its own refcount word and must go to
+#    swift_retain/swift_release. Measured Maps imports both families, x1 through x28.
 pairs['_class_getMethodImplementation'] = '__arm2x86_rf_class_getMethodImplementation'
 pairs['_method_getImplementation'] = '__arm2x86_rf_method_getImplementation'
 pairs['_imp_implementationWithBlock'] = '__arm2x86_rf_imp_implementationWithBlock'
@@ -67,10 +59,10 @@ for n in [k for k in range(29) if k != 18]:
     pairs[f'_swift_retain_x{n}']  = f'__arm2x86_swift_retain_x{n}'
     pairs[f'_swift_release_x{n}'] = f'__arm2x86_swift_release_x{n}'
 
-# Host-only routes: private by-value-struct entry points only the interpreter needs (the per-app
-#    translator table is kept unchanged). rf_host_extra.txt: one symbol<TAB>wrapper per line. A wrapper missing
-#    from abi_structs_gen.c, or a symbol already routed, refuses the build (a silent native bind is the bug class).
-_gen = open(os.path.join(HERE, "abi_structs_gen.c")).read() + open(os.path.join(HERE, "abi_hfa_gen.c")).read() + open(os.path.join(HERE, "abi_cfdate.c")).read() + open(os.path.join(HERE, "abi_rect2.c")).read() + open(os.path.join(HERE, "abi_sbx.c")).read() + open(os.path.join(HERE, "abi_swiftrepl.c")).read()
+# HOST-ONLY ROUTES: private by-value-struct entry points only the interpreter needs (the per-app
+#    translator table is locked by guard rule 7). rf_host_extra.txt: one symbol<TAB>wrapper per line. A wrapper missing
+#    from abi_structs_gen.c, or a symbol already routed, REFUSES the build (a silent native bind is the bug class).
+_gen = open(os.path.join(HERE, "abi_structs_gen.c")).read() + open(os.path.join(HERE, "abi_hfa_gen.c")).read() + open(os.path.join(HERE, "abi_cfdate.c")).read() + open(os.path.join(HERE, "abi_rect2.c")).read() + open(os.path.join(HERE, "abi_sbx.c")).read() + open(os.path.join(HERE, "abi_vproc.c")).read() + open(os.path.join(HERE, "abi_dsquery.c")).read() + open(os.path.join(HERE, "abi_swiftrepl.c")).read()
 for _l in open(os.path.join(HERE, "rf_host_extra.txt")).read().splitlines():
     _l = _l.strip()
     if not _l or _l.startswith("#"): continue

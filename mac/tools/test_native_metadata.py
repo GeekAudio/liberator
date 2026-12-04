@@ -52,7 +52,7 @@ class NativeMetadataTests(unittest.TestCase):
     def test_registry_refusal_keeps_cpu_and_unavailable_qualification(self):
         with tempfile.TemporaryDirectory(prefix="nullmoth-registry-test-") as directory:
             test = Path(directory) / "registry-test"
-            self.compile_fixture([SOURCES / "profile.swift", SOURCES / "HardwareMap.swift", SOURCES / "HardwareMapWorker.swift",
+            self.compile_fixture([SOURCES / "Profile.swift", SOURCES / "HardwareMap.swift", SOURCES / "HardwareMapWorker.swift",
                                   ROOT / "tools/registry_failure_tests/main.swift"], test, frameworks=["IOKit"])
             self.assertIn("14 pure registry-refusal", self.run_fixture(test))
 

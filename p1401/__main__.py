@@ -56,6 +56,15 @@ def main(argv=None):
                             "needs proving on a real AMD board")
         p.add_argument("--v3-kit", default="",
                        help="the local NullMoth v3 kit folder; --macos 27 is offered only with one")
+        p.add_argument("--apple-fetched", default="",
+                       help="--macos 27: the folder that holds the files taken from Apple's installer on this machine "
+                            "(default: the NMX_APPLE_FETCHED environment variable)")
+        p.add_argument("--apple-audio-from-apple", action="store_true",
+                       help="the AppleALC + AppleHDA audio option takes AppleHDA from Apple (this Mac's sealed macOS 15/26 volume, "
+                            "else Apple's macOS 15 installer with --apple-fetched and --apple-work) - off by default, unproven")
+        p.add_argument("--apple-work", default="",
+                       help="--macos 27: an empty work folder on an external volume (/Volumes/...) for reading Apple's installer "
+                            "(default: NMX_APPLE_WORK)")
     ab = sub.add_parser("acpi-bundle", help="zip the DSDT and SSDTs of an ACPI folder for Send logs (size-capped, nothing personal)")
     ab.add_argument("acpi")
     ab.add_argument("out")
@@ -82,6 +91,8 @@ def main(argv=None):
     pol = engine.Policy(macos=a.macos, boot_logs=a.boot_log, stopped_at=a.stopped_at[:500], new_identity=a.new_identity,
                         experimental_drivers=a.experimental_drivers, persistent_nvram_amd=a.persistent_nvram_amd,
                         v3_kit=a.v3_kit,
+                        apple_fetched=a.apple_fetched, apple_work=a.apple_work,
+                        apple_audio_from_apple=a.apple_audio_from_apple,
                         legacy=a.legacy,
                         utbmap=a.utbmap, external_target=a.external_target)
     out = getattr(a, "out", None)

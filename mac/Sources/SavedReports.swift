@@ -191,6 +191,9 @@ enum SavedReports {
 final class ReportUploadResult: @unchecked Sendable {
     private let lock = NSLock()
     private var result: (String?, String?)?
+    private var statusCode: Int?
+    /// HTTP status of the answer, nil when there was none (network error, timeout).
+    var status: Int? { lock.lock(); defer { lock.unlock() }; return statusCode }
     func finish(data: Data?, response: URLResponse?, error: Error?, sha256: String) {
         let outcome: (String?, String?)
         if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
@@ -201,11 +204,63 @@ final class ReportUploadResult: @unchecked Sendable {
             outcome = (nil, error?.localizedDescription ?? "The server did not confirm the report bytes.")
         }
         lock.lock(); defer { lock.unlock() }
-        if result == nil { result = outcome }
+        if result == nil { result = outcome; statusCode = (response as? HTTPURLResponse)?.statusCode }
     }
     func take(timedOut: Bool) -> (String?, String?) {
         lock.lock(); defer { lock.unlock() }
         if timedOut { return (nil, "Upload timed out. The local report is retained.") }
         return result ?? (nil, "The upload did not finish. The local report is retained.")
     }
+}
+
+// meta-begin (mac/tools/test_upload_meta.py compiles this slice on its own)
+/// The X-Meta header of an upload: the consent flag, the notes and the batch id as URL-safe base64 JSON. nil only if the
+/// dictionary could not be serialised, in which case the caller sends no header and the site refuses the report.
+func uploadMetaHeader(notes: String, batch: String) -> String? {
+    guard let meta = try? JSONSerialization.data(withJSONObject: ["consent": true, "notes": notes, "batch": batch]) else { return nil }
+    return meta.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+        .replacingOccurrences(of: "=", with: "")
+}
+// meta-end
+
+// retry-begin (the pure retry logic; mac/tools/test_reached_desktop.py compiles this slice on its own)
+/// Seconds to wait before each retry of a refused upload: the site answers 429 (too many), 503 (busy or at its daily
+/// ceiling) and 507 (disk floor) when it is overloaded, and a report refused once is lost unless the app asks again.
+let uploadRetryBackoff: [TimeInterval] = [30, 120, 600]
+
+/// Whether an HTTP status means "try again later" rather than "this report is wrong".
+func uploadStatusIsRetryable(_ status: Int?) -> Bool { status == 429 || status == 503 || status == 507 }
+
+/// Runs `attempt` and retries only the refusals worth retrying (429, 503, 507), waiting `backoff[i]` seconds before
+/// retry i. Any other answer, and a network error, return at once. Returns (report id, error).
+func retryingUpload(_ req: URLRequest, sha: String, backoff: [TimeInterval], sleep: (TimeInterval) -> Void,
+                    attempt: (URLRequest, String) -> (String?, String?, Int?)) -> (String?, String?) {
+    var r = attempt(req, sha)
+    for wait in backoff {
+        if r.0 != nil || !uploadStatusIsRetryable(r.2) { break }
+        sleep(wait)
+        r = attempt(req, sha)
+    }
+    if r.0 == nil, uploadStatusIsRetryable(r.2) {
+        return (nil, (r.1 ?? "The site refused the upload") + " (HTTP \(r.2 ?? 0), retried; the report is kept for the next attempt)")
+    }
+    return (r.0, r.1)
+}
+// retry-end
+
+/// One upload attempt through URLSession, bounded at 90 s. Returns (id, error, HTTP status).
+func uploadOnce(_ req: URLRequest, sha: String) -> (String?, String?, Int?) {
+    let done = DispatchSemaphore(value: 0)
+    let result = ReportUploadResult()
+    let task = timedSession(90).dataTask(with: req) { d, r, e in result.finish(data: d, response: r, error: e, sha256: sha); done.signal() }
+    task.resume()
+    let timedOut = done.wait(timeout: .now() + 90) == .timedOut
+    if timedOut { task.cancel() }
+    let o = result.take(timedOut: timedOut)
+    return (o.0, o.1, timedOut ? nil : result.status)
+}
+
+/// Sends one report with the retry rule above. Every uploader (Send logs, the first-login report, the tester lane) goes here.
+func uploadWithRetry(_ req: URLRequest, sha: String) -> (String?, String?) {
+    retryingUpload(req, sha: sha, backoff: uploadRetryBackoff, sleep: { Thread.sleep(forTimeInterval: $0) }, attempt: uploadOnce)
 }

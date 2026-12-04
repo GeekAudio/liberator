@@ -29,11 +29,11 @@ enum ReachedDesktop {
         (try? JSONSerialization.jsonObject(with: Data(contentsOf: stateFile))) as? [String: Any] ?? [:]
     }
 
-    static func save(_ s: [String: Any]) {
-        try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
-        if let d = try? JSONSerialization.data(withJSONObject: s, options: [.prettyPrinted, .sortedKeys]) {
-            try? d.write(to: stateFile, options: .atomic)
-        }
+    /// False when the state could not be written: the caller decides what that means (a choice not remembered, a counter
+    /// that would never reach its limit), instead of the failure vanishing.
+    @discardableResult
+    static func save(_ s: [String: Any]) -> Bool {
+        StateFile.write(s, to: stateFile)
     }
 
     /// Arms or disarms the one-time report after an install. With consent it writes the login item that runs
@@ -61,15 +61,18 @@ enum ReachedDesktop {
             let d = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
             try d.write(to: agentFile, options: .atomic)
         } catch { return "could not write the login item: \(error.localizedDescription)" }
-        save(["consent": true, "tries": 0, "armed": ISO8601DateFormatter().string(from: Date())])
+        guard save(["consent": true, "tries": 0, "armed": ISO8601DateFormatter().string(from: Date())]) else {
+            remove()
+            return "could not save the report state"
+        }
         return nil
     }
 
     /// Takes the login item back out and forgets its state, so nothing of it is left running or on disk.
     static func remove() {
         _ = sh("/bin/launchctl", ["bootout", "gui/\(getuid())", agentFile.path])
-        try? FileManager.default.removeItem(at: agentFile)
-        try? FileManager.default.removeItem(at: stateFile)
+        SoftFail.value("remove the login item file") { try FileManager.default.removeItem(at: agentFile) }
+        SoftFail.value("remove the report state file") { try FileManager.default.removeItem(at: stateFile) }
     }
 
     /// What reached the desktop: the macOS build, the Mac's model and CPU, every display-class PCI device, whether
@@ -94,6 +97,13 @@ enum ReachedDesktop {
         s += "display PCI: \(gpus.isEmpty ? "(none reported)" : gpus.joined(separator: "; "))\n"
         s += "Metal device: \(metal.map { "yes (\($0.name))" } ?? "no")\n"
         s += "NVIDIA driver loaded (com.nullmoth): \(loaded ? "yes" : "no")\n"
+        // RDNA 4 cards: say whether the AMDRadeonRDNA4 pieces are on this Mac, so a report with "Metal device: no" shows
+        // whether the driver was never installed (no package) or installed and not loading (package but no kext).
+        if gpus.contains(where: { ["1002:7550", "1002:7551", "1002:7590"].contains(String($0.prefix(9)).lowercased()) }) {
+            let pkg = FileManager.default.fileExists(atPath: "/Library/GPUBundles/AMDRadeonRDNA4MTLDriver.bundle")
+            let kx = sh("/usr/bin/kmutil", ["showloaded", "--list-only"]).split(separator: "\n").contains { $0.contains("AMDRadeonRDNA4") }
+            s += "AMDRadeonRDNA4: Metal package \(pkg ? "installed" : "not installed"), kext \(kx ? "loaded" : "not loaded")\n"
+        }
         s += metalPluginLine(ioreg: sh("/usr/sbin/ioreg", ["-r", "-c", "NVAccel", "-d", "1", "-l", "-w0"])) + "\n"
         s += "1401 Mac \(app)\n"
         s += "OpenCore: \(oc)\n"
@@ -104,8 +114,13 @@ enum ReachedDesktop {
         s += nvrmStateLine() + "\n"
         if ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 { s += macos27DisplayLine() + "\n" }
         for line in featureLines() { s += line + "\n" }
+        s += displayAdaptersLine() + "\n"
         s += audioHardwareLine() + "\n"
+        s += audioFunctionsLine() + "\n"
         s += audioDriverLines()
+        s += inputDriversLine() + "\n"
+        s += sleepLine() + "\n"
+        s += brightnessLine() + "\n"
         return s
     }
 
@@ -121,10 +136,70 @@ enum ReachedDesktop {
         let hid = sh("/usr/sbin/ioreg", ["-r", "-c", "IOHIDDevice", "-d", "1", "-a"])
         let loaded = sh("/usr/bin/kmutil", ["showloaded", "--list-only"])
         let route = sh("/sbin/route", ["-n", "get", "default"])
-        return featureLines(profiler: profiler, hid: hid, showloaded: loaded, defaultRoute: route)
+        let pci = shBounded("/usr/sbin/ioreg", ["-r", "-c", "IOPCIDevice", "-d", "1", "-a"])
+        let usb = shBounded("/usr/sbin/ioreg", ["-r", "-c", "IOUSBHostDevice", "-d", "1", "-a"])
+        return featureLines(profiler: profiler, hid: hid, showloaded: loaded, defaultRoute: route, pci: pci, usb: usb)
     }
 
-    static func featureLines(profiler: String, hid: String, showloaded: String, defaultRoute: String) -> [String] {
+    /// Like `sh`, but gives up after `seconds` (the process is terminated and "" returned), so one slow registry or log
+    /// query cannot stall the report. The caller reads "" as unknown.
+    static func shBounded(_ path: String, _ args: [String], seconds: TimeInterval = 5) -> String {
+        let p = Process(); p.executableURL = URL(fileURLWithPath: path); p.arguments = args
+        let o = Pipe(); p.standardOutput = o; p.standardError = Pipe()
+        let finished = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in finished.signal() }
+        do { try p.run() } catch { return "" }
+        var data = Data()
+        let reader = DispatchQueue(label: "shBounded.read")
+        let read = DispatchSemaphore(value: 0)
+        reader.async { data = o.fileHandleForReading.readDataToEndOfFile(); read.signal() }
+        if finished.wait(timeout: .now() + seconds) == .timedOut { p.terminate(); _ = read.wait(timeout: .now() + 1); return "" }
+        _ = read.wait(timeout: .now() + 2)
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// Plist (`ioreg -a`) text to an array of dictionaries; nil when the tool answered nothing or not a plist.
+    static func ioregPlist(_ s: String) -> [[String: Any]]? {
+        guard !s.isEmpty, let d = s.data(using: .utf8) else { return nil }
+        return (try? PropertyListSerialization.propertyList(from: d, format: nil)) as? [[String: Any]]
+    }
+
+    /// PCI properties are little-endian data; a value may also arrive as a number.
+    static func le32(_ v: Any?) -> UInt32? {
+        if let n = v as? Int { return UInt32(truncatingIfNeeded: n) }
+        guard let d = v as? Data, !d.isEmpty else { return nil }
+        return d.prefix(4).enumerated().reduce(UInt32(0)) { $0 | UInt32($1.element) << (8 * UInt32($1.offset)) }
+    }
+
+    /// The radios the hardware has, read from the registry instead of the system profiler (which lists nothing when no
+    /// Wi-Fi interface came up): PCI network-other (0x0280) functions are Wi-Fi, PCI 0x0d11 and USB wireless-controller
+    /// devices (class E0, subclass 1, protocol 1) are Bluetooth. Wi-Fi ids are "vendor:device/subvendor:subdevice",
+    /// Bluetooth PCI the same, Bluetooth USB "vendor:product". nil = the registry answered nothing (unknown).
+    static func radioIds(pci: String, usb: String) -> (wifi: [String], bluetooth: [String])? {
+        guard let devs = ioregPlist(pci) else { return nil }
+        var wifi: [String] = [], bt: [String] = []
+        for d in devs {
+            let cls = (le32(d["class-code"]) ?? 0) >> 8
+            guard cls == 0x0280 || cls == 0x0d11 else { continue }
+            var id = String(format: "%04X:%04X", le32(d["vendor-id"]) ?? 0, le32(d["device-id"]) ?? 0)
+            if let sv = le32(d["subsystem-vendor-id"]), let sd = le32(d["subsystem-id"]) { id += String(format: "/%04X:%04X", sv, sd) }
+            if cls == 0x0280 { wifi.append(id) } else { bt.append(id) }
+        }
+        for d in ioregPlist(usb) ?? [] {
+            guard (d["bDeviceClass"] as? Int) == 0xE0, (d["bDeviceSubClass"] as? Int) == 1, (d["bDeviceProtocol"] as? Int) == 1,
+                  let v = d["idVendor"] as? Int, let p = d["idProduct"] as? Int else { continue }
+            bt.append(String(format: "%04x:%04x", v, p))
+        }
+        return (Array(Set(wifi)).sorted(), Array(Set(bt)).sorted())
+    }
+
+    static func featureLines(profiler: String, hid: String, showloaded: String, defaultRoute: String,
+                             pci: String = "", usb: String = "") -> [String] {
+        let radios = radioIds(pci: pci, usb: usb)
+        func idsSuffix(_ ids: [String]?, _ key: String) -> String {
+            guard let ids = ids else { return " \(key)=unknown" }
+            return " \(key)=" + (ids.isEmpty ? "none" : ids.joined(separator: "/"))
+        }
         var lines: [String] = []
         let sp = (try? JSONSerialization.jsonObject(with: Data(profiler.utf8))) as? [String: Any]
         func section(_ name: String) -> [[String: Any]]? { sp?[name] as? [[String: Any]] }
@@ -144,20 +219,22 @@ enum ReachedDesktop {
         if let air = section("SPAirPortDataType") {
             let ifs = air.flatMap { ($0["spairport_airport_interfaces"] as? [[String: Any]]) ?? [] }
                 .filter { $0["spairport_wireless_card_type"] != nil }
-            lines.append(ifs.isEmpty ? "wifi: no Wi-Fi interface" : "wifi: " + ifs.map { i -> String in
+            let wifiLine = ifs.isEmpty ? "wifi: no Wi-Fi interface" : "wifi: " + ifs.map { i -> String in
                 let status = ((i["spairport_status_information"] as? String) ?? "unknown").replacingOccurrences(of: "spairport_status_", with: "")
                 let card = ((i["spairport_wireless_card_type"] as? String) ?? "").replacingOccurrences(of: "spairport_wireless_card_type_", with: "")
                 return "\(status) (\(card))"
-            }.joined(separator: "; "))
-        } else { lines.append("wifi: unknown") }
+            }.joined(separator: "; ")
+            lines.append(wifiLine + idsSuffix(radios?.wifi, "ids"))
+        } else { lines.append(radios.map { "wifi: unknown" + idsSuffix($0.wifi, "ids") } ?? "wifi: unknown") }
 
         if let bt = section("SPBluetoothDataType") {
             let c = bt.compactMap { $0["controller_properties"] as? [String: Any] }.first
             if let c = c {
                 let state = ((c["controller_state"] as? String) ?? "unknown").replacingOccurrences(of: "attrib_", with: "")
-                lines.append("bluetooth: \(state) (\(c["controller_chipset"] as? String ?? "?"), \(c["controller_transport"] as? String ?? "?"))")
-            } else { lines.append("bluetooth: NO controller") }
-        } else { lines.append("bluetooth: unknown") }
+                lines.append("bluetooth: \(state) (\(c["controller_chipset"] as? String ?? "?"), \(c["controller_transport"] as? String ?? "?"))"
+                             + idsSuffix(radios?.bluetooth, "id"))
+            } else { lines.append("bluetooth: NO controller" + idsSuffix(radios?.bluetooth, "id")) }
+        } else { lines.append(radios.map { "bluetooth: unknown" + idsSuffix($0.bluetooth, "id") } ?? "bluetooth: unknown") }
 
         if let net = section("SPNetworkDataType") {
             let iface = defaultRoute.split(separator: "\n").compactMap { l -> String? in
@@ -174,15 +251,28 @@ enum ReachedDesktop {
            let devs = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [[String: Any]] {
             func usage(_ d: [String: Any]) -> (Int, Int) { ((d["PrimaryUsagePage"] as? Int) ?? 0, (d["PrimaryUsage"] as? Int) ?? 0) }
             let keyboards = devs.filter { usage($0) == (1, 6) }.count
-            let pointers = devs.filter { usage($0) == (1, 2) }.count
-            let touchpads = devs.filter { usage($0) == (13, 5) }.count
+            // VoodooInput's Magic Trackpad 2 simulator presents as a mouse (1, 2), never (13, 5), so it is counted as a
+            // touchpad here and not as a pointer
+            func isVoodooTrackpad(_ d: [String: Any]) -> Bool {
+                ((d["SerialNumber"] as? String) ?? "").contains("Voodoo Magic Trackpad 2 Simulator")
+            }
+            let voodoo = devs.filter(isVoodooTrackpad).count
+            let pointers = devs.filter { usage($0) == (1, 2) && !isVoodooTrackpad($0) }.count
+            let touchpads = devs.filter { usage($0) == (13, 5) }.count + voodoo
             let transports = Dictionary(grouping: devs.compactMap { $0["Transport"] as? String }, by: { $0 }).mapValues { $0.count }
             lines.append("input: \(keyboards) keyboard(s), \(pointers) pointer(s), \(touchpads) touchpad(s)"
-                         + (transports.isEmpty ? "" : " (" + transports.keys.sorted().map { "\($0) \(transports[$0]!)" }.joined(separator: ", ") + ")"))
+                         + (transports.isEmpty ? "" : " (" + transports.keys.sorted().map { "\($0) \(transports[$0]!)" }.joined(separator: ", ") + ")")
+                         + (voodoo > 0 ? " [voodoo trackpad \(voodoo)]" : ""))
         } else { lines.append("input: unknown") }
 
         if let power = section("SPPowerDataType") {
-            lines.append("battery: " + (power.contains { $0["sppower_battery_charge_info"] != nil } ? "present" : "none"))
+            // Cycle count and health come from the profiler's battery health block when it has one (real Macs do; whether a
+            // Voodoo SMC exposes the keys is UNVERIFIED). Each part is added only when present, so a machine without
+            // them keeps the plain "present" line.
+            let health = power.compactMap { $0["sppower_battery_health_info"] as? [String: Any] }.first
+            let cycles = (health?["sppower_battery_cycle_count"] as? Int).map { ", cycles \($0)" } ?? ""
+            let cap = (health?["sppower_battery_health_maximum_capacity"] as? String).map { raw in ", health " + String(raw.filter { ch in "0123456789%".contains(ch) }) } ?? ""
+            lines.append("battery: " + (power.contains { $0["sppower_battery_charge_info"] != nil } ? "present" + cycles + cap : "none"))
         } else { lines.append("battery: unknown") }
 
         // "... com.vendor.Name (1.2.3) UUID ..." per loaded kext; Apple's own are left out
@@ -196,62 +286,6 @@ enum ReachedDesktop {
         }
         lines.append("third-party kexts loaded: " + (third.isEmpty ? (showloaded.isEmpty ? "unknown" : "none") : third.sorted().joined(separator: ", ")))
         return lines
-    }
-
-    /// The audio hardware behind the "audio:" line: each HD-audio controller's PCI ID with the layout-id the boot setup
-    /// gave it, and the codecs macOS attached to it. 2.5.3's reports showed one desktop in five with no output device
-    /// and nothing that told a missing codec driver from a wrong layout-id or a codec AppleALC does not know.
-    /// What NMXAudio, the macOS 26 HD Audio driver, did this boot. The codec line above reads AppleHDA's objects, which
-    /// macOS 26 does not have, so on 26 it says "none attached" even when NMXAudio found every codec; 56 machines on 2.7
-    /// reported NMXAudio loaded and no output device, and nothing in the report said why. These lines say: attached or
-    /// not, parked by its boot guard or not, how many output engines it published, and its own kernel messages (codecs
-    /// found, channels that did not initialise, "no driver took"). Facts from the driver only; no device names a user set.
-    static func audioDriverLines() -> String {
-        audioDriverLines(ioreg: sh("/usr/sbin/ioreg", ["-r", "-c", "NMXAudio", "-l", "-w0"]),
-                         log: sh("/usr/bin/log", ["show", "--last", "boot", "--style", "compact", "--predicate",
-                                                  "process == \"kernel\" AND (sender == \"NMXAudio\" OR eventMessage CONTAINS \"NMXAudio\")"]))
-    }
-
-    static func audioDriverLines(ioreg: String, log: String) -> String {
-        if !ioreg.contains("class NMXAudio,") { return "audio driver (NMXAudio): not attached to any controller\n" }
-        let state = ioreg.components(separatedBy: "\n").first { $0.contains("\"nullmoth-audio-state\"") }
-            .flatMap { $0.components(separatedBy: "= ").last }?.trimmingCharacters(in: CharacterSet(charactersIn: "\" ")) ?? "running"
-        let engines = ioreg.components(separatedBy: "class NMXAudioEngine,").count - 1
-        var out = "audio driver (NMXAudio): attached, \(state), \(engines) engine(s)\n"
-        let msgs = log.components(separatedBy: "\n").filter { $0.contains("NMXAudio") && !$0.hasPrefix("Timestamp") }
-            .map { l -> String in
-                let body = l.range(of: "NMXAudio").map { String(l[$0.lowerBound...]) } ?? l
-                return "  " + String(body.prefix(160)) }
-        for m in msgs.suffix(20) { out += m + "\n" }
-        return out
-    }
-
-    static func audioHardwareLine() -> String {
-        audioHardwareLine(pci: sh("/usr/sbin/ioreg", ["-r", "-c", "IOPCIDevice", "-d", "1", "-a"]),
-                          codecs: sh("/usr/sbin/ioreg", ["-r", "-c", "IOHDACodecDevice", "-d", "1", "-a"]))
-    }
-
-    static func audioHardwareLine(pci: String, codecs: String) -> String {
-        func plist(_ s: String) -> [[String: Any]]? {
-            guard !s.isEmpty, let d = s.data(using: .utf8) else { return nil }
-            return (try? PropertyListSerialization.propertyList(from: d, format: nil)) as? [[String: Any]]
-        }
-        // PCI properties are little-endian data; layout-id may also arrive as a number from a device property
-        func le(_ v: Any?) -> UInt32? {
-            if let n = v as? Int { return UInt32(truncatingIfNeeded: n) }
-            guard let d = v as? Data, !d.isEmpty else { return nil }
-            return d.prefix(4).enumerated().reduce(UInt32(0)) { $0 | UInt32($1.element) << (8 * UInt32($1.offset)) }
-        }
-        guard let devs = plist(pci) else { return "audio hardware: unknown" }
-        let hda = devs.filter { (le($0["class-code"]) ?? 0) >> 8 == 0x0403 }
-        let ctl = hda.map { d -> String in
-            let id = String(format: "%04X:%04X", le(d["vendor-id"]) ?? 0, le(d["device-id"]) ?? 0)
-            return id + (le(d["layout-id"]).map { " (layout-id \($0))" } ?? " (no layout-id)")
-        }
-        let cod = (plist(codecs) ?? []).compactMap { le($0["IOHDACodecVendorID"]) }
-            .map { String(format: "%04X:%04X", $0 >> 16, $0 & 0xffff) }
-        return "audio hardware: " + (ctl.isEmpty ? "no HD-audio controller" : "HDA " + ctl.joined(separator: ", "))
-            + "; codecs " + (cod.isEmpty ? "none attached" : Array(Set(cod)).sorted().joined(separator: ", "))
     }
 
     /// The boot guard's counters and the boot arguments, so a "driver loaded: no" says whether the driver switched
@@ -298,9 +332,17 @@ enum ReachedDesktop {
         }
         // Only NVIDIA display-class devices: "nvrm-claimed" and "model" are read from the entries that carry vendor 0x10de.
         var claimed = 0, named = 0, cards = 0
+        var bar: [String] = []     // the BAR window facts the kext publishes on the first card (absent when it is not running)
         for entry in pci.components(separatedBy: "+-o ").dropFirst() where entry.contains("\"vendor-id\" = <de100000>")
             && (entry.contains("\"class-code\" = <00000300>") || entry.contains("\"class-code\" = <00800300>") || entry.contains("\"class-code\" = <00020300>")) {
             cards += 1
+            if cards == 1 {
+                if let b = value(entry, "nvrm-bar1-mb") {
+                    bar.append("BAR1 \(b) MB" + (value(entry, "nvrm-bar1-firmware-mb").map { " (firmware \($0) MB)" } ?? ""))
+                }
+                if let r = value(entry, "nvrm-rebar") { bar.append("Resizable BAR \(r)") }
+                if let a = value(entry, "nvrm-above-4g") { bar.append("Above 4G \(a)") }
+            }
             if value(entry, "nvrm-claimed") == "Yes" { claimed += 1 }
             if value(entry, "model") != nil { named += 1 }
         }
@@ -308,7 +350,7 @@ enum ReachedDesktop {
         let autogo = present ? (value(nvrm, "nvrm-autogo") ?? "not reported") : "-"
         let hold = present ? (value(nvrm, "nvrm-boot-hold") ?? "not reported") : "-"
         return "NVRM state: \(present ? "started" : "not in the registry"), NVIDIA cards \(cards), claimed \(claimed), "
-            + "model published \(named), autogo \(autogo), boot hold \(hold)"
+            + "model published \(named), autogo \(autogo), boot hold \(hold)" + (bar.isEmpty ? "" : "; " + bar.joined(separator: ", "))
     }
 
     /// Whether the NVIDIA accelerator offers its Metal plugin at report time. On a laptop whose panel is on the other GPU
@@ -411,16 +453,9 @@ enum ReachedDesktop {
         req.setValue("reached-desktop.txt", forHTTPHeaderField: "X-File-Name")
         // the fixed "reached desktop" tag leads the notes so the catalog classifies these as a success, not a Mac log
         let notes = "reached desktop; 1401 Mac \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") (first login after install)"
-        let meta = try! JSONSerialization.data(withJSONObject: ["consent": true, "notes": notes, "batch": newUploadBatch()])
-        req.setValue(meta.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: ""), forHTTPHeaderField: "X-Meta")
+        if let meta = uploadMetaHeader(notes: notes, batch: newUploadBatch()) { req.setValue(meta, forHTTPHeaderField: "X-Meta") }
         req.setValue(sha, forHTTPHeaderField: "X-Content-SHA256")
-        let done = DispatchSemaphore(value: 0); let result = ReportUploadResult()
-        let task = URLSession.shared.dataTask(with: req) { d, r, e in result.finish(data: d, response: r, error: e, sha256: sha); done.signal() }
-        task.resume()
-        let timedOut = done.wait(timeout: .now() + 90) == .timedOut
-        if timedOut { task.cancel() }
-        return advance(sent: result.take(timedOut: timedOut).0 != nil)
+        return advance(sent: uploadWithRetry(req, sha: sha).0 != nil)
     }
 
     /// Why this login is not a clean success, from the summary's own lines: no Metal device, the driver not loaded, or
@@ -483,7 +518,7 @@ enum ReachedDesktop {
         }
         let gathered = attachments(for: text, into: dir)
         if !gathered.warnings.isEmpty {
-            _ = try? SavedReports.create(Data(gathered.warnings.joined(separator: "\n").utf8), in: dir, name: "collection-errors.txt")
+            SoftFail.value("write collection-errors.txt") { try SavedReports.create(Data(gathered.warnings.joined(separator: "\n").utf8), in: dir, name: "collection-errors.txt") }
         }
         let app = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         // the same fixed tag leads the notes; what did not come up follows it so the catalog can split these
@@ -510,7 +545,9 @@ enum ReachedDesktop {
             print("reached-desktop report: gave up after \(tries) tries")
             return 1
         }
-        var s = state(); s["tries"] = tries; save(s)
+        var s = state(); s["tries"] = tries
+        // a counter that cannot be saved would never reach its limit: stop here instead of reporting at every login
+        if !save(s) { remove(); print("reached-desktop report: gave up, the retry count could not be saved"); return 1 }
         print("reached-desktop report: not sent (try \(tries) of \(maxTries))")
         return 1
     }

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """nullmoth-gamemode-policy.py: what counts as a game, what is raised and demoted, and that everything is undone. The system
 tools are replaced by a recording runner, so nothing real is touched."""
+import sys
 import importlib.util
+# loading the script from the app bundle folder must not leave a __pycache__ folder inside the bundle
+sys.dont_write_bytecode = True
 import os
 import subprocess
 import tempfile

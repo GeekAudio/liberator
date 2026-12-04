@@ -40,6 +40,7 @@ case "$1 $2" in
   "info disk4s1") [ -f "$T/mounted" ] && echo "   Mount Point:               $DATAVOL";;
   "info disk4s2") echo "   Mount Point:               /System/Volumes/Recovery";;
   "mount disk4s1") : > "$T/mounted";;
+  "info "*) [ "${FV:-}" = on ] && echo "   FileVault:                 Yes"; [ "${FV:-}" = off ] && echo "   FileVault:                 No";;
 esac
 exit 0''',
 }
@@ -90,6 +91,21 @@ class FinishSetup(unittest.TestCase):
         self.assertRegex(calls, r"GeneratedUID [0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}")
         self.assertTrue((data / "private/var/db/.AppleSetupDone").exists())
         self.assertTrue((data / "Users" / USER).is_dir())
+
+    def test_filevault_on_stops_before_anything_is_written(self):
+        t, data, node = self.make()
+        p, calls = self.run_script(t, data, node, ["--data", str(data), "--user", USER, "--name", "A"], env={"FV": "on"})
+        self.assertNotEqual(p.returncode, 0, p.stdout)
+        self.assertIn("FileVault is on", p.stdout)
+        self.assertIn("nothing was changed", p.stdout)
+        self.assertNotIn("-create", calls)
+        self.assertFalse((data / "private/var/db/.AppleSetupDone").exists())
+
+    def test_filevault_off_goes_ahead(self):
+        t, data, node = self.make()
+        p, calls = self.run_script(t, data, node, ["--data", str(data), "--user", USER, "--name", "A"], env={"FV": "off"})
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertTrue((data / "private/var/db/.AppleSetupDone").exists())
 
     def test_default_has_no_automatic_login(self):
         t, data, node = self.make()
@@ -184,6 +200,8 @@ class FinishSetup(unittest.TestCase):
 
     def test_negative_control_the_28_stick_had_no_way_past_the_setup_screens(self):
         old = subprocess.run(["git", "-C", str(ROOT), "show", "003c087:p1401/usbwriter.py"], capture_output=True, text=True)
+        if any(w in old.stderr for w in ("invalid object", "bad object", "unknown revision", "not a valid object")):
+            self.skipTest("commit 003c087 is not in this clone (a clone of this branch alone lacks it)")
         self.assertEqual(old.returncode, 0, old.stderr)
         self.assertNotIn("finish-setup", old.stdout)
         gone = subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", "003c087:p1401/finish-setup.sh"], capture_output=True)

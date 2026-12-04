@@ -1,0 +1,65 @@
+__auxiliary_device_add	ACPI / OF / platform / device model	1	sound_soc_sof_sof-client.o
+auxiliary_device_delete	ACPI / OF / platform / device model	1	sound_soc_sof_sof-client.o
+auxiliary_device_init	ACPI / OF / platform / device model	1	sound_soc_sof_sof-client.o
+auxiliary_device_uninit	ACPI / OF / platform / device model	1	sound_soc_sof_sof-client.o
+devm_snd_soc_register_component	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_core.o
+snd_compr_malloc_pages	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_compress.o
+snd_ctl_notify_one	ASoC core / PCM / control / DAPM / topology	2	sound_soc_sof_ipc3-control.o,sound_soc_sof_ipc4-control.o
+snd_dma_alloc_dir_pages	ASoC core / PCM / control / DAPM / topology	5	sound_soc_sof_intel_hda-loader-skl.o,sound_soc_sof_intel_hda-loader.o,sound_soc_sof_intel_hda-stream.o,sound_soc_sof_ipc3-dtrace.o,sound_soc_sof_topology.o
+snd_dma_free_pages	ASoC core / PCM / control / DAPM / topology	6	sound_soc_sof_intel_hda-loader-skl.o,sound_soc_sof_intel_hda-loader.o,sound_soc_sof_intel_hda-stream.o,sound_soc_sof_intel_hda.o,sound_soc_sof_ipc3-dtrace.o,sound_soc_sof_topology.o
+snd_hdac_ext_bus_link_power_down	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_hda-mlink.o
+snd_hdac_ext_bus_link_power_up	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_hda-mlink.o
+snd_hdac_ext_bus_link_put	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_hda-mlink.o
+snd_pcm_format_physical_width	ASoC core / PCM / control / DAPM / topology	4	sound_soc_sof_compress.o,sound_soc_sof_intel_hda-probes.o,sound_soc_sof_ipc3-pcm.o,sound_soc_sof_ipc4-topology.o
+snd_pcm_format_width	ASoC core / PCM / control / DAPM / topology	3	sound_soc_sof_intel_hda-pcm.o,sound_soc_sof_ipc3-pcm.o,sound_soc_sof_ipc3-topology.o
+snd_pcm_hw_constraint_integer	ASoC core / PCM / control / DAPM / topology	2	sound_soc_sof_intel_hda-pcm.o,sound_soc_sof_stream-ipc.o
+snd_pcm_hw_constraint_mask64	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_hda-pcm.o
+snd_pcm_hw_constraint_minmax	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_hda-pcm.o
+snd_pcm_hw_constraint_step	ASoC core / PCM / control / DAPM / topology	2	sound_soc_sof_intel_hda-pcm.o,sound_soc_sof_stream-ipc.o
+snd_pcm_period_elapsed	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_pcm.o
+snd_pcm_rate_bit_to_rate	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_hda-probes.o
+snd_pcm_set_managed_buffer	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_pcm.o
+snd_sgbuf_get_addr	ASoC core / PCM / control / DAPM / topology	2	sound_soc_sof_intel_hda-stream.o,sound_soc_sof_sof-utils.o
+snd_sgbuf_get_chunk_size	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_hda-stream.o
+snd_soc_acpi_intel_adl_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-tgl.o
+snd_soc_acpi_intel_adl_sdw_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-tgl.o
+snd_soc_acpi_intel_arl_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-mtl.o
+snd_soc_acpi_intel_arl_sdw_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-mtl.o
+snd_soc_acpi_intel_bxt_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-apl.o
+snd_soc_acpi_intel_cfl_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-cnl.o
+snd_soc_acpi_intel_cfl_sdw_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-cnl.o
+snd_soc_acpi_intel_cml_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-cnl.o
+snd_soc_acpi_intel_cml_sdw_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-cnl.o
+snd_soc_acpi_intel_cnl_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-cnl.o
+snd_soc_acpi_intel_cnl_sdw_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-cnl.o
+snd_soc_acpi_intel_ehl_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-tgl.o
+snd_soc_acpi_intel_glk_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-apl.o
+snd_soc_acpi_intel_icl_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-icl.o
+snd_soc_acpi_intel_icl_sdw_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-icl.o
+snd_soc_acpi_intel_jsl_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-icl.o
+snd_soc_acpi_intel_kbl_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-skl.o
+snd_soc_acpi_intel_lnl_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-lnl.o
+snd_soc_acpi_intel_lnl_sdw_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-lnl.o
+snd_soc_acpi_intel_mtl_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-mtl.o
+snd_soc_acpi_intel_mtl_sdw_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-mtl.o
+snd_soc_acpi_intel_ptl_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-ptl.o
+snd_soc_acpi_intel_ptl_sdw_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-ptl.o
+snd_soc_acpi_intel_rpl_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-tgl.o
+snd_soc_acpi_intel_rpl_sdw_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-tgl.o
+snd_soc_acpi_intel_skl_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-skl.o
+snd_soc_acpi_intel_tgl_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-tgl.o
+snd_soc_acpi_intel_tgl_sdw_machines	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_intel_pci-tgl.o
+snd_soc_dapm_dai_free_widgets	ASoC core / PCM / control / DAPM / topology	2	sound_soc_sof_pcm.o,sound_soc_sof_sof-audio.o
+snd_soc_dapm_dai_get_connected_widgets	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_pcm.o
+snd_soc_rtdcom_lookup	ASoC core / PCM / control / DAPM / topology	5	sound_soc_sof_compress.o,sound_soc_sof_ipc3-pcm.o,sound_soc_sof_ipc4-pcm.o,sound_soc_sof_pcm.o,sound_soc_sof_sof-audio.o
+snd_soc_tplg_component_load	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_topology.o
+snd_soc_tplg_component_remove	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_pcm.o
+snd_soc_tplg_widget_bind_event	ASoC core / PCM / control / DAPM / topology	1	sound_soc_sof_ipc3-topology.o
+debugfs_create_str	debugfs / trace / printk	1	sound_soc_sof_debug.o
+debugfs_create_u32	debugfs / trace / printk	2	sound_soc_sof_debug.o,sound_soc_sof_ipc4-mtrace.o
+debugfs_remove_recursive	debugfs / trace / printk	1	sound_soc_sof_debug.o
+__stack_chk_fail	other (first file that needs it: debug.o)	8	sound_soc_sof_debug.o,sound_soc_sof_intel_atom.o,sound_soc_sof_intel_hda-dsp.o,sound_soc_sof_ipc4-mtrace.o,sound_soc_sof_ipc4-topology.o,sound_soc_sof_sof-audio.o,sound_soc_sof_topology.o,sound_soc_sof_xtensa_core.o
+__stack_chk_guard	other (first file that needs it: debug.o)	8	sound_soc_sof_debug.o,sound_soc_sof_intel_atom.o,sound_soc_sof_intel_hda-dsp.o,sound_soc_sof_ipc4-mtrace.o,sound_soc_sof_ipc4-topology.o,sound_soc_sof_sof-audio.o,sound_soc_sof_topology.o,sound_soc_sof_xtensa_core.o
+__bzero	other (first file that needs it: intel_hda-bus.o)	2	sound_soc_sof_intel_hda-bus.o,sound_soc_sof_ipc3-topology.o
+dpcm_end_walk_at_be	other (first file that needs it: pcm.o)	1	sound_soc_sof_pcm.o
+widget_in_list	other (first file that needs it: sof-audio.o)	1	sound_soc_sof_sof-audio.o

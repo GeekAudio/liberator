@@ -24,13 +24,19 @@ if [ -n "$SYS" ] || [ -n "$DATA" ]; then
   [ -f "$SYS/System/Library/CoreServices/SystemVersion.plist" ] || { echo "STOP: $SYS is not a macOS system volume"; exit 1; }
   [ -d "$DATA/Library" ] || { echo "STOP: $DATA is not a macOS data volume"; exit 1; }
 fi
+# >>> common.sh ownpath
 r() { case "$1" in /Library|/usr/local|/private/var|/Users|/Library/*|/usr/local/*|/private/var/*|/Users/*) printf '%s' "$DATA$1";; *) printf '%s' "$SYS$1";; esac; }
+# <<< common.sh ownpath
 STATE=$(r /Library/NullMoth/golden-gate/driver)
 ORIG=$STATE/orig; ADDED=$STATE/added.list; DIRS=$STATE/added-dirs.list; LOG=$STATE/install.log
 SHARED=/Library/GPUBundles/NVIDIAShared.bundle; AIROPT=/Library/GPUBundles/nvmtl/air-opt
 say() { echo "$*"; if [ "$MODE" != dry ] && [ -d "$STATE" ]; then echo "$(date '+%F %T') $*" >> "$LOG"; fi; }
+# >>> common.sh kitdie
 die() { say "STOP: $*"; exit 1; }
+# <<< common.sh kitdie
 sum() { /sbin/md5 -q "$1" 2>/dev/null; }
+# The AuxKC loader and its job: the kit's own names, and removal of the earlier Apple-named ones by content.
+. "$HERE/auxkcload-job.sh" || die "auxkcload-job.sh is missing next to this script"
 # Every file an install replaces is kept, never deleted: the copy that was in place goes to a dated folder under
 # /Library/NullMoth/backups, which the installer names at the end. (The originals kept above are the files from before
 # the first install, for uninstall; these are the ones each later install replaced.)
@@ -43,6 +49,43 @@ backup_current() { local d; d=$(r "$1"); [ -e "$d" ] || [ -L "$d" ] || return 0
 kc_bootid() { LC_ALL=C grep -a -A2 '<key>_BootKCID</key>' "$1" 2>/dev/null | sed -n 3p | tr -d ' \t' | base64 -D 2>/dev/null | xxd -p | tr a-f A-F; }
 booted_kcid() { /usr/sbin/sysctl -n kern.kernelcacheuuid 2>/dev/null | tr -d '-' | tr a-f A-F; }
 AUXKC=/Library/KernelCollections/AuxiliaryKernelExtensions.kc
+# >>> common.sh kcset
+# The auxiliary kernel collection is ONE file shared by every NullMoth package (driver, igpu, apple). A package that links
+# it from only its own extensions drops the ones an earlier package placed there, so each links the union. Before it
+# writes anything it also refuses a union in which two different bundles define the same OSMetaClass: kmutil links such a
+# collection without complaint and the kernel refuses it at start.
+KC_NM=${KC_NM:-/usr/bin/nm}
+KC_PB=/usr/libexec/PlistBuddy
+kc_bundle_id() { "$KC_PB" -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist" 2>/dev/null; }
+# kc_installed_kexts <data volume, or empty for the running system> <this package: driver|igpu|apple>: the extensions the
+# OTHER packages placed in /Library/Extensions and that are still there, one folder per line
+kc_installed_kexts() {
+  local d=${1%/} me=$2 n st k
+  for n in driver igpu apple; do
+    [ "$n" = "$me" ] && continue
+    st="$d/Library/NullMoth/golden-gate/$n/added.list"; [ -f "$st" ] || continue
+    sed -E -n 's#^(D:)?(/Library/Extensions/[^/]+\.kext)(/.*)?$#\2#p' "$st"
+  done | sort -u | while IFS= read -r k; do [ -d "$d$k" ] && printf '%s\n' "$d$k"; done
+  return 0
+}
+# kc_classes <extension folder>: the OSMetaClass names its executable defines (the __ZN<n><Name>10gMetaClassE symbols)
+kc_classes() {
+  local exe
+  exe=$("$KC_PB" -c 'Print :CFBundleExecutable' "$1/Contents/Info.plist" 2>/dev/null) || return 0
+  [ -f "$1/Contents/MacOS/$exe" ] || return 0
+  { "$KC_NM" -gU -arch x86_64 "$1/Contents/MacOS/$exe" 2>/dev/null || "$KC_NM" -gU "$1/Contents/MacOS/$exe" 2>/dev/null; } \
+    | sed -E -n 's/^.* [A-Za-z] __ZN[0-9]+(.*)10gMetaClassE$/\1/p' | sort -u
+}
+# kc_clash_gate: extension folders on stdin, one per line. Prints one line per class that two different bundle ids define
+# and returns 1; the same bundle id twice (one extension in two places) is not a clash.
+kc_clash_gate() {
+  local k id c
+  while IFS= read -r k; do
+    [ -d "$k" ] || continue; id=$(kc_bundle_id "$k"); [ -n "$id" ] || continue
+    kc_classes "$k" | while IFS= read -r c; do printf '%s\t%s\t%s\n' "$c" "$id" "${k##*/}"; done
+  done | sort -u | awk -F'\t' '{ if (($1 in id) && id[$1] != $2) { print nm[$1] " (" id[$1] ") and " $3 " (" $2 ") both define the class " $1; bad = 1 } else { id[$1] = $2; nm[$1] = $3 } } END { exit bad }'
+}
+# <<< common.sh kcset
 excluded() { case "$1" in "$SHARED"|"$SHARED"/*|"$AIROPT"|*/.NVMTLDriver.*|*/aircache/*|*/spvcache/*) return 0;; esac; return 1; }
 
 [ "$(id -u)" = 0 ] || die "run with sudo"
@@ -86,6 +129,11 @@ if [ "$MODE" = "--uninstall" ]; then
       rm -f "$d.ggrestore"; cp -pP "$ORIG$path" "$d.ggrestore" && mv -fh "$d.ggrestore" "$d" && restored=$((restored+1)) || { rm -f "$d.ggrestore"; failed=$((failed+1)); }
     fi; }
   walk undo
+  # the loader job and program under the kit's own names: removed only when the job is the file this kit writes
+  if [ -f "$(r "$AUX_JOB_PATH")" ] && aux_job_text | cmp -s - "$(r "$AUX_JOB_PATH")"; then
+    [ -n "$SYS" ] || /bin/launchctl bootout "system/$AUX_LABEL" >/dev/null 2>&1
+    rm -f "$(r "$AUX_JOB_PATH")" "$(r "$AUX_BIN_PATH")" && removed=$((removed+2)) || failed=$((failed+1))
+  fi
   [ "$failed" = 0 ] || die "$failed files could not be put back; the kept originals are still in $ORIG"
   for n in "$SHARED" "$AIROPT"; do
     if [ -e "$ORIG$n" ]; then
@@ -162,9 +210,13 @@ echo "== 1b. the kernel collections"
 # kc/, checked against their pins, and placed in the Preboot volume and on the system volume; the ones that were in
 # place are kept in the backup folder first. Collections that are not a kit's (made on this Mac) are left as they are.
 # The NVIDIA auxiliary collection below is matched against the boot collection the next start will use.
-KC_OLD_BOOT=4a49bffb32594d0d9287de38540dec71b6f679dbd3c3a06fb315077b624f9873; KC_NEW_BOOT=e8aadd4736a06f34b403ee256e419d673ba8d8b412e44c0fdb7df7f87acd55ca
+KC_OLD_BOOT=4a49bffb32594d0d9287de38540dec71b6f679dbd3c3a06fb315077b624f9873; KC_NEW_BOOT=46ec762055a482d6d3c8414a06e861deb1600211893576a8e09b8d69b2b11c3f
 KC_OLD_SYS=a1b532710fd64a90cb1a505f3b594f02fab9070c2a36274e98a051bb375a8301; KC_NEW_SYS=262c64047e9058e923a2a62e9d2361667a310ad3d7ca220595ad76269ad76434
 KC_NEW_BOOTID=5CEE5ECFB3A482133CF6FA40BD3384EB; TARGET_BOOTID=""
+# The boot collection the previous kit (Beta 7) placed. This kit's is that one with the Sandbox stand-in fix
+# (kc/boot-spotlight.delta: its bulk check writes "allowed" for each item, so Spotlight returns results); the system
+# collection and the boot collection's identity are the same, so a Beta 7 pair only needs that one delta.
+KC_B7_BOOT=e8aadd4736a06f34b403ee256e419d673ba8d8b412e44c0fdb7df7f87acd55ca
 # The pair an earlier beta left on a PC it set up. It gets this kit's pair too, through its own two deltas; without
 # that the newer NVIDIA auxiliary collection below is never placed, and the drivers that load stay the old ones.
 KC_B3_BOOT=de7681c1b13678bbc128db07b421f80be0a31d759bce33d9e8d79639a9457f0d; KC_B3_SYS=03dff057af0406eb98fb3ab5605afdfe92256491ee15fcebc85f1560bbf8c73e
@@ -193,13 +245,18 @@ if [ -z "$SYS" ]; then
         fi
       fi
     elif { [ "$cb" = "$KC_OLD_BOOT" ] && [ "$cs" = "$KC_OLD_SYS" ] && BD=boot-update.delta && SD=system-update.delta; } \
-      || { [ "$cb" = "$KC_B3_BOOT" ] && [ "$cs" = "$KC_B3_SYS" ] && BD=boot-from-b3.delta && SD=system-from-b3.delta; }; then
+      || { [ "$cb" = "$KC_B3_BOOT" ] && [ "$cs" = "$KC_B3_SYS" ] && BD=boot-from-b3.delta && SD=system-from-b3.delta; } \
+      || { [ "$cb" = "$KC_B7_BOOT" ] && [ "$cs" = "$KC_NEW_SYS" ] && BD="" && SD=""; }; then
       TARGET_BOOTID=$KC_NEW_BOOTID
       if [ "$MODE" != "--apply" ]; then echo "  would make this kit's boot and system kernel collections and place them"
       else
         KT=$(mktemp -d /private/var/tmp/nmkc.XXXXXX) || die "could not make a folder for the kernel collections"
-        bspatch "$PBK/BootKernelExtensions.kc" "$KT/boot.kc" "$PKG/kc/$BD" && [ "$(sha256 "$KT/boot.kc")" = "$KC_NEW_BOOT" ] \
-          && bspatch "$PBK/SystemKernelExtensions.kc" "$KT/sys.kc" "$PKG/kc/$SD" && [ "$(sha256 "$KT/sys.kc")" = "$KC_NEW_SYS" ] \
+        # an older pair is first brought to the Beta 7 one by its own deltas; then every pair gets the Spotlight fix
+        { if [ -n "$BD" ]; then bspatch "$PBK/BootKernelExtensions.kc" "$KT/b7.kc" "$PKG/kc/$BD"; else cp "$PBK/BootKernelExtensions.kc" "$KT/b7.kc"; fi; } \
+          && [ "$(sha256 "$KT/b7.kc")" = "$KC_B7_BOOT" ] \
+          && bspatch "$KT/b7.kc" "$KT/boot.kc" "$PKG/kc/boot-spotlight.delta" && [ "$(sha256 "$KT/boot.kc")" = "$KC_NEW_BOOT" ] \
+          && { if [ -n "$SD" ]; then bspatch "$PBK/SystemKernelExtensions.kc" "$KT/sys.kc" "$PKG/kc/$SD"; else cp "$PBK/SystemKernelExtensions.kc" "$KT/sys.kc"; fi; } \
+          && [ "$(sha256 "$KT/sys.kc")" = "$KC_NEW_SYS" ] \
           || { rm -rf "$KT"; die "this kit's kernel collections could not be made from the ones in place; nothing was changed"; }
         mount | grep -q ' on / (.*read-only' && { /sbin/mount -uw / 2>/dev/null || { rm -rf "$KT"; die "the system volume could not be made writable; nothing was changed"; }; }
         mkdir -p "$RUNBK/preboot" "$RUNBK/system" && cp -p "$PBK/BootKernelExtensions.kc" "$PBK/SystemKernelExtensions.kc" "$RUNBK/preboot/" \
@@ -214,9 +271,21 @@ if [ -z "$SYS" ]; then
     else say "kernel collections: this Mac's are not a kit's (made on this Mac); left as they are"; fi
   fi
 fi
+echo "== 1c. the auxiliary kernel collection is one file for every package"
+# This package's collection is made when the kit is built, so it cannot be linked again with another package's
+# extensions in it. Installing it over a collection that holds them would drop them without a word: refused instead.
+KCOTHERS=$(kc_installed_kexts "$DATA" driver)
+if [ -n "$KCOTHERS" ] && grep -qE " $AUXKC\$" "$MAN"; then
+  die "this package's kernel collection holds only the NVIDIA drivers, and these extensions of other NullMoth packages are installed and would be dropped from it: $(printf '%s' "$KCOTHERS" | sed 's#.*/##' | tr '\n' ' '). Install this package first; the other packages link their extensions into the collection together with these"
+fi
+KCCLASH=$({ for k in "$FILES"/Library/Extensions/*.kext; do [ -d "$k" ] && printf '%s\n' "$k"; done; printf '%s\n' "$KCOTHERS"; } | kc_clash_gate) \
+  || die "two extensions define the same class, and the kernel would refuse the collection at start: $KCCLASH"
 echo "== 2. the driver's files"
 want=0; have=0; made=0; nsys=0; ndata=0
 put() { local kind=$1 a=$2 md=$3 path=$4 d src; d=$(r "$4"); src="$FILES$4"
+  # the loader and its job are placed in step 2b (the kit's own names, re-signed with its entitlement), never by this loop:
+  # a copy placed here and then re-signed would no longer match its MANIFEST checksum
+  case "$path" in "$AUX_OLD_BIN_PATH"|"$AUX_OLD_JOB_PATH"|"$AUX_BIN_PATH"|"$AUX_JOB_PATH") return 0;; esac
   want=$((want+1))
   [ -d "$d" ] && [ ! -L "$d" ] && die "$path is a folder on the macOS being set up; nothing was placed there"
   case "$kind" in
@@ -254,6 +323,19 @@ put() { local kind=$1 a=$2 md=$3 path=$4 d src; d=$(r "$4"); src="$FILES$4"
 walk put
 say "driver files: $want listed, $have already current, $made $([ "$MODE" = "--apply" ] && echo placed || echo 'to place') ($nsys on the system volume, $ndata on the data volume)"
 [ "$MODE" = "--apply" ] && [ "$RUNBK_USED" = 1 ] && say "BACKUP the files this install replaced are kept in $RUNBK"
+
+echo "== 2b. the auxiliary collection loader (the kit's own name: $AUX_LABEL)"
+# The package carries the program at the old path (earlier kits) or at the kit's own path; step 1 never places either.
+AUXSRC=$FILES$AUX_OLD_BIN_PATH; [ -f "$AUXSRC" ] || AUXSRC=$FILES$AUX_BIN_PATH
+if [ "$MODE" != "--apply" ]; then
+  [ -f "$AUXSRC" ] || die "the loader program is not in the package"
+  echo "  would place $AUX_BIN_PATH and $AUX_JOB_PATH"; aux_retire_old "$SYS" 0
+else
+    [ -n "$SYS" ] || { mount | grep -q ' on / (.*read-only' && { /sbin/mount -uw / 2>/dev/null || die "the system volume could not be made writable; the loader was not placed"; }; }
+    aux_place "$SYS" "$DATA" "$AUXSRC" || die "$AUX_ERR"
+    say "  placed $AUX_BIN_PATH and $AUX_JOB_PATH"
+    aux_retire_old "$SYS" 1
+fi
 
 echo "== 3. NVIDIAShared.bundle and nvmtl/air-opt are not part of this driver"
 for n in "$SHARED" "$AIROPT"; do

@@ -26,7 +26,7 @@ enum GpuFacts {
 
     static func generation(_ dev: Int) -> String {
         for (lo, hi, n) in generations where lo <= dev && dev <= hi { return n }
-        return dev < 0x1e00 ? "older than Turing (not supported)" : "unknown"
+        return dev < 0x1e00 ? "older than Turing: not supported (the NullMoth driver needs a GeForce GTX 16 series or newer)" : "unknown"
     }
 
     static func decodeLink(status: Int?, caps: Int?) -> Link {

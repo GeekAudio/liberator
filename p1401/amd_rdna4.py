@@ -93,7 +93,9 @@ def apply_kexts(ocpe, customization, macos_version, notices, experimental=False)
             notices.append("Graphics: AMD Radeon RX 9070 (RDNA 4 / Navi 48) - macOS has no built-in driver. This build "
                            "installs on the firmware framebuffer (desktop and apps work, no acceleration). An "
                            "experimental community display driver (AMDRadeonRDNA4, BSD-3) exists and is NOT included; "
-                           "to try it, turn on \"Include experimental drivers\" and build again.")
+                           "to try it, turn on \"Include experimental drivers\" and build again, or, on macOS 15 or "
+                           "26 after the first start, open the 1401 app and turn on \"AMD Radeon RX 9070\" (it adds the "
+                           "driver and its Metal package on that Mac).")
             return
         from Scripts.datasets import kext_data  # noqa: PLC0415
         idx = kext_data.kext_index_by_name.get(KEXT)

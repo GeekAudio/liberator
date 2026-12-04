@@ -4,6 +4,7 @@ import os
 import subprocess
 import tempfile
 from pathlib import Path
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[2] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 
 ROOT = Path(__file__).resolve().parents[1]
 PCI = '''+-o display@0
@@ -108,6 +109,7 @@ with tempfile.TemporaryDirectory(prefix="nullmoth-card-log-tests-") as directory
     start, stop = 'collect_recent_logs() {', 'if [ -n "$COLLECT" ]; then'
     assert source.count(start) == source.count(stop) == 1
     helper = start + source.split(start, 1)[1].split(stop, 1)[0]
+    helper = helper.replace("\nmain() {\n", "\n").replace("\nphase_collect_logs() {\n", "\n")  # the script's main() opens between the helper and the section after it
     volume = tmp / "NO NAME"
     volume.mkdir()
     bootlogs = []
@@ -145,7 +147,7 @@ with tempfile.TemporaryDirectory(prefix="nullmoth-card-log-tests-") as directory
     print("PASS failed copies recorded and original whitespace bug reproduced")
     # Exercise the production collection tail, including its unfiltered crash glob,
     # EFI mount path, newest-file limits, and RESULT partial on copy failure.
-    start, stop = '  n=0; collection_errors=0', '\nfi\n\nif [ $REMOVE = 1 ]; then'
+    start, stop = '  n=0; collection_errors=0', '\nfi\n}\n\nmain() {'
     assert source.count(start) == source.count(stop) == 1
     tail = start + source.split(start, 1)[1].split(stop, 1)[0]
     tail = tail.replace('/Library/Logs/DiagnosticReports', '"' + str(volume) + '"')
@@ -162,11 +164,11 @@ with tempfile.TemporaryDirectory(prefix="nullmoth-card-log-tests-") as directory
     result = subprocess.run(["/bin/bash", str(full), str(tmp / "absent"), str(volume)], capture_output=True, text=True)
     assert result.returncode == 1 and 'RESULT partial' in result.stdout, result
     print("PASS production collection tail includes WindowServer and reports partial collection")
-    swift = (ROOT / "Sources/main.swift").read_text()
+    swift = read_swift(ROOT / "Sources/main.swift")
     start, stop = 'func redact(_ s: String) -> String {', 'func hardwareFacts() -> String {'
     assert swift.count(start) == swift.count(stop) == 1
     redact = start + swift.split(start, 1)[1].split(stop, 1)[0]
     fixture = tmp / "redact.swift"
-    fixture.write_text(REDACTION.replace("PRODUCTION", (ROOT / "Sources/redaction.swift").read_text() + redact))
+    fixture.write_text(REDACTION.replace("PRODUCTION", (ROOT / "Sources/Redaction.swift").read_text() + redact))
     subprocess.run(["xcrun", "swift", str(fixture)], check=True)
 print("PASS card-log collection regressions")

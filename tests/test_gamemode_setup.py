@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import sys
 import unittest
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[1] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 T = (ROOT / "mac/Resources/nullmoth-setup.sh").read_text()
@@ -78,5 +79,5 @@ class CardAndFlagAgree(unittest.TestCase):
         self.assertEqual(page.count('id="gmcard"'), 1)
         app = (ROOT / "mac/Resources/app.js").read_text()
         self.assertNotIn('"--game-mode"', app)
-        main = (ROOT / "mac/Sources/main.swift").read_text()
+        main = read_swift(ROOT / "mac/Sources/main.swift")
         self.assertNotIn('"--game-mode"', main)

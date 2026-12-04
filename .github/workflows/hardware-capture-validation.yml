@@ -43,7 +43,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          & py -3.12 -B tools/check_capture_source.py --output "$env:RUNNER_TEMP/hardware-capture-verification.json"
+          & py -3.12 -B tools/check/check_capture_source.py --output "$env:RUNNER_TEMP/hardware-capture-verification.json"
           if ($LASTEXITCODE -ne 0) { throw 'Hardware capture source verification failed.' }
       - name: Retain sanitized source verification evidence
         if: always()

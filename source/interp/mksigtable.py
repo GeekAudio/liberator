@@ -30,29 +30,26 @@ import importlib.util, json, os, re, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-# This runs from two different layouts and the build dir is the awkward one. In the tree the generator sits
-#    at interp/mksigtable.py beside mkrftable.py, so the root holding sigdb.json is one level up. A build
-#    machine may instead run mkhost.sh from a flat copy of interp/ where there is no tree above it — while
-#    the source-sync layout puts sigdb.json one level above an interp/ subdirectory. Guessing wrong here does
-#    not fail the build, it produces the wrong
-#    table, so every candidate is tried, both files must come from the same root (a new sigdb mixed with an
-#    old NARROW_RET is a silent wrong answer), the root used is printed, and finding none exits non-zero.
+# THIS RUNS FROM TWO DIFFERENT LAYOUTS AND THE BUILD DIR IS THE AWKWARD ONE. In the tree the generator sits
+#    at interp/mksigtable.py beside mkrftable.py, so the root holding sigdb.json is one level up. When built elsewhere,
+#    mkhost.sh is invoked as `cd <build dir> && bash mkhost.sh`, i.e. a FLAT
+#    copy of interp/ where there is no tree above it — while ops/sync_src.sh's layout puts sigdb.json one
+#    level above an interp/ subdirectory. Guessing wrong here does not fail the build, it produces the WRONG
+#    TABLE, so every candidate is tried, both files must come from the SAME root (a new sigdb mixed with an
+#    old NARROW_RET is a silent wrong answer), the root used is PRINTED, and finding none exits non-zero.
 # ARM2X86_SRC=<tree> overrides everything, which is the answer for a build dir that carries neither file.
 NEED_AT_ROOT = ('sigdb.json', 'arm2x86.py')
 if os.environ.get('ARM2X86_SRC'):
-    # An explicit override that falls back is not an override: with ARM2X86_SRC pointing at a directory
-    #    holding neither file, a search that walks on builds the table out of a different tree that happens
-    #    to be on the machine — a wrong table under a green build, which is the one outcome this generator
-    #    exists to prevent. If ARM2X86_SRC is set it is the
+    # AN EXPLICIT OVERRIDE THAT FALLS BACK IS NOT AN OVERRIDE, and this was MEASURED wrong on the first
+    #    try: with ARM2X86_SRC pointing at a directory holding neither file, the search walked on and built
+    #    the table out of a DIFFERENT tree that happened to be on the machine — a wrong table under a green
+    #    build, which is the one outcome this generator exists to prevent. If ARM2X86_SRC is set it is the
     #    only candidate, and a tree that does not hold both files is an error, not a hint.
     CAND = [os.path.abspath(os.environ['ARM2X86_SRC'])]
 else:
-    # And no $HOME guess. A fallback to a fixed checkout under the home directory would read a stale clone on
-    #    a build machine and say nothing; every candidate below is derived from where this script is or where
-    #    it was run.
-    # translator/ beside interp/ in this tree; then the walk-up for a flat build copy
-    CAND = [os.path.normpath(os.path.join(HERE, os.pardir, 'translator'))]
-    CAND += [os.path.normpath(os.path.join(HERE, *([os.pardir] * n))) for n in (0, 1, 2, 3)]
+    # AND NO $HOME GUESS. A fallback to ~/Work/apple/arm2x86 would read a stale clone on a build machine
+    #    and say nothing; every candidate below is derived from where this script is or where it was run.
+    CAND = [os.path.normpath(os.path.join(HERE, *([os.pardir] * n))) for n in (0, 1, 2, 3)]
     CAND += [os.path.abspath(os.curdir),
              os.path.normpath(os.path.join(os.path.abspath(os.curdir), os.pardir))]
 seen, ROOT = set(), None
@@ -151,7 +148,7 @@ abi_module = importlib.util.module_from_spec(abi_spec)
 abi_spec.loader.exec_module(abi_module)
 abi_module.load_private_abi(sig)
 
-# Every field the door reads is checked by name. sigdb.py could rename one and this would otherwise emit a
+# EVERY FIELD THE DOOR READS IS CHECKED BY NAME. sigdb.py could rename one and this would otherwise emit a
 #    table of zeros: argc 0, no sizes, every entry "typed" and every argument read from the wrong place.
 NEED = ('argc', 'args', 'sizes', 'ret', 'cret', 'va')
 missing = sorted({k for e in sig.values() for k in NEED if k not in e})
@@ -159,7 +156,7 @@ if missing:
     sys.exit(f'mksigtable: sigdb entries no longer carry {missing} — sigdb.py\'s schema changed and the typed '
              f'door reads those fields by name. REFUSING rather than emitting a table of defaults.')
 
-# The argument alphabet is A fence, not A HINT. 'x' means sigdb refused the type (struct by value, long
+# THE ARGUMENT ALPHABET IS A FENCE, NOT A HINT. 'x' means sigdb REFUSED the type (struct by value, long
 #    double, __int128, vector, unknown spelling). A new letter would silently fall into whichever branch of
 #    the door sorts last, so an unknown one stops the build.
 KINDS = set('ifdx')
@@ -189,9 +186,9 @@ else:
     sig['_dyld_lazy_load'] = private_lazy
 
 # ── arm2x86.py: the return-narrowing rules, read from the translator, never retyped ───────────────────────
-# arm2x86.py NARROW_RET: a bool/char/short return is narrowed and re-extended. x86-64 SysV leaves bits
+# (arm2x86.py:31) · A bool/char/short return is NARROWED AND RE-EXTENDED. x86-64 SysV leaves bits
 #    8..63 of rax undefined for a Boolean return; arm64 callers read w0 whole (clang emits `cbz w0`), so the
-#    leftovers of a previous computation decide the branch. The per-app bind applies this and
+#    leftovers of a previous computation decide the branch. The per-app bind has carried this and
 #    the host must apply the identical rule — so it is parsed out of the same dict, not copied.
 asrc = open(os.path.join(ROOT, 'arm2x86.py')).read()
 m = re.search(r'^NARROW_RET = \{(.*?)\}$', asrc, re.S | re.M)
@@ -201,7 +198,7 @@ if not m:
              'Boolean the guest branches on.')
 NARROW = {k: (int(b), int(s)) for k, b, s in re.findall(r"'([^']+)':\s*\((\d+),\s*(\d+)\)", m.group(1))}
 if len(NARROW) < 15:
-    sys.exit(f'mksigtable: NARROW_RET parsed to only {len(NARROW)} spellings (19 when written) — the dict\'s shape '
+    sys.exit(f'mksigtable: NARROW_RET parsed to only {len(NARROW)} spellings (19 expected) — the dict\'s shape '
              f'changed and the parse is dropping rules. REFUSING.')
 
 RETC = {'void': 'SIG_VOID', 'i32': 'SIG_I32', 'i64': 'SIG_I64', 'float': 'SIG_F32', 'double': 'SIG_F64'}
@@ -211,30 +208,30 @@ rows, xrows, dropped, n_va, n_need = [], [], [], 0, 0
 for name in sig:
     e = sig[name]
     if e['ret'] == 'x' or 'x' in e['args']:
-        # These are the calls that are wrong on the fixed-shape door and say nothing. sigdb refused the type (struct by
+        # THESE ARE THE CALLS THAT ARE WRONG TODAY AND SAY NOTHING. sigdb refused the type (struct by
         #    value, long double, __int128, vector), so the typed door must refuse it too — but the fixed-shape
         #    door then runs it anyway and gets it wrong in a way nothing reports: a return larger than 16
-        #    bytes goes in x8 on arm64 and in rdi on x86, which shifts every integer argument by one register.
-        #    The names are emitted so the door can at least name the call instead of quietly mis-placing it.
+        #    bytes goes in x8 on arm64 and in rdi on x86, which shifts EVERY integer argument by one register.
+        #    The names are emitted so the door can at least NAME the call instead of quietly mis-placing it.
         #    'r' the return is untypeable, 'a' an argument is, 'b' both.
         w = ('b' if (e['ret'] == 'x' and 'x' in e['args']) else ('r' if e['ret'] == 'x' else 'a'))
         xrows.append((name.encode(), name, w))
         continue
     if len(e['args']) != e['argc']:
-        # arm2x86.bind_kinds() blocks on this rather than picking one, because a disagreement here is a
+        # arm2x86.bind_kinds() BLOCKS on this rather than picking one, because a disagreement here is a
         #    wrong-register read. Dropping the entry is the host's equivalent: the untyped door still runs it.
         dropped.append(f'{name}:args {e["args"]!r} vs argc {e["argc"]}')
         continue
     ni = e['args'].count('i')
     nf = e['argc'] - ni
     spill = ni > 8 or nf > 8
-    # AAPCS64-Darwin packs a spilled argument at its natural alignment, so a stack argument whose size
+    # AAPCS64-Darwin packs a spilled argument at its NATURAL alignment, so a stack argument whose size
     #    sigdb could not take from clang's type cannot be read at all. arm2x86.from_stack() raises
     #    NotImplementedError; here the entry is dropped and named.
     sizes = e['sizes'] or []
-    # All 9,581 typed entries carry exactly argc sizes, every one of them 1, 2, 4 or 8.
-    #    So this does not fire on the current sigdb — and that is the reason to make it a refusal rather than a
-    #    default of 8: a defaulted size reads a spilled argument at the wrong offset and shifts every one after it.
+    # MEASURED all 9,581 typed entries carry exactly argc sizes, every one of them 1, 2, 4 or 8.
+    #    So this never fires today — and that is the reason to make it a refusal rather than a default of 8:
+    #    a defaulted size reads a spilled argument at the wrong offset and shifts every one after it.
     if len(sizes) != e['argc'] or any(s not in SZC for s in sizes):
         dropped.append(f'{name}:sizes {sizes} do not match argc {e["argc"]} or are not all 1/2/4/8')
         continue
@@ -243,24 +240,24 @@ for name in sig:
     nb, ns = NARROW.get(cret, (0, 0)) if e['ret'] == 'i32' else (0, 0)
     va = 1 if e['va'] else 0
     n_va += va
-    # "NEEDS the typed door" = the fixed-shape door is provably wrong here, counted over the 65
+    # "NEEDS the typed door" = the fixed-shape door is PROVABLY wrong here, measured over the 65
     #    macOS 27 apps: 14 spillers (29 call slots) and 118 narrowing returns (309 slots). These route
-    #    through the typed door by default; everything else keeps the untyped path unless ARM2X86_SIGDOOR=all.
-    #    A float or double in a register is not in this set: the untyped door moves the raw low 64 bits of
-    #       vN into xmmN, so a float's bits 0..31 land exactly where x86 reads them.
+    #    through the typed door by default; everything else keeps today's path unless ARM2X86_SIGDOOR=all.
+    #     A float or double in a register is NOT in this set: the untyped door moves the raw low 64 bits of
+    #       vN into xmmN, so a float's bits 0..31 land exactly where x86 reads them. See NOTES.md hole 4.
     need = 1 if (spill or nb) else 0
     n_need += need
     flags = (va and 1) | (need and 2) | (4 if (e.get('fnp') or e.get('blk')) else 0)
     rows.append((name.encode(), name, e['args'], szs, RETC[e['ret']], (nb << 1) | ns, flags))
 
-# Private BOOL SPI is not in sigdb, so it was never narrowed. sigdb is clang over the public SDK
+# PRIVATE BOOL SPI IS NOT IN sigdb, SO IT WAS NEVER NARROWED. sigdb is clang over the public SDK
 #    headers; os/feature_private.h and os/variant_private.h are not in it, so these imports fell to the fixed
-#    shape and x0 got rax whole. Seen in the guest with a native x86_64 probe:
+#    shape and x0 got rax whole. MEASURED in the guest with a native x86_64 probe:
 #    _os_feature_enabled_impl("IDS","UseNewThreadArch_v1") -> rax 0x2c31a7aa8729ff00, al 0 (real 27 on arm64:
 #    w0 0). The arm64 caller's `cbz w0` read that OFF flag as ON, so identityservicesd took its new-queue
 #    branch, ran a MainActor init on a private queue and died in dispatch_assert_queue — 517 restarts, and
-#    every app that asks IDS (FaceTime, Phone, Messages) waited on it. The AOT bind carries this one as
-#    BOOL_NATIVE_WRAPPERS in xlat.py; the interpreter did not. Declarations are libplatform's:
+#    every app that asks IDS (FaceTime, Phone, Messages) waited on it. The AOT bind carried this one as
+#    BOOL_NATIVE_WRAPPERS in xlat.py; the interpreter never did. Declarations are libplatform's:
 #    bool _os_feature_enabled_impl(const char *domain, const char *feature);
 #    bool os_variant_*(const char *subsystem);
 #    sigdb wins if it ever learns one of these.
@@ -293,7 +290,7 @@ if len(rows) < 8000:
              f'through the fixed-shape door, which is the bug this table exists to close.')
 
 if len(xrows) < 1000:
-    sys.exit(f'mksigtable: only {len(xrows)} untypeable entries (1,766 when written) — REFUSING. That list is how '
+    sys.exit(f'mksigtable: only {len(xrows)} untypeable entries (1,766 expected) — REFUSING. That list is how '
              f'the door NAMES a call it cannot type; emitting a short one turns those calls back into silent '
              f'wrong answers, which is the failure this table exists to end.')
 

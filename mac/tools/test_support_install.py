@@ -12,7 +12,13 @@ import tempfile
 import unittest
 import os as _os, pathlib as _pl
 # the NVIDIA driver checkout these app/driver contract tests read (NULLMOTH_DRIVER, else the sibling driver/)
-DRV = _pl.Path(_os.environ.get("NULLMOTH_DRIVER") or next((p for p in (_pl.Path(__file__).resolve().parents[3] / n for n in ("driver-29", "driver")) if p.is_dir()), _pl.Path("/nonexistent")))
+import sys as _sys; _sys.path[0:0] = [str(_pl.Path(__file__).resolve().parents[2] / "tools" / g) for g in ("build", "check", "corpus")]
+import driver_tree as _dt  # noqa: E402
+DRV = _dt.resolve(__file__)
+if not (DRV / "package/sums_complete.sh").exists():
+    import sys as _sys
+    print("SKIP: this driver tree has no package/sums_complete.sh (an older package layout); the install fixture needs the current one")
+    _sys.exit(0)
 
 REPO=Path(__file__).resolve().parents[1]
 KEXTS=['NVRM','NVAccel','NVRMFB','NVRMAGDC']
@@ -79,6 +85,9 @@ class Install(unittest.TestCase):
         runtime=self.payload/'Library/GPUBundles/nvmtl/libvulkan_nouveau.dylib'
         runtime.write_bytes(struct.pack('<8I',0xfeedfacf,0x01000007,3,6,1,len(load),0,0)+load)
         codecs.write_bytes(struct.pack('<8I',0xfeedfacf,0x01000007,3,6,1,len(load),0,0)+load)
+        # a package whose installer refuses a plugin without the release marker (a dev build reads request files in /tmp)
+        if 'NVMTL_FLAVOR=release' in (DRV/'package/install.sh').read_text():
+            (codecs.parent/'NVMTLDriver').write_bytes(struct.pack('<8I',0xfeedfacf,0x01000007,3,6,1,len(load),0,0)+load+b'fixture plugin NVMTL_FLAVOR=release\n')
         for folder in [self.root,self.payload]:
             (folder/'nullmoth-runtime-check').write_bytes(self.guard.read_bytes())
             (folder/'nullmoth-runtime-check').chmod(0o755)
@@ -87,6 +96,10 @@ class Install(unittest.TestCase):
 
         fw=self.payload/'Users/Shared/nvfw';fw.mkdir(parents=True);(fw/'fixture').write_text('new-firmware')
         (self.payload/'sums_complete.sh').write_bytes((DRV/'package/sums_complete.sh').read_bytes())
+        # the package checks a signature over SHA256SUMS before it changes anything; these tests are about the install, not the signature
+        # (check_signature.sh has its own tests in the driver tree), so the fixture carries a check that accepts, when the package has one
+        if (DRV/'package/check_signature.sh').exists():
+            (self.payload/'check_signature.sh').write_text('#!/bin/bash\nexit 0\n')
         lines=[hashlib.sha256(p.read_bytes()).hexdigest()+'  '+str(p.relative_to(self.payload)) for p in self.payload.rglob('*') if p.is_file()]
         (self.payload/'SHA256SUMS').write_text('\n'.join(lines)+'\n')
         self.old={}

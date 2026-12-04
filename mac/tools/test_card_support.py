@@ -9,12 +9,16 @@ import subprocess
 import tempfile
 from pathlib import Path
 import os as _os, pathlib as _pl
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[2] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 # the NVIDIA driver checkout these app/driver contract tests read (NULLMOTH_DRIVER, else the sibling driver/)
-DRV = _pl.Path(_os.environ.get("NULLMOTH_DRIVER") or next((p for p in (_pl.Path(__file__).resolve().parents[3] / n for n in ("driver-29", "driver")) if p.is_dir()), _pl.Path("/nonexistent")))
+import sys as _sys; _sys.path[0:0] = [str(_pl.Path(__file__).resolve().parents[2] / "tools" / g) for g in ("build", "check", "corpus")]
+import driver_tree as _dt  # noqa: E402
+DRV = _dt.resolve(__file__)
 
 ROOT = Path(__file__).resolve().parents[1]
 def snippet(path, start, end):
-    text = ((DRV if path.startswith(("kexts/", "plugin/", "package/", "docs/")) else ROOT) / path).read_text()
+    _p = (DRV if path.startswith(("kexts/", "plugin/", "package/", "docs/")) else ROOT) / path
+    text = read_swift(_p)
     assert text.count(start) == 1, (path, start)
     return start + text.split(start, 1)[1].split(end, 1)[0]
 def run(*args):
@@ -175,7 +179,7 @@ with tempfile.TemporaryDirectory(prefix="nullmoth-card-tests-") as directory:
     assert subprocess.run([str(tmp / "mutant"), "WindowServer"]).returncode == 42
     print("PASS original submission race rejected by the display test")
     helpers = snippet("Sources/main.swift", "let supportCrashProcesses =", "func userApplicationCrashes()")
-    redaction = (ROOT / "Sources/redaction.swift").read_text()
+    redaction = (ROOT / "Sources/Redaction.swift").read_text()
     helpers += "func newUploadBatch()" + redaction.split("func newUploadBatch()", 1)[1]
     priority = snippet("Sources/main.swift", "let important = [", "// One random value per send")
     (tmp / "upload.swift").write_text(UPLOAD.replace("PRODUCTION", helpers + priority))

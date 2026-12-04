@@ -226,6 +226,8 @@ old = subprocess.run(["git", "-C", str(ROOT), "show", "6474c03:mac/Resources/nul
 if old.returncode == 0:
     arm("negative control: the 2.8.1 collector (6474c03) reads no macOS 27 source",
         not any(x in old.stdout for x in ("nvrm-autogo", "nvload.log", "macos27")))
+elif any(w in old.stderr for w in ("invalid object", "bad object", "unknown revision", "not a valid object")):
+    print("skip  negative control: commit 6474c03 is not in this clone (a clone of this branch alone lacks it)")
 else:
     arm("negative control: 6474c03's collector is readable", False, old.stderr)
 

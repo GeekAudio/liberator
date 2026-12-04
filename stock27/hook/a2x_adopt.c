@@ -321,6 +321,26 @@ a2x_proc_host_textvp(proc_t p)
 			return cur;
 		}
 	}
+	/*  A host copy signed with one program's own entitlements. The installer keeps these under one directory that
+	 * only root can write, one per distinct entitlement set; the dispatcher execs the one that matches its guest.
+	 * The path alone is not enough: the file must also be root's and closed to everyone else. A path that cannot be
+	 * read back, or is longer than this buffer, refuses. */
+	static const char a2x_host_dir[] = "/usr/libexec/a2x/hosts/";
+	char path[192];
+	int len = (int)sizeof(path);
+
+	if (vn_getpath(cur, path, &len) == 0 && len > (int)sizeof(a2x_host_dir)) {
+		size_t i = 0;
+
+		for (; i < sizeof(a2x_host_dir) - 1; i++) {
+			if (path[i] != a2x_host_dir[i]) {
+				break;
+			}
+		}
+		if (i == sizeof(a2x_host_dir) - 1 && a2x_fat_file_ok(cur)) {
+			return cur;
+		}
+	}
 	return NULL;
 }
 

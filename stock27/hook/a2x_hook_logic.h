@@ -38,6 +38,7 @@
 /*  Offsets into struct image_params, x86_64 LP64. */
 #define A2X_IP_USER_FNAME       0x00    /* user_addr_t  */
 #define A2X_IP_SEG              0x18    /* int          */
+#define A2X_IP_VP               0x20    /* struct vnode * - the file being exec'd */
 #define A2X_IP_ORIGCPUTYPE      0x38    /* cpu_type_t   */
 #define A2X_IP_ORIGCPUSUBTYPE   0x3c    /* cpu_subtype_t */
 #define A2X_IP_VDATA            0x40    /* char *       */
@@ -105,6 +106,46 @@
  */
 #define A2X_LAUNCH_PATH         "/usr/libexec/a2x/a2xlaunch"
 #define A2X_XPCPROXY_PATH       "/usr/libexec/xpcproxy"
+/*
+ * A Mac Catalyst guest is handed to its own host directly, with no launcher in between. The launcher's second exec
+ * gives the process a new pid version after the system registered it, and the scene server then refuses the app
+ * ("process has mismatched pid version"), so the app never gets a window. Starting the host in the first exec keeps
+ * the pid version the system saw. Everything that is not Catalyst keeps the choice above.
+ */
+#define A2X_CAT_PATH            "/usr/libexec/a2x/a2xhost-cat"
+
+/*
+ * Mac Catalyst is recognised by its build-version load command: LC_BUILD_VERSION (struct: cmd, cmdsize, platform,
+ * minos, sdk, ntools) with platform 6. Measured on 14 of 14 stock Catalyst apps; a file may carry several of these
+ * commands (a zippered one has platform 1 and 6), and any with platform 6 counts.
+ */
+#define A2X_LC_BUILD_VERSION    0x32u
+#define A2X_PLATFORM_MACCATALYST 6u
+#define A2X_MACH_HEADER_64_SIZE 32      /* load commands start right after the header */
+#define A2X_CAT_MAX_CMDS_SIZE   65536   /* chosen here: largest header+commands measured is 21616; more reads as "no" */
+
+/* Answers of a2x_cat_scan(). */
+#define A2X_CAT_NO              0       /* every command was seen (or one was malformed) and none matched */
+#define A2X_CAT_YES             1       /* a build-version command with platform 6 */
+#define A2X_CAT_NEED_MORE       2       /* the buffer ended first; nothing matched so far */
+
+/*
+ * a2x_cat_scan - pure scan of load commands, no imgp and no I/O.
+ *
+ * The buffer holds bytes [base, base+len) of the load-command region (region offset 0 = the first command; total is
+ * the whole sizeofcmds). *ncmds is how many commands are still to be seen and *pos the region offset of the next
+ * one; both are advanced past every command fully judged, so a NEED_MORE answer says exactly where to read next.
+ * It never reads outside the buffer and stops with NO on a command that is too small or runs past total.
+ */
+int a2x_cat_scan(const unsigned char *buf, unsigned long base, unsigned long len,
+    unsigned long total, uint32_t *ncmds, unsigned long *pos);
+
+/*
+ * The reader the kext installs: copy len bytes of the slice (the arm64 image, not the fat file) starting at slice
+ * offset off into buf. Returns 0 on success. Used only when the first page did not hold every load command. Left
+ * unset, or failing, it costs nothing but the Catalyst choice: the guest goes to the launcher as before.
+ */
+extern int (*a2x_read_slice)(void *imgp, unsigned long long off, void *buf, unsigned long len);
 
 /* Return values of a2x_exec_decide(). */
 #define A2X_NOT_OURS            0       /* leave the kernel's error alone */
@@ -117,7 +158,8 @@
  * form, or A2X_NOT_OURS having touched nothing.
  *
  *  Runs in the exec path on the calling thread with the process in
- * transition. It must not block, allocate, take a lock or touch a vnode.
+ * transition. It must not allocate or take a lock. The one place it may touch the file is the Catalyst check, through
+ * a2x_read_slice, and only for a guest whose load commands run past the first page.
  */
 int a2x_exec_decide(void *imgp);
 
@@ -156,6 +198,9 @@ struct a2x_hook_stats {
 	uint64_t no_fname;      /* no ip_user_fname to hand the host */
 	uint64_t already;       /* IMGPF_INTERPRET already set */
 	uint64_t disabled;      /* hook off */
+	uint64_t cat;           /* claimed and handed to the Catalyst host */
+	uint64_t cat_read;      /* Catalyst check needed the file past the first page */
+	uint64_t cat_read_fail; /* ...and the read was impossible or failed: answered no, launcher used */
 };
 extern struct a2x_hook_stats a2x_hook_stats;
 

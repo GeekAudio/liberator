@@ -1,25 +1,25 @@
-// a64_eh.c — C++ exceptions thrown by native code land in the guest's own catch blocks.
+// a64_eh.c — C++ exceptions thrown by NATIVE code land in the GUEST's own catch blocks.
 //
-// The class. An interpreted program calls the real x86 frameworks, and some of them throw C++ exceptions it
+// THE CLASS. An interpreted program calls the real x86 frameworks, and some of them throw C++ exceptions it
 //    is written to catch (Security's CssmError, std:: exceptions out of libc++). The native unwinder walks x86 frames
 //    only: the guest's arm64 frames live on the guest stack and are described by the guest's own __unwind_info, which
-//    libunwind never sees. So the search phase found no handler and libc++abi called terminate. On macOS 27.2:
-//    `systemkeychain -vfcC` → "terminating due to uncaught exception of type Security::CssmError …
+//    libunwind never sees. So phase 1 found no handler and libc++abi called terminate. Measured on the 27.2
+//    bench: `systemkeychain -vfcC` → "terminating due to uncaught exception of type Security::CssmError …
 //    CSSMERR_DL_DATASTORE_DOESNOT_EXIST" — the exception systemkeychain itself catches to create the keychain. The
 //    same class kills CoreLocationAgent.
-// The mechanism, both phases of the Itanium ABI, nothing approximated:
+// THE MECHANISM, both phases of the Itanium ABI, nothing approximated:
 //    · every native call the interpreter makes goes through __arm2x86_eh_guard (eh_guard.ll), whose personality is
-//      __arm2x86_eh_personality below. Phase 1 (search): it walks the guest frames of that interpreter activation with
+//      __arm2x86_eh_personality below. Phase 1 (search): it walks the guest frames of THAT interpreter activation with
 //      the guest's compact unwind + LSDA and the native libc++abi's own can_catch. Guest handler → defer to the native
 //      __gxx_personality_v0 on the guard's catch-all (HANDLER_FOUND); none → CONTINUE_UNWIND, exactly as before.
 //    · phase 2 lands in the guard; the interpreter then runs the guest's landing pads (cleanups first, then the
 //      handler) with x0 = the _Unwind_Exception and x1 = the selector, as libunwind would on arm64. A guest cleanup
 //      ends in _Unwind_Resume, which the interpreter routes here to continue the guest walk.
-// What it does not do (each is counted, never guessed): DWARF-mode guest frames, frameless mid-chain frames,
+// What it does NOT do (each is counted, never guessed): DWARF-mode guest frames, frameless mid-chain frames,
 //    exception specifications (negative filters), typed @catch in objc-personality frames, and guest cleanups when
 //    the handler is native code above this activation (the exception then unwinds natively as it always did).
-// Layout constants are checked, not read from a header: a test program against the native x86_64 libc++abi
-//    passes 11/11 — class at ue+0, exceptionType at ue-80, adjustedPtr at ue-8, object at ue+32,
+// Layout constants are measured, not read from a header: ehlayout.cpp (dsc272x86, native x86_64 libc++abi
+//    under Rosetta) 11/11 PASS — class at ue+0, exceptionType at ue-80, adjustedPtr at ue-8, object at ue+32,
 //    type_info vtable slot 4 = can_catch(this, thrown, void*&), multiple-inheritance and pointer adjustment.
 #include <dlfcn.h>
 #include <stdint.h>
@@ -36,7 +36,7 @@ extern int a2x_guest_image_at(uint64_t pc, const uint8_t **file, uint64_t *flen,
 #define CXX_CLASS     0x434C4E47432B2B00ULL     /* "CLNGC++\0" */
 #define CXX_DEP_CLASS 0x434C4E47432B2B01ULL     /* "CLNGC++\1" dependent (rethrow_exception) */
 
-/* ---- guest image: segments of the arm64 slice, so __TEXT bytes are read from the file (code pages are sealed) ---- */
+/* ---- guest image: segments of the arm64 slice, so __TEXT bytes are read from the FILE (code pages are sealed) ---- */
 struct gimg { const uint8_t *file; uint64_t flen, slide, mh; uint64_t ui_addr, ui_size;
               struct { uint64_t vmaddr, vmsize, fileoff, filesize; } seg[16]; int nseg; };
 
@@ -260,7 +260,7 @@ static int lsda_scan(const struct gimg *g, const struct cu *c, uint64_t ip, void
                     if (__arm2x86_guest_text((uint64_t)(uintptr_t)f)) { unk("guest type_info vtable", ip); }
                     else { void *adj = exc_obj(ue);
                            if (f((const void *)(uintptr_t)T, exc_type(ue), &adj)) { *sel_out = ti; *adj_out = adj; return LS_HANDLER; }
-                           /* arm64 non-unique RTTI: a guest's own weak copy of a type_info sets bit 63 of its name
+                           /* arm64 NON-UNIQUE RTTI: a guest's own weak copy of a type_info sets bit 63 of its name
                               pointer = "compare by string". x86 libc++abi compares pointers only, so the same type
                               from two images never matched. Exact type by name; base-class search stays pointer-based. */
                            uint64_t cn = *(const uint64_t *)(uintptr_t)(T + 8);
@@ -359,8 +359,8 @@ _Unwind_Reason_Code __arm2x86_eh_personality(int version, _Unwind_Action actions
         p->ue = ue; p->handler_cfa = w.handler_cfa; p->sel = w.sel; p->adj = w.adj;
         return gxx(version, actions, cls, ue, ctx);           /* the guard's catch-all: HANDLER_FOUND */
     }
-    /* A non-handler guard handed to __gxx_personality_v0 in phase 2 has its catch-all installed anyway,
-       so a throw meant for an outer activation would land in the inner one. The guard has
+    /* measured (ehguest test 10): a NON-handler guard handed to __gxx_personality_v0 in phase 2 had its
+       catch-all installed anyway, so a throw meant for an OUTER activation landed in the inner one. The guard has
        no cleanups: outside the handler frame it is transparent. */
     if (!(actions & _UA_HANDLER_FRAME)) return _URC_CONTINUE_UNWIND;
     return gxx(version, actions, cls, ue, ctx);

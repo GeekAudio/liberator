@@ -27,7 +27,10 @@ import types
 from dataclasses import dataclass, field
 
 from . import amd_gpu
+from . import nvidia_legacy
+from . import audio_hw
 from . import amd_rdna4
+from . import audio_notice
 from . import intel_gpu
 from . import ryzen_power
 from . import community
@@ -35,6 +38,7 @@ from . import own_experimental
 from . import legacy
 from . import own_virtualsmc
 from . import community_gpu
+from . import community_net
 from . import continuity
 from . import downloads
 from . import identity_ready
@@ -182,9 +186,14 @@ def stale_scan_message(report_path, booted=None):
 class Policy:
     """The choices a beginner never has to make. Each default says why."""
     macos: str = ""                 # "" = the engine's suggested (newest stable the hardware supports)
-    # Tahoe dropped AppleHDA. AppleALC needs the OCLP AppleHDA rollback, which means SIP and AMFI off.
-    # VoodooHDA sounds a bit worse but leaves both on, so it's the default.
-    tahoe_audio: str = "voodoohda"  # or "applealc"
+    # Tahoe dropped AppleHDA. AppleALC needs the AppleHDA rollback, which means SIP and AMFI off. NMXAudio (NullMoth's own
+    # audio driver, installed through the kernel collection) needs neither, so on macOS 26 and later it is the default:
+    # the engine's audio menu selects nothing and SIP stays on. "voodoohda" is the explicit fallback (it lives in
+    # /Library/Extensions and needs SIP lowered); "applealc" keeps the AppleALC + AppleHDA option. Exactly one is chosen.
+    tahoe_audio: str = "nmxaudio"  # or "voodoohda", "applealc"
+    # The AppleALC option's AppleHDA comes from Apple's own installer package on the user's machine (p1401/fetch_apple.py)
+    # instead of the patcher's copy. Off until one real run proves it; the current path is untouched while it is off.
+    apple_audio_from_apple: bool = False
     # OpCore Simplify can copy every saved Windows Wi-Fi password into the EFI, in plaintext. Off unless the
     # user turns it on.
     import_wifi_passwords: bool = False
@@ -218,6 +227,10 @@ class Policy:
     persistent_nvram_amd: bool = False
     # macOS 27 (driver v3 only): the local v3 kit folder. Without one, macos="27" is not offered (v3_macos27.py).
     v3_kit: str = ""
+    # macOS 27: where the files taken from Apple's installer on this machine are kept, and the external work folder the
+    # fetch uses (empty = the NMX_APPLE_FETCHED / NMX_APPLE_WORK environment). See v3_macos27.fetch_missing.
+    apple_fetched: str = ""
+    apple_work: str = ""
     # A USB port map the user made (a UTBMap.kext folder): used instead of UTBDefault.kext (p1401/utbmap.py).
     utbmap: str = ""
     # The primary network adapter's address as the installed macOS reports it (`ifconfig en0 | grep ether`). When set,
@@ -300,7 +313,20 @@ def _intel_wifi_answer(context):
     return found.group(1)
 
 
-def _tahoe_audio_keep_choice(kexts, tahoe_audio):
+AUDIO_DRIVERS = ("nmxaudio", "voodoohda", "applealc")
+
+
+def audio_choice(policy):
+    """The one audio driver this build uses: Policy.tahoe_audio, or NMXAudio when it holds anything else."""
+    return policy.tahoe_audio if policy.tahoe_audio in AUDIO_DRIVERS else "nmxaudio"
+
+
+SIMPLEHDA_LINK_ONLY = ("SimpleHDA is not installed by 1401: its release carries Apple's AppleHDA inside the kext's own program, "
+                       "so the Apple part cannot be swapped for a copy from Apple, and the project states no licence. "
+                       "To try it, download it yourself from github.com/laobamac/SimpleHDA/releases.")
+
+
+def _tahoe_audio_keep_choice(kexts, tahoe_audio, notices=None):
     """The engine's audio menu used to offer VoodooHDA as option 2, which selected nothing. Option 2 is now AppleALC plus
     SimpleHDA, and there is no option that selects nothing. SimpleHDA has no licence, so 1401 does not fetch it, and the
     VoodooHDA choice must not leave AppleALC on: AppleALC without AppleHDA on macOS 26 gives no audio."""
@@ -309,7 +335,41 @@ def _tahoe_audio_keep_choice(kexts, tahoe_audio):
     simple = kexts[idx["SimpleHDA"]]
     if simple.checked and tahoe_audio != "applealc":
         kexts[idx["AppleALC"]].checked = False
+    if simple.checked and notices is not None:
+        notices.append(SIMPLEHDA_LINK_ONLY)   # AF3: link only, never fetched, never mirrored
     simple.checked = False
+
+
+_hda_fetch_override = None   # a test stands in for the real download here
+
+
+def _apple_hda_source(policy, notices):
+    """With Policy.apple_audio_from_apple on and the AppleALC option chosen, looks for AppleHDA on the user's own
+    Apple-sealed macOS 15/26 volume and says what it found; returns the plan, or None (flag off or another audio choice),
+    in which case nothing is added and the install is exactly what it was. The copy itself is made where the AppleHDA is
+    laid down (apple_volume.copy_kext), never here."""
+    if not policy.apple_audio_from_apple or policy.tahoe_audio != "applealc":
+        return None
+    from . import apple_volume  # noqa: PLC0415
+    plan = apple_volume.plan(policy.tahoe_audio, True)
+    if plan["applehda"] == "own-volume":
+        notices.append(f"AppleHDA comes from this Mac's own macOS {plan['version']} ({plan['build']}) volume, which Apple has sealed.")
+        return plan
+    notices.append(plan.get("log", "AppleHDA: no Apple-sealed volume was found"))
+    # No Apple-sealed volume with it: take it from Apple's macOS 15 installer, when a folder for Apple's files and an
+    # external work folder were given (the same two settings the macOS 27 fetch uses). Otherwise today's path stands.
+    apple_dir = policy.apple_fetched or os.environ.get("NMX_APPLE_FETCHED", "")
+    work = policy.apple_work or os.environ.get("NMX_APPLE_WORK", "")
+    if not (apple_dir and work):
+        notices.append("AppleHDA: no folder for Apple's installer files is set (--apple-fetched, --apple-work); using today's audio path")
+        return plan
+    from . import apple_fetch  # noqa: PLC0415
+    got = fetch(apple_dir, work) if (fetch := _hda_fetch_override) else apple_fetch.fetch_item(
+        "AppleHDA.kext", work, apple_dir, expand=apple_fetch.live_expand)
+    notices.append(apple_fetch.say(got, "AppleHDA.kext"))
+    if got["ok"]:
+        return {"applehda": "apple-installer", "path": got["path"], "major": got["major"], "sha256": got["sha256"]}
+    return plan
 
 
 # (pattern on the prompt, answer or fn(prompt, context, policy)) - first match wins.
@@ -317,7 +377,7 @@ PROMPT_RULES = [
     (r"^Press Enter", ""),
     (r"^Build EFI for UEFI\?", "yes"),
     (r"^Please enter the macOS version", lambda p, c, pol: _macos_answer(p, c, pol)),
-    (r"^Select audio kext for your system", lambda p, c, pol: "1" if pol.tahoe_audio == "applealc" else "2"),
+    (r"^Select audio kext for your system", lambda p, c, pol: "1" if audio_choice(pol) == "applealc" else "2"),
     (r"^Select kext for your AMD .* GPU \(default", ""),
     (r"^Select Intel Wi-Fi kext \(default", lambda p, c, pol: _intel_wifi_answer(c)),
     (r"^Do you want to force load", lambda p, c, pol: "yes" if pol.force_load_unsupported_kexts else "no"),
@@ -348,6 +408,7 @@ class Headless:
     def __init__(self, utils_mod, policy, echo=False):
         self.U, self.policy, self.echo = utils_mod.Utils, policy, echo
         self.decisions, self.notices = [], []
+        self.apple_hda = None   # where the AppleALC option's AppleHDA comes from (apple_volume.plan), only with the flag on
         self._saved, self._last, self._repeat, self._mark = {}, None, 0, 0
 
     def _context(self):
@@ -425,6 +486,8 @@ def _load_engine():
     from . import iasl_pin  # noqa: PLC0415
     iasl_pin.install(_dsdt.DSDT, sys.platform)
     _modern_nvidia_stays_ours()
+    from . import laptop_input  # noqa: PLC0415
+    laptop_input.install()
     from . import tls  # noqa: PLC0415
     tls.install()   # verify against the Windows store + certifi, not certifi alone
     return mod, utils_mod
@@ -530,9 +593,10 @@ def _dsdt_signature_fix():
 def network_help(url):
     host = urllib.parse.urlsplit(url).hostname or url
     return (f"1401 could not reach {host} (tried several times). The build downloads OpenCore and its drivers from GitHub, "
-            "and this network blocks or resets those connections - common in mainland China and on some school or work "
-            "networks. Turn on a VPN, or a proxy set in Windows (Settings > Network & internet > Proxy - 1401 uses it), "
-            "then build again.")
+            "and a VPN or proxy on this network may be blocking those connections, or the network blocks them itself (common "
+            "in mainland China and on some school or work networks). If you use a VPN or proxy, turn it off or switch to a "
+            "different one; if you do not, turn one on, or set a proxy in Windows (Settings > Network & internet > Proxy - "
+            "1401 uses it). Then build again.")
 
 
 # (PermissionError in ...\Downloads\Compressed\1401\...\OCK_Files, missing
@@ -583,6 +647,36 @@ def _opencore_debug(gathering_files):
     cls.fetch_latest_products_info = fetch_latest_products_info
     gathering_files._1401_oc_debug = True
 
+def _pinned_components(gathering_files):
+    """Reads components.json for every build: the file is checked, and the log says how many rows it holds. With
+    each product that has a T1/T2 row is downloaded from that row (tag, URL, SHA-256) instead of from the build
+    feed. The rows hold the releases the feed offered when the list was made, so nothing moves backwards.
+    NM_COMPONENTS=off leaves the feed in charge for one beta."""
+    if getattr(gathering_files, "_1401_components", False):
+        return
+    from . import components  # noqa: PLC0415
+    cls = gathering_files.gatheringFiles
+    original = cls.fetch_latest_products_info
+
+    def fetch_latest_products_info(self, kexts):
+        products = original(self, kexts)
+        rows = components.load()
+        pinned = [r for r in rows if r["tier"] in components.FETCHED_TIERS]
+        if components.mode() == "off":
+            print(f"components: {len(pinned)} rows pinned, not applied ({components.ENV}=off).")
+            return products
+        debug = str((products.get("OpenCorePkg") or {}).get("id", "")).endswith("-debug")
+        view = {("OpenCorePkg-DEBUG" if name == "OpenCorePkg" and debug else name): p for name, p in products.items()}
+        notices = []
+        replaced, unlisted = components.apply_to_products(view, rows=rows, notices=notices)
+        for line in notices:
+            print(line)
+        print(f"components: {len(pinned)} rows pinned, {len(replaced)} applied, {len(unlisted)} left to the build feed.")
+        return products
+    cls.fetch_latest_products_info = fetch_latest_products_info
+    gathering_files._1401_components = True
+
+
 def _keep_first_kext(gathering_files):
     """The engine empties a product's folder, then moves every kext it extracted into it. A release that holds two
     kexts with the same name in different folders made the second move fail on Windows (WinError 183, itlwm.kext,
@@ -614,6 +708,7 @@ def _patient_downloads():
     kernel_patches.harden(gathering_files.gatheringFiles)
     _keep_first_kext(gathering_files)
     _opencore_debug(gathering_files)
+    _pinned_components(gathering_files)
     cls = rf.ResourceFetcher
     if getattr(cls, "_1401_patient", False):
         return
@@ -622,14 +717,14 @@ def _patient_downloads():
     # "TimeoutError: The read operation timed out" while gathering OpenCore and
     # kexts. The connection opened; the stall came mid-body in response.read(), which the engine never retries, so one
     # slow chunk killed the build. Each whole download/fetch now gets 4 tries with the same growing pause.
-    import http.client, socket, urllib.error  # noqa: E401,PLC0415
+    import http.client, urllib.error  # noqa: E401,PLC0415
 
     def _retry(fn):
         def run(self, *a, **kw):
             for attempt in range(4):
                 try:
                     return fn(self, *a, **kw)
-                except (TimeoutError, socket.timeout, ConnectionError, http.client.IncompleteRead, urllib.error.URLError):
+                except (TimeoutError, ConnectionError, http.client.IncompleteRead, urllib.error.URLError):
                     if attempt == 3:
                         raise
                     print(f"Download stalled ({a[0] if a else ''}); retrying in {2 ** (attempt + 1)} s...")
@@ -665,6 +760,9 @@ def _patient_downloads():
             raise RuntimeError(network_help(resource_url))
         return got
     cls.fetch_and_parse_content = fetch_and_parse_content
+    # NM_RECORD_BUNDLE / NM_OFFLINE_BUNDLE: save or replay every download (outermost, so replay never touches the network)
+    from . import offline_bundle  # noqa: PLC0415
+    offline_bundle.install_from_env(cls)
     cls._1401_patient = True
 
 
@@ -905,9 +1003,13 @@ def _nullmoth_gpu_pass(checker, h):
         # Navi 48 cards are described in full by the RDNA 4 display-driver pass (amd_rdna4), so skip them here.
         amd_notes = amd_gpu.notes(checker.hardware_report, skip_ids=amd_rdna4.NAVI48_IDS)
         h.notices.extend(amd_notes)
+        # Speakers behind an Intel DSP or the AMD audio co-processor: named before the build (audio_hw.py; needs PCI classes in the scan).
+        h.notices.extend(audio_hw.notes(checker.hardware_report))
         # Per-Intel-Xe-GPU notice: no Apple driver from Tiger Lake on, so the user sees before building that it runs on
         # basic display and, for the IDs WhateverXe covers, that the Mac app offers it as an opt-in test afterwards.
         h.notices.extend(intel_gpu.notes(checker.hardware_report, nvidia=bool(hit)))
+        # Pre-Turing NVIDIA cards (Kepler, Maxwell, Pascal): named, with what the PC gets (nvidia_legacy.py).
+        h.notices.extend(nvidia_legacy.notes(checker.hardware_report))
         # Ryzen laptops: the opt-in power-limit profile (the Mac app installs it after macOS; nothing is added to the EFI).
         h.notices.extend(ryzen_power.notes(checker.hardware_report))
         # Community graphics projects that target a GPU in this scan (named, never installed: community_gpu.py).
@@ -921,7 +1023,8 @@ def _nullmoth_gpu_pass(checker, h):
             checker._restrict_native_compatibility(checker._widest_compatibility(g.get("Compatibility") for g in gpus.values()))
             # The AMD or Intel notice for this card is more specific than the generic BASIC_NOTE, so skip the generic
             # one when the card kept on the firmware framebuffer is a GPU already described above.
-            if amd_gpu.classify(gpus.get(basic, {})) is None and intel_gpu.classify(gpus.get(basic, {})) is None:
+            if (amd_gpu.classify(gpus.get(basic, {})) is None and intel_gpu.classify(gpus.get(basic, {})) is None
+                    and nvidia_legacy.classify(gpus.get(basic, {})) is None):
                 h.notices.append(nullmoth.BASIC_NOTE.format(name=basic))
             return
         h.policy.prefer["macOS"] = h.policy.macos or nullmoth.DEFAULT_DARWIN
@@ -977,7 +1080,7 @@ def _set_aside_storage(report, h, external=False):
 
 def _select(o, h, policy, res, report, load_capture, prepare):
     """Everything the builder decides from the hardware report alone: compatibility, macOS version, SMBIOS, kexts, disabled
-    devices, notices. build() runs it before the EFI is written; tools/machine_replay.py runs the same code over every PC
+    devices, notices. build() runs it before the EFI is written; tools/corpus/machine_replay.py runs the same code over every PC
     the field has sent, so a rule changed here is changed for both. load_capture() returns the scan receipt;
     prepare() runs the output-folder checks at the point the build did them and returns (machine key, prior identity)."""
     _nullmoth_gpu_pass(o.c, h)
@@ -992,7 +1095,8 @@ def _select(o, h, policy, res, report, load_capture, prepare):
         # the engine reads the first GPU later and fails with an AttributeError (65 field build logs); say what is wrong instead
         cards = "; ".join(f"{n} ({unsupported._darwin_range(p)})" for n, p in (hw.get("GPU") or {}).items()) or "none listed"
         raise RuntimeError("No graphics card in this PC works with the macOS version chosen (" + cards + "). Pick the other macOS "
-                           "version in 1401, or add a card macOS or the NullMoth driver supports.")
+                           "version in 1401, or add a card macOS or the NullMoth driver supports: an AMD Radeon RX 6000 series or older card, "
+                           "or an NVIDIA GeForce GTX 16 series or newer card through the NullMoth driver.")
     from . import panel_guard
     capture = load_capture()
     keep = panel_guard.intel_panel_keys(disabled, capture)
@@ -1020,16 +1124,31 @@ def _select(o, h, policy, res, report, load_capture, prepare):
         h.notices.append("SMBIOS: MacPro7,1 - it runs macOS 15 and macOS 26 (iMacPro1,1 does not run macOS 26).")
     o.ac.select_acpi_patches(cust, disabled)
     needs_oclp = o.k.select_required_kexts(cust, mv, needs_oclp, o.ac.patches)
-    _tahoe_audio_keep_choice(o.k.kexts, h.policy.tahoe_audio)
+    _tahoe_audio_keep_choice(o.k.kexts, audio_choice(h.policy), h.notices)
+    h.apple_hda = _apple_hda_source(h.policy, h.notices)   # None unless Policy.apple_audio_from_apple is on
+    for n in (audio_notice.dsp_notice(cust),
+              audio_notice.codec_without_kext_notice(cust, o.k.kexts, int(str(mv).split(".")[0]) if mv else 0)):
+        if n:
+            h.notices.append(n)
     netsupport.apply_kexts(o, cust, mv, h.notices, experimental=policy.experimental_drivers)   # MediaTek Wi-Fi/BT, if this machine has one and the user opted in
     amd_rdna4.apply_kexts(o, cust, mv, h.notices, experimental=policy.experimental_drivers)    # RX 9070 display driver, same opt-in
     community.apply_kexts(o, cust, mv, h.notices, experimental=policy.experimental_drivers)    # Realtek/Qualcomm Wi-Fi, BT, input, USB fixes
+    from . import bluetooth_pins  # noqa: PLC0415
+    bluetooth_pins.apply_kexts(o, mv, h.notices)      # Intel Bluetooth 26.5+: the newer firmware loader and BlueToolFixup
+    h.notices.extend(community_net.notes(hw, mv))    # wired adapters whose only driver is the author's DriverKit release: a pinned pointer, nothing installed
     net_status = netsupport.support_from_pci(cust, h.notices)  # warn if the installer will have no internet
     # whatever is still switched off now has no driver: say so in plain words, with what to use instead
     h.notices.extend(unsupported.notes(hw, disabled, cust, mv, held_ids, h.notices))
     # Kexts under the ChefKiss licence are never downloaded or shipped (policy.EXCLUDED_KEXTS; the policy pass
     # also removes them from any config that still names them).
-    from .policy import EXCLUDED_KEXTS  # noqa: PLC0415
+    from .policy import EXCLUDED_KEXTS, drop_oclp_payload_kexts  # noqa: PLC0415
+    # Apple's Wi-Fi kexts that the upstream builder fetches from OCLP's payloads folder are never fetched (policy.t4_refusal):
+    # switch them off so the build carries on and the user is told, instead of stopping on a refused download.
+    drop_oclp_payload_kexts(o.k.kexts, h.notices)
+    # Link-only (T3) and never-fetched (T4) components: the engine would download them from its own list; switch them off
+    # and point at the author's page instead.
+    from . import components as _components  # noqa: PLC0415
+    _components.drop_link_only_kexts(o.k.kexts, h.notices)
     for k in o.k.kexts:
         if k.checked and f"{k.name}.kext" in EXCLUDED_KEXTS:
             k.checked = False
@@ -1062,6 +1181,150 @@ def _select(o, h, policy, res, report, load_capture, prepare):
                                  net_status=net_status, machine_key=machine_key, prior_identity=prior_identity, hw=hw)
 
 
+def _register_addons(h):
+    """Register the add-on drivers and device IDs the engine does not carry; none of them may stop a build from starting."""
+    try:
+        netsupport.register()   # MediaTek Wi-Fi/BT device IDs + kexts upstream does not carry
+    except Exception as e:  # noqa: BLE001 - a networking add-on must never stop a build from starting
+        h.notices.append(f"MediaTek support not loaded: {type(e).__name__}: {e}")
+    try:
+        amd_rdna4.register()    # the RDNA 4 (RX 9070) community display driver, built and mirrored by us
+    except Exception as e:  # noqa: BLE001 - a GPU add-on must never stop a build from starting
+        h.notices.append(f"AMD RDNA 4 support not loaded: {type(e).__name__}: {e}")
+    try:
+        community.register()    # pinned community drivers for hardware the engine has none for (community.py)
+    except Exception as e:  # noqa: BLE001 - an add-on must never stop a build from starting
+        h.notices.append(f"Community drivers not loaded: {type(e).__name__}: {e}")
+
+
+def _read_report(report_path, acpi_dir, res):
+    """Read and bound the hardware report into res, and fingerprint the ACPI tables."""
+    # Build ran with no Report.json and failed with a bare FileNotFoundError.
+    if not os.path.isfile(report_path):
+        raise RuntimeError("This PC has not been checked yet (no hardware report). Run Check this PC first and wait for it "
+                           "to finish; if it stops with an error, send that log instead.")
+    stale = stale_scan_message(report_path)
+    if stale:
+        raise RuntimeError(stale)
+    with open(report_path, "rb") as report_file:
+        raw = report_file.read(16 * 1024 * 1024 + 1)
+    if len(raw) > 16 * 1024 * 1024:
+        raise RuntimeError("The hardware report exceeded its bounded size. Run Check this PC again.")
+    res.report_sha256 = hashlib.sha256(raw).hexdigest()
+    res.hardware = json.loads(raw.decode("utf-8"))
+    if not isinstance(res.hardware, dict):
+        raise RuntimeError("The hardware report must contain a JSON object. Run Check this PC again.")
+    res.raw_hardware = copy.deepcopy(res.hardware)
+    if not os.path.isdir(acpi_dir) or not os.listdir(acpi_dir):
+        raise RuntimeError("Check this PC did not save the ACPI tables. Run Check this PC again (as administrator).")
+    res.acpi_fingerprints = report_mod.acpi_fingerprints(acpi_dir)
+
+
+def _finish_efi(o, out_dir, acpi_dir, policy, res, h, report, hw, cust, mv, smbios, prior_identity, machine_key, kit27,
+                apple_dir=None, notices_27=()):
+    """Everything done to the built EFI before it is validated: identity, policy, ACPI passes and the verified boot files."""
+    _keep_identity(out_dir, prior_identity, machine_key, h)
+    _identity_rom_pass(out_dir, prior_identity, h)
+    res.decisions = h.decisions  # the policy pass reads what was decided
+    res.policy_changes = policy_mod.apply(os.path.join(out_dir, "EFI", "OC", "config.plist"), res, policy)
+    if policy.legacy_target:
+        if legacy.converted(policy.legacy_target):
+            h.notices.extend(legacy.apply(
+                os.path.join(out_dir, "EFI", "OC", "config.plist"), policy.legacy_target, report,
+                lambda rule, before, after, why: res.policy_changes.append(
+                    {"rule": rule, "before": before, "after": after, "why": why})))
+            res.macos_version = f"{policy.legacy_target}.0.0"
+        legacy.write_marker(out_dir, policy.legacy_target)
+    from . import ocbinarydata  # noqa: PLC0415
+    res.policy_changes += ocbinarydata.apply(os.path.join(out_dir, "EFI", "OC", "config.plist"), h.notices)
+    _identity_and_continuity_notices(out_dir, hw, res.kexts, smbios, h)
+    community.apply_efi_drivers(os.path.join(out_dir, "EFI", "OC", "config.plist"), cust, mv, h.notices,
+                                lambda url: downloads.make_request(o.o.fetcher, url).read(),
+                                experimental=policy.experimental_drivers)
+    # 43 of 233 users' DSDTs are discarded whole by macOS's ACPICA (forward Scope targets in pass 1);
+    # ship the firmware table with those Scopes deferred so macOS gets a DSDT at all
+    from . import dsdt_pass1  # noqa: PLC0415
+    res.policy_changes += dsdt_pass1.apply(os.path.abspath(acpi_dir), out_dir)
+    # AMD laptops: the vendor SSDT's ALIB returns no value in macOS and the boot stops at PCI configuration
+    from . import acpi_shims  # noqa: PLC0415
+    res.policy_changes += acpi_shims.apply(os.path.abspath(acpi_dir), out_dir)
+    # wake sources the firmware leaves armed under macOS (GPRW/UPRW): the PC wakes the moment it sleeps
+    from . import acpi_sleep  # noqa: PLC0415
+    res.policy_changes += acpi_sleep.apply(os.path.abspath(acpi_dir), out_dir)
+    # firmware that lists its processors only as x2APIC (Arrow Lake): macOS counts none and stops silently
+    from . import madt  # noqa: PLC0415
+    res.policy_changes += madt.apply(os.path.abspath(acpi_dir), out_dir)
+    # more processor devices in the DSDT than the MADT enables (Arrow Lake HX laptops): hide the extra ones
+    from . import acpi_cpus  # noqa: PLC0415
+    res.policy_changes += acpi_cpus.apply(os.path.abspath(acpi_dir), out_dir)
+    if policy.utbmap:
+        from . import utbmap  # noqa: PLC0415
+        res.policy_changes += utbmap.apply(out_dir, policy.utbmap)
+    try:
+        from . import bootfix, stop_fingerprint  # noqa: PLC0415
+        res.stop_fingerprint = stop_fingerprint.record(os.path.abspath(acpi_dir), bootfix.read_logs(policy.boot_logs), res.hardware)
+    except Exception as e:  # noqa: BLE001 - a diagnostic never stops a build
+        res.stop_fingerprint = {"error": type(e).__name__}
+    res.policy_changes += policy_mod.legal_comments(os.path.join(out_dir, "EFI", "OC", "config.plist"))
+    if kit27 is not None:
+        res.policy_changes += v3_macos27.apply(out_dir, kit27, h.notices, res.raw_hardware, apple_dir=apple_dir)
+        h.notices.extend(notices_27)
+    # A fresh build left an OpenCore.efi that was not the verified release's: the boot files
+    # are written back from the verified zip before the check, and a file that STILL differs is being
+    # rewritten by something on the PC (the check names its hash and whether it looks quarantined).
+    restored = []
+    try:
+        restored = validate_mod.restore_release_components(out_dir)
+    except (validate_mod.ValidatorUnavailable, OSError) as e:
+        h.notices.append(f"Boot files could not be checked against the verified OpenCore zip before validation: {e}")
+    for r in restored:
+        if r.get("tool") == "nullmoth-opencore":
+            continue  # the fixed OpenCore.efi (hybrid-CPU and no-GOP boot fixes) replacing the release's, as planned
+        h.notices.append(f"{r['file']} was not the verified OpenCore release's ({r['found']}); written back from the verified zip.")
+    res.policy_changes += restored
+
+
+def _raise_if_invalid(res):
+    """Turn a failed validation into the error the user reads."""
+    if not res.validation.get("ok"):
+        ocv = res.validation.get("ocvalidate") or {}
+        why = (res.validation.get("error") or
+               f"ocvalidate issues={ocv.get('issues')} invariants={res.validation.get('invariants')}")
+        # a validator that fails without counting an issue could not check the config at all: say what it
+        # printed, instead of "issues=0", which read as nothing wrong
+        if not res.validation.get("error") and ocv.get("issues") == 0 and not res.validation.get("invariants"):
+            said = [l.strip() for l in (ocv.get("text") or "").splitlines() if l.strip()][-3:]
+            if said:
+                why += "\nOpenCore's validator said: " + " / ".join(said)
+        if res.validation.get("note"):
+            why += "\n" + res.validation["note"]
+        if any("differs from the verified OpenCore release" in str(x) for x in res.validation.get("invariants") or []):
+            why += ("\nThat file was written back from the verified OpenCore zip just before this check, so "
+                    "something on this PC rewrites it: look in the security software's quarantine or history for "
+                    "OpenCore files, exclude the 1401 folder under AppData\\Local\\NullMoth, and build again.")
+        raise RuntimeError("EFI failed validation: " + why)
+
+
+def _record_failure(res, e):
+    """Fill res.error and the bounded failure frames from the exception that stopped the build."""
+    res.error = f"{type(e).__name__}: {e}"
+    trace = e.__traceback__
+    while trace is not None and len(res.failure_frames) < 24:
+        filename = os.path.abspath(trace.tb_frame.f_code.co_filename)
+        try: relative = os.path.relpath(filename, REPO)
+        except ValueError: relative = '..'
+        source = relative.replace(os.sep, '/') if not relative.startswith('..' + os.sep) and relative != '..' else 'external'
+        if not re.fullmatch(r'[A-Za-z0-9_./-]{1,200}', source): source = 'external'
+        function = trace.tb_frame.f_code.co_name
+        if not re.fullmatch(r'[A-Za-z0-9_<>]{1,64}', function): function = 'unknown'
+        res.failure_frames.append({'source': source, 'line': trace.tb_lineno, 'function': function})
+        trace = trace.tb_next
+    # after every retry the engine said only "Could not download RTL812xLucy at this time".
+    m = re.match(r"Could not download (\S+)", str(e))
+    if m:
+        res.error += "\n" + network_help(f"github.com ({m.group(1)})")
+
+
 def build(report_path, acpi_dir, out_dir, policy=None, echo=False, download=True):
     """Report.json + ACPI dump -> OpenCore EFI in out_dir. download=False stops after planning (no network)."""
     policy = policy or Policy()
@@ -1081,47 +1344,23 @@ def build(report_path, acpi_dir, out_dir, policy=None, echo=False, download=True
     res = BuildResult(ok=False, out_dir=out_dir)
     h = None
     kit27 = None
+    apple_dir, notices_27 = None, []
     try:
         if policy.macos == v3_macos27.DARWIN:
             # The engine has no macOS 27: it builds the machine's macOS 26 EFI, and the v3 kit turns that into 27.
             kit27 = v3_macos27.require_kit(policy.v3_kit)
+            try:
+                apple_dir = v3_macos27.fetch_missing(kit27, policy.apple_fetched, policy.apple_work, notices_27)
+            except v3_macos27.KitError as e:
+                raise MacosNotOffered(str(e)) from e
             policy = dataclasses.replace(policy, macos="25")
         if legacy_off:
             raise RuntimeError(legacy_off)
         mod, utils_mod = _load_engine()
         h = Headless(utils_mod, policy, echo)
-        try:
-            netsupport.register()   # MediaTek Wi-Fi/BT device IDs + kexts upstream does not carry
-        except Exception as e:  # noqa: BLE001 - a networking add-on must never stop a build from starting
-            h.notices.append(f"MediaTek support not loaded: {type(e).__name__}: {e}")
-        try:
-            amd_rdna4.register()    # the RDNA 4 (RX 9070) community display driver, built and mirrored by us
-        except Exception as e:  # noqa: BLE001 - a GPU add-on must never stop a build from starting
-            h.notices.append(f"AMD RDNA 4 support not loaded: {type(e).__name__}: {e}")
-        try:
-            community.register()    # pinned community drivers for hardware the engine has none for (community.py)
-        except Exception as e:  # noqa: BLE001 - an add-on must never stop a build from starting
-            h.notices.append(f"Community drivers not loaded: {type(e).__name__}: {e}")
+        _register_addons(h)
         with h:
-            # Build ran with no Report.json and failed with a bare FileNotFoundError.
-            if not os.path.isfile(report_path):
-                raise RuntimeError("This PC has not been checked yet (no hardware report). Run Check this PC first and wait for it "
-                                   "to finish; if it stops with an error, send that log instead.")
-            stale = stale_scan_message(report_path)
-            if stale:
-                raise RuntimeError(stale)
-            with open(report_path, "rb") as report_file:
-                raw = report_file.read(16 * 1024 * 1024 + 1)
-            if len(raw) > 16 * 1024 * 1024:
-                raise RuntimeError("The hardware report exceeded its bounded size. Run Check this PC again.")
-            res.report_sha256 = hashlib.sha256(raw).hexdigest()
-            res.hardware = json.loads(raw.decode("utf-8"))
-            if not isinstance(res.hardware, dict):
-                raise RuntimeError("The hardware report must contain a JSON object. Run Check this PC again.")
-            res.raw_hardware = copy.deepcopy(res.hardware)
-            if not os.path.isdir(acpi_dir) or not os.listdir(acpi_dir):
-                raise RuntimeError("Check this PC did not save the ACPI tables. Run Check this PC again (as administrator).")
-            res.acpi_fingerprints = report_mod.acpi_fingerprints(acpi_dir)
+            _read_report(report_path, acpi_dir, res)
             # next to the scan: the DSDT and SSDTs for Send logs, so a failed build can be replayed with its real firmware tables
             try:
                 from . import acpi_bundle  # noqa: PLC0415
@@ -1175,77 +1414,9 @@ def build(report_path, acpi_dir, out_dir, policy=None, echo=False, download=True
                 own_virtualsmc.replace(out_dir, h.notices)   # VirtualSMC set built from source: more fan chips (own_virtualsmc.py)
                 # NullMoth's own EFI drivers that fit this PC, placed switched off (own_experimental.py)
                 own_experimental.place(out_dir, h.notices, nvidia=any(n.startswith(NVIDIA_NOTICE) for n in h.notices))
-                _keep_identity(out_dir, prior_identity, machine_key, h)
-                _identity_rom_pass(out_dir, prior_identity, h)
-                res.decisions = h.decisions  # the policy pass reads what was decided
-                res.policy_changes = policy_mod.apply(os.path.join(out_dir, "EFI", "OC", "config.plist"), res, policy)
-                if policy.legacy_target:
-                    if legacy.converted(policy.legacy_target):
-                        h.notices.extend(legacy.apply(
-                            os.path.join(out_dir, "EFI", "OC", "config.plist"), policy.legacy_target, report,
-                            lambda rule, before, after, why: res.policy_changes.append(
-                                {"rule": rule, "before": before, "after": after, "why": why})))
-                        res.macos_version = f"{policy.legacy_target}.0.0"
-                    legacy.write_marker(out_dir, policy.legacy_target)
-                from . import ocbinarydata  # noqa: PLC0415
-                res.policy_changes += ocbinarydata.apply(os.path.join(out_dir, "EFI", "OC", "config.plist"), h.notices)
-                _identity_and_continuity_notices(out_dir, hw, res.kexts, smbios, h)
-                community.apply_efi_drivers(os.path.join(out_dir, "EFI", "OC", "config.plist"), cust, mv, h.notices,
-                                            lambda url: downloads.make_request(o.o.fetcher, url).read(),
-                                            experimental=policy.experimental_drivers)
-                # 43 of 233 users' DSDTs are discarded whole by macOS's ACPICA (forward Scope targets in pass 1);
-                # ship the firmware table with those Scopes deferred so macOS gets a DSDT at all
-                from . import dsdt_pass1  # noqa: PLC0415
-                res.policy_changes += dsdt_pass1.apply(os.path.abspath(acpi_dir), out_dir)
-                # AMD laptops: the vendor SSDT's ALIB returns no value in macOS and the boot stops at PCI configuration
-                from . import acpi_shims  # noqa: PLC0415
-                res.policy_changes += acpi_shims.apply(os.path.abspath(acpi_dir), out_dir)
-                # firmware that lists its processors only as x2APIC (Arrow Lake): macOS counts none and stops silently
-                from . import madt  # noqa: PLC0415
-                res.policy_changes += madt.apply(os.path.abspath(acpi_dir), out_dir)
-                # more processor devices in the DSDT than the MADT enables (Arrow Lake HX laptops): hide the extra ones
-                from . import acpi_cpus  # noqa: PLC0415
-                res.policy_changes += acpi_cpus.apply(os.path.abspath(acpi_dir), out_dir)
-                if policy.utbmap:
-                    from . import utbmap  # noqa: PLC0415
-                    res.policy_changes += utbmap.apply(out_dir, policy.utbmap)
-                try:
-                    from . import bootfix, stop_fingerprint  # noqa: PLC0415
-                    res.stop_fingerprint = stop_fingerprint.record(os.path.abspath(acpi_dir), bootfix.read_logs(policy.boot_logs), res.hardware)
-                except Exception as e:  # noqa: BLE001 - a diagnostic never stops a build
-                    res.stop_fingerprint = {"error": type(e).__name__}
-                res.policy_changes += policy_mod.legal_comments(os.path.join(out_dir, "EFI", "OC", "config.plist"))
-                if kit27 is not None:
-                    res.policy_changes += v3_macos27.apply(out_dir, kit27, h.notices, res.raw_hardware)
-                # A fresh build left an OpenCore.efi that was not the verified release's: the boot files
-                # are written back from the verified zip before the check, and a file that STILL differs is being
-                # rewritten by something on the PC (the check names its hash and whether it looks quarantined).
-                restored = []
-                try:
-                    restored = validate_mod.restore_release_components(out_dir)
-                except (validate_mod.ValidatorUnavailable, OSError) as e:
-                    h.notices.append(f"Boot files could not be checked against the verified OpenCore zip before validation: {e}")
-                for r in restored:
-                    if r.get("tool") == "nullmoth-opencore":
-                        continue  # the fixed OpenCore.efi (hybrid-CPU and no-GOP boot fixes) replacing the release's, as planned
-                    h.notices.append(f"{r['file']} was not the verified OpenCore release's ({r['found']}); written back from the verified zip.")
-                res.policy_changes += restored
+                _finish_efi(o, out_dir, acpi_dir, policy, res, h, report, hw, cust, mv, smbios, prior_identity, machine_key, kit27, apple_dir, notices_27)
                 res.validation = validate_mod.validate(out_dir)
-                if not res.validation.get("ok"):
-                    ocv = res.validation.get("ocvalidate") or {}
-                    why = (res.validation.get("error") or
-                           f"ocvalidate issues={ocv.get('issues')} invariants={res.validation.get('invariants')}")
-                    # a validator that fails without counting an issue could not check the config at all: say what it
-                    # printed, instead of "issues=0", which read as nothing wrong
-                    if not res.validation.get("error") and ocv.get("issues") == 0 and not res.validation.get("invariants"):
-                        said = [l.strip() for l in (ocv.get("text") or "").splitlines() if l.strip()][-3:]
-                        if said:
-                            why += "\nOpenCore's validator said: " + " / ".join(said)
-                    if any("differs from the verified OpenCore release" in str(x) for x in res.validation.get("invariants") or []):
-                        why += ("\nThat file was written back from the verified OpenCore zip just before this check, so "
-                                "something on this PC rewrites it: look in the security software's quarantine or history for "
-                                "OpenCore files, exclude the 1401 folder under AppData\\Local\\NullMoth, and build again.")
-                    raise RuntimeError("EFI failed validation: " + why)
+                _raise_if_invalid(res)
             if kit27 is not None:
                 res.macos_version = v3_macos27.VERSION
             if download:
@@ -1253,22 +1424,7 @@ def build(report_path, acpi_dir, out_dir, policy=None, echo=False, download=True
                 machine_handoff.create(report_path, res)
             res.ok = True
     except Exception as e:  # reported to the caller in res.error
-        res.error = f"{type(e).__name__}: {e}"
-        trace = e.__traceback__
-        while trace is not None and len(res.failure_frames) < 24:
-            filename = os.path.abspath(trace.tb_frame.f_code.co_filename)
-            try: relative = os.path.relpath(filename, REPO)
-            except ValueError: relative = '..'
-            source = relative.replace(os.sep, '/') if not relative.startswith('..' + os.sep) and relative != '..' else 'external'
-            if not re.fullmatch(r'[A-Za-z0-9_./-]{1,200}', source): source = 'external'
-            function = trace.tb_frame.f_code.co_name
-            if not re.fullmatch(r'[A-Za-z0-9_<>]{1,64}', function): function = 'unknown'
-            res.failure_frames.append({'source': source, 'line': trace.tb_lineno, 'function': function})
-            trace = trace.tb_next
-        # after every retry the engine said only "Could not download RTL812xLucy at this time".
-        m = re.match(r"Could not download (\S+)", str(e))
-        if m:
-            res.error += "\n" + network_help(f"github.com ({m.group(1)})")
+        _record_failure(res, e)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     from . import scan_evidence  # noqa: PLC0415

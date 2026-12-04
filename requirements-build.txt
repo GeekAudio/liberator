@@ -1,0 +1,5 @@
+# Python packages the Windows build installs, pinned with hashes: pip install --require-hashes -r requirements-build.txt
+# (upstream/Hardware-Sniffer/requirements.txt names wmi with no version; that file is upstream's and stays unmodified.)
+wmi==1.5.1 \
+    --hash=sha256:1d6b085e5c445141c475476000b661f60fff1aaa19f76bf82b7abb92e0ff4942 \
+    --hash=sha256:b6a6be5711b1b6c8d55bda7a8befd75c48c12b770b9d227d31c1737dbf0d40a6

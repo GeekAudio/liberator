@@ -77,7 +77,7 @@ class SameListAsTheMacApp(unittest.TestCase):
         return re.findall(r"\b[0-9A-F]{4}\b", m.group(1))
 
     def test_the_swift_list_is_the_same(self):
-        ids = self.ids_in("mac/Sources/main.swift", r"static let xeIds: Set<String> = \[(.*?)\]")
+        ids = self.ids_in("mac/Sources/App+Scan.swift", r"static let xeIds: Set<String> = \[(.*?)\]")
         self.assertEqual(sorted(ids), sorted(intel_gpu.WHATEVERXE_IDS))
 
     def test_the_setup_script_list_is_the_same(self):
@@ -114,3 +114,25 @@ class BuildNotice(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RoutesInsteadOfDeadEnds(unittest.TestCase):
+    """IGP-I5: a family with no driver today names what is being done, and never promises acceleration."""
+    def notes_for(self, dev):
+        return intel_gpu.note("GPU", {"Device ID": "8086-" + dev})
+
+    def test_xe2_xe3_and_battlemage_say_in_progress(self):
+        for dev in ("64A0", "B080", "E20B"):
+            n = self.notes_for(dev)
+            self.assertIn("in progress", n, dev)
+            self.assertIn("no driver 1401 can offer", n, dev)   # still honest about today
+            self.assertNotIn("accelerated", n, dev)
+
+    def test_rocket_lake_names_the_missing_piece(self):
+        n = self.notes_for("4C8A")
+        self.assertIn("WhateverXe", n)
+        self.assertIn("its author has not added this GPU yet", n)
+        self.assertIn("display works through NullMoth's Intel display driver", n)
+
+    def test_a_whateverxe_gpu_keeps_its_own_text_and_gets_no_route_line(self):
+        self.assertNotIn("in progress", self.notes_for("A780"))

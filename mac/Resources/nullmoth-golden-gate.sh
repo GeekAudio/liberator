@@ -101,12 +101,13 @@ REPORT=""; KITTAG=""   # --report yes|no: the owner's answer about start reports
 # Every step's lines also go to one log on this macOS: a step that stopped can be read afterwards, Send logs takes
 # it, and the app shows its last line while a long step runs. Kept under 1 MB: past that the older half is dropped.
 STEPLOG=/Library/NullMoth/golden-gate/steps.log
-MODELGIVEN=""
+MODELGIVEN=""; HYBRID=0
 while [ $# -gt 0 ]; do case "$1" in
   --root) ROOT=${2:-}; shift;; --kit) KIT=${2:-}; shift;; --confirm) CONFIRM=1;; --kit-model) KITMODEL=1;;
   --bring-account) ACCOUNT=${2:-}; shift;; --size-gb) SIZE_GB=${2:-}; shift;;
   --report) REPORT=${2:-}; shift;; --startlog) STARTLOG=${2:-}; shift;; --kit-tag) KITTAG=${2:-}; shift;;
   --off) DRVOFF=${2:-}; shift;; --on) DRVON=${2:-}; shift;;
+  --hybrid-igpu) HYBRID=1;;   # opt-in only (B7B-10): see not_for_this. Nothing detects a hybrid laptop and turns this on.
   # test-hook-begin
   --macos-major) MAJOR=${2:-}; shift;; --gpu-id) GPUS="$GPUS ${2:-}"; GPUS_GIVEN=1; GPUS_ARG=1; shift;; --pci-tree) PCITREE=${2:-}; shift;; --accel-tree) ACCELTREE=${2:-}; shift;;
   --disk-free-gb) DISK_GB=${2:-}; shift;; --esp-free-kb) ESPFREE=${2:-}; shift;; --esp-backup) ESPBACKUP_GIVEN=${2:-}; shift;; --device-id) DEVIDS="$DEVIDS ${2:-}"; DEVIDS_GIVEN=1; shift;;
@@ -115,7 +116,14 @@ while [ $# -gt 0 ]; do case "$1" in
   --display) DISPLAYS="$DISPLAYS ${2:-}"; DISPLAYS_GIVEN=1; shift;; --apple-id) APPLEIDS="$APPLEIDS ${2:-}"; APPLEIDS_GIVEN=1; shift;;
   # test-hook-end
   *) echo "STOP unknown option $1"; echo "RESULT stop"; exit 2;; esac; shift; done
-step() { echo "STEP $*"; }; ok() { echo "OK $*"; }; note() { echo "NOTE $*"; }
+# >>> common.sh progress
+step() { echo "STEP $*"; }
+ok()   { echo "OK   $*"; }
+note() { echo "NOTE $*"; }
+# A refusal that is the running macOS's doing (a system tool is missing or cannot do what is needed) ends with code 3
+# and one line starting "SYSTEM:".
+system_stop() { echo "SYSTEM: $*"; echo "RESULT system"; exit 3; }
+# <<< common.sh progress
 # The owner's answer about start reports is carried onto the macOS 27 data volume ($1) with the kit's release tag. The
 # reporter there (the kit's start-report.sh) collects and sends nothing without the consent file, so "no" and no answer
 # both leave macOS 27 silent, and a later "no" takes an earlier "yes" back.
@@ -164,7 +172,9 @@ step_log() {     # from here on everything this step prints is also appended to 
 case "$STEP" in status|downloads|'') ;; *) step_log;; esac
 PRIV=""
 trap '[ -z "$PRIV" ] || rm -rf "$PRIV"; case "$STEP" in installer|collections|downloads|clear-downloads|remove) type dl_record >/dev/null 2>&1 && dl_record;; esac' EXIT
+# >>> common.sh stopplain
 stop() { echo "STOP $*"; echo "RESULT stop"; exit 1; }
+# <<< common.sh stopplain
 # The only owner a trusted file may have: root.
 # test-hook-begin
 # In this source only: when the script is itself not running as root it has no rights to lend, and the user running
@@ -206,8 +216,9 @@ ro_mount() {
   "${TOOLS:+$TOOLS}/usr/sbin/diskutil" info / 2>/dev/null | awk -F: '$1 ~ /^ *Volume Read-Only$/ { f = ($2 ~ /^ *Yes/) } END { exit !f }'
 }
 chain_trusted() {  # $1 and every folder above it, up to /
-  local d; d=$(cd "$1" 2>/dev/null && pwd -P) || return 1
+  local d depth=0; d=$(cd "$1" 2>/dev/null && pwd -P) || return 1
   while :; do
+    depth=$((depth + 1)); [ "$depth" -le 64 ] || return 1   # a path is never this deep; never loop on a path that does not reach /
     owner_ok "$(stat -f %u "$d" 2>/dev/null)" || return 1
     case "$(stat -f %Lp "$d" 2>/dev/null)" in ''|*[2367]|*[2367]?) ro_mount "$d" || return 1;; esac
     [ "$d" = / ] && break; d=$(dirname "$d"); done
@@ -223,20 +234,28 @@ pex() { local v; v=$(plutil -extract "$1" raw -o - "$2" 2>/dev/null) || return 1
 kv() { pex "$1" "$KIT/$MANIFEST"; return 0; }      # one value of the kit's manifest (empty when absent)
 khas() { plutil -extract "$1" raw -o - "$KIT/$MANIFEST" >/dev/null 2>&1; }
 kit_ok() {
-  [ -n "$KIT" ] && [ -f "$KIT/$MANIFEST" ] && [ "$(kv darwin)" = 27 ] || return 1
+  # KIT_WHY names the first thing wrong, so a kit that is installed but not whole is not reported as "not public".
+  KIT_WHY=""
+  [ -n "$KIT" ] && [ -f "$KIT/$MANIFEST" ] || { KIT_WHY="the kit has no $MANIFEST"; return 1; }
+  [ "$(kv darwin)" = 27 ] || { KIT_WHY="the kit's $MANIFEST is not for macOS 27 (darwin '$(kv darwin)')"; return 1; }
   local n i name
-  n=$(kv kexts) || return 1
-  case "$n" in ''|*[!0-9]*|0) return 1;; esac
+  n=$(kv kexts) || { KIT_WHY="the kit's $MANIFEST has no driver list"; return 1; }
+  case "$n" in ''|*[!0-9]*|0) KIT_WHY="the kit's $MANIFEST lists no drivers"; return 1;; esac
   i=0; while [ "$i" -lt "$n" ]; do
     name=$(kv kexts.$i.name)
-    printf '%s' "$name" | grep -Eq '^[A-Za-z0-9_.+-]{1,96}\.kext$' || return 1
-    [ -f "$KIT/Kexts/$name/Contents/Info.plist" ] || return 1
+    printf '%s' "$name" | grep -Eq '^[A-Za-z0-9_.+-]{1,96}\.kext$' || { KIT_WHY="the kit lists a driver with an unusable name"; return 1; }
+    [ -f "$KIT/Kexts/$name/Contents/Info.plist" ] || { KIT_WHY="the kit lists $name but does not hold it"; return 1; }
     i=$((i + 1)); done
   # -v is required: without it macOS 27.2 stops at the graphical progress screen on these PCs
-  n=$(kv boot_args) || return 1; i=0; local seen=0
-  case "$n" in ''|*[!0-9]*) return 1;; esac
+  n=$(kv boot_args) || { KIT_WHY="the kit's $MANIFEST has no boot arguments"; return 1; }; i=0; local seen=0
+  case "$n" in ''|*[!0-9]*) KIT_WHY="the kit's boot argument count is not a number"; return 1;; esac
   while [ "$i" -lt "$n" ]; do [ "$(kv boot_args.$i)" = "-v" ] && seen=1; i=$((i + 1)); done
-  [ $seen = 1 ]
+  [ $seen = 1 ] || { KIT_WHY="the kit's boot arguments do not include -v"; return 1; }
+}
+kit_refusal() {  # the stop text: the plain "not offered" only when there is no kit at all
+  if [ -n "$KIT" ] && [ -f "$KIT/$MANIFEST" ] && [ -n "${KIT_WHY:-}" ]; then
+    printf '%s' "macOS 27 is not offered by this build of 1401: the v3 kit is installed but unusable ($KIT_WHY)."
+  else printf '%s' "$NOT_OFFERED"; fi
 }
 
 case "$STEP" in preflight|stage|activate|rollback|cancel|installer|collections|finish|local|status|laid|kit-current|refresh|drivers|downloads|clear-downloads|remove) ;;
@@ -264,7 +283,7 @@ use_kit() {      # trust the kit by owner and place, then work only from a priva
   cp -R "$KIT" "$PRIV/kit" || stop "could not copy the kit. Nothing was changed"
   KIT="$PRIV/kit"
   tree_trusted "$KIT" || stop "the private copy of the v3 kit did not come out as it must. Nothing was changed"
-  kit_ok || stop "$NOT_OFFERED Nothing was changed"
+  kit_ok || stop "$(kit_refusal) Nothing was changed"
   kit_allowed
 }
 case "$STEP" in rollback|cancel|status|laid|downloads|clear-downloads|remove) ;; *) use_kit;; esac
@@ -446,6 +465,7 @@ gpu_kinds() {
     case "$(upper "$d")" in 10DE:*) nv=1;; 8086:*) intel=1;; 1002:*) amd=$((amd + 1));; esac
   done
   HASDGPU=$nv; HASIGPU=$intel
+  # shellcheck disable=SC2034 # assigned on purpose (a read field that is skipped, or a value kept for the log)
   [ $amd -eq 0 ] || HASIGPU=1
   if [ $amd -ge 2 ] || { [ $amd -eq 1 ] && [ $intel = 1 ]; }; then HASDGPU=1; fi
 }
@@ -547,6 +567,7 @@ free_kb() { df -k "$1" 2>/dev/null | awk 'NR==2 {print $4}'; }
 esp_free_kb() { case "$ESPFREE" in ''|*[!0-9]*) free_kb "$ROOT";; *) echo "$ESPFREE";; esac; }   # --esp-free-kb: a test's stand-in
 esp_old_logs() {   # every OpenCore start-up log but the three newest; the names carry the date, so they sort by age
   local all n
+  # shellcheck disable=SC2010 # these names are our own fixed file names, never user input
   all=$(ls -1 "$ROOT" 2>/dev/null | grep -E '^opencore-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}\.txt$' | sort)
   n=$(printf '%s\n' "$all" | grep -c .); [ "$n" -gt 3 ] || return 0
   printf '%s\n' "$all" | head -n $((n - 3))
@@ -567,6 +588,11 @@ EOT
 # only then is it taken off the partition. Stops at the first one that does not copy whole, which stays where it is.
 ESPBACKUP=${ESPBACKUP_GIVEN:-/Library/NullMoth/backups/esp}   # --esp-backup: a test's stand-in
 esp_listing() { ( cd "$1" 2>/dev/null && find . -type f ! -name '._*' -exec stat -f '%z %N' {} + | sort ); }
+esp_backups_kb() {     # KB of earlier startup-file backups esp_move_backups could move off the startup partition
+  local b all=0
+  for b in "$EFI"/NullMoth-backups/OC-*; do [ -d "$b" ] && [ ! -L "$b" ] && all=$((all + $(du -sk "$b" | awk '{print $1}'))); done
+  echo "$all"
+}
 esp_move_backups() {   # $1 = KB wanted free; prints the KB moved
   local need=$1 moved=0 b n kb fr all=0
   [ -n "$ESPBACKUP" ] && [ ! -L "$ESPBACKUP" ] || { echo 0; return 0; }
@@ -580,8 +606,8 @@ esp_move_backups() {   # $1 = KB wanted free; prints the KB moved
     n=${b##*/}; kb=$(du -sk "$b" | awk '{print $1}')
     mkdir -p "$ESPBACKUP" && chmod 755 "$ESPBACKUP" || break
     [ ! -e "$ESPBACKUP/$n" ] || break
-    cp -R "$b" "$ESPBACKUP/$n" 2>/dev/null || { rm -rf "$ESPBACKUP/$n"; break; }
-    [ "$(esp_listing "$b")" = "$(esp_listing "$ESPBACKUP/$n")" ] || { rm -rf "$ESPBACKUP/$n"; break; }
+    cp -R "$b" "$ESPBACKUP/$n" 2>/dev/null || { rm -rf "${ESPBACKUP:?}/$n"; break; }
+    [ "$(esp_listing "$b")" = "$(esp_listing "$ESPBACKUP/$n")" ] || { rm -rf "${ESPBACKUP:?}/$n"; break; }
     rm -rf "$b" || break
     moved=$((moved + kb))
   done <<EOT
@@ -757,17 +783,17 @@ kc_refresh() {
     | awk '/APFS Volume Disk \(Role\)/ && /\(Preboot\)/ {for (i=1;i<=NF;i++) if ($i ~ /^disk[0-9]+s[0-9]+$/) {print $i; exit}}')
   [ -n "$prev" ] || { WHY="the macOS 27 container has no Preboot volume"; return 1; }
   pmp=$(vfield "$("$DISKUTIL" info -plist "$prev" 2>/dev/null)" MountPoint)
-  if [ -z "$pmp" ]; then pmp=$(mktemp -d /private/var/tmp/gg-preboot.XXXXXX) && mount -t apfs -o nobrowse "/dev/$prev" "$pmp" || { WHY="could not mount Preboot ($prev)"; return 1; }; mounted=$pmp; fi
+  if [ -z "$pmp" ]; then pmp=$(mktemp -d /private/var/tmp/gg-preboot.XXXXXX) && mount -t apfs -o nobrowse "/dev/$prev" "$pmp" || { [ -z "$pmp" ] || rmdir "$pmp"; WHY="could not mount Preboot ($prev)"; return 1; }; mounted=$pmp; fi
   g="$pmp/$grp/boot/System/Library/KernelCollections"
-  [ -d "$g" ] && [ ! -L "$g" ] && [ ! -L "$pmp/$grp" ] || { [ -z "$mounted" ] || umount "$mounted"; WHY="Preboot has no boot folder for the macOS 27 group $grp"; return 1; }
+  [ -d "$g" ] && [ ! -L "$g" ] && [ ! -L "$pmp/$grp" ] || { [ -z "$mounted" ] || { umount "$mounted"; rmdir "$mounted"; }; WHY="Preboot has no boot folder for the macOS 27 group $grp"; return 1; }
   for k in BootKernelExtensions.kc SystemKernelExtensions.kc; do
-    [ ! -L "$SYS/System/Library/KernelCollections/$k" ] && [ ! -L "$g/$k" ] || { [ -z "$mounted" ] || umount "$mounted"; WHY="a kernel collection on macOS 27 is a symbolic link"; return 1; }
+    [ ! -L "$SYS/System/Library/KernelCollections/$k" ] && [ ! -L "$g/$k" ] || { [ -z "$mounted" ] || { umount "$mounted"; rmdir "$mounted"; }; WHY="a kernel collection on macOS 27 is a symbolic link"; return 1; }
     cp -p "$KCWORK/$k" "$SYS/System/Library/KernelCollections/$k.new" && mv -f "$SYS/System/Library/KernelCollections/$k.new" "$SYS/System/Library/KernelCollections/$k" \
       && cmp -s "$KCWORK/$k" "$SYS/System/Library/KernelCollections/$k" \
       && cp -p "$KCWORK/$k" "$g/$k.new" && mv -f "$g/$k.new" "$g/$k" && cmp -s "$KCWORK/$k" "$g/$k" \
-      || { [ -z "$mounted" ] || umount "$mounted"; WHY="could not place $k on macOS 27"; return 1; }
+      || { [ -z "$mounted" ] || { umount "$mounted"; rmdir "$mounted"; }; WHY="could not place $k on macOS 27"; return 1; }
   done
-  [ -z "$mounted" ] || umount "$mounted"
+  [ -z "$mounted" ] || { umount "$mounted"; rmdir "$mounted"; }   # rmdir removes only the empty mount folder
   ok "this kit's kernel collections are on macOS 27 and its Preboot folder"
 }
 # The two macOS 27 volumes must keep file owners. A volume can be mounted with owners ignored (macOS does that to a
@@ -884,7 +910,7 @@ builtin_devices() {
 }
 bundle_at() { local b; b=$(cget "Kernel.Add.$1.BundlePath") || return 1; echo "${b##*/}"; }
 # The name of one kernel patch of the config being written: a digest of what OpenCore matches on. The kit's maker
-# computes the same digest (tools/kernel_patches_27.py mark): the fields joined with '|', data as base64, numbers in
+# computes the same digest (tools/build/kernel_patches_27.py mark): the fields joined with '|', data as base64, numbers in
 # decimal, an absent field empty. What the patch writes is not part of it: one patch carries the user's own core count.
 patch_mark() {
   local k out=""
@@ -935,6 +961,7 @@ stage_path() {
   for d in $DISPLAYS; do d=$(upper "$d")
     case "$d" in 1002:*|8086:*) ;; 10DE:*) printf '%s\n' $APPLEIDS | grep -qx "$d" || continue;; *) continue;; esac   # NVIDIA only when a Tahoe driver here runs it
     if printf '%s\n' $APPLEIDS | tr '[:lower:]' '[:upper:]' | grep -qx "$d"; then GFX=apple; return 0; fi
+    # shellcheck disable=SC2209 # the value is the command name itself, not its output
     [ -n "$GFX" ] || GFX=test
   done
   # On macOS 27 itself (the local step) the Tahoe drivers this Mac runs on were linked into its auxiliary collection,
@@ -955,6 +982,10 @@ not_for_this() {
   # the AMD/Intel driver's take-the-screen arguments belong to the built-in graphics path only: on an NVIDIA PC (or a
   # Mac on Apple's drivers) they would hand a working iGPU's outputs to a test driver
   [ "$GFX" = test ] || { in_kit_list only.test "$1" && return 0; }
+  # The built-in graphics driver (only.igpu) is not staged on an NVIDIA PC. A hybrid laptop that asked for it
+  # (--hybrid-igpu, never chosen by detection) keeps it, and still leaves out the take-the-screen arguments above, so
+  # the NVIDIA card keeps the console. UNVERIFIED on hardware; who owns the panel (iGPU-wired or muxed) is the owner's call.
+  [ "$GFX" != nvidia ] || [ "$HYBRID" = 1 ] || { in_kit_list only.igpu "$1" && return 0; }
   [ "$EFIKIND" = mac ] && in_kit_list only.pc "$1" && return 0
   # the Mac Pro (Late 2013) arguments give its PCIe switch the bus numbers Tahoe uses; on any other machine they
   # would renumber buses that are already right
@@ -1043,6 +1074,59 @@ drv_log() {   # one dated line in the drivers log on the startup partition; the 
   [ ! -L "$f" ] || return 0
   printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$f" 2>/dev/null && tail -n 200 "$f" > "$f.tmp" 2>/dev/null && mv -f "$f.tmp" "$f"
 }
+# The older Broadcom Wi-Fi cards (AirPortBrcmNIC) need the older IO80211 and IOSkywalk families, and macOS 27 has its
+# own families of those names, so the old stack cannot load there as it is. When this machine's own macOS 26 setup loads
+# all three of the old kexts, the kit's nmwifirename makes renamed copies of them (same-length class prefixes, machine
+# code checked unchanged) and they are added for macOS 27 only. Nothing of Apple's is in the kit: the copies are made
+# here from this machine's own files. Measured: from a Mac Pro 6,1's own macOS 26 kexts the copies are byte-equal to
+# the ones it runs with working Wi-Fi on 27.2. Part of the stack: left alone, with a note. None of it: nothing happens.
+# One real-time clock driver. A Mac (or a PC) that already starts macOS 27 with AppleRTC (an earlier kit put it there;
+# the kit no longer carries it) keeps it, and this kit's own NMXRTC is left out: two clocks fight over the same chip.
+# Measured on a Mac Pro 6,1 updating to Beta 8: both loaded when this rule was only in the PC builder.
+one_clock() {     # $1 = the OC folder being made (its config is $AC)
+  local a n i
+  AC="$1/config.plist"
+  a=$(index_of AppleRTC.kext) || return 0
+  [ "$(cget "Kernel.Add.$a.Enabled")" = true ] || return 0
+  case "$(cget "Kernel.Add.$a.MaxKernel")" in ''|2[7-9]*|[3-9]*) ;; *) return 0;; esac
+  n=$(index_of NMXRTC.kext) || return 0
+  plutil -replace "Kernel.Add.$n.Enabled" -bool false "$AC" || { bad "could not leave NMXRTC out"; return 1; }
+  note "kept this machine's AppleRTC; NullMoth's clock driver (NMXRTC) is left out so only one clock runs"
+}
+legacy_wifi() {   # $1 = the Kexts folder of the copy being changed
+  local kd=$1 s i have=0 tool="$KIT/driver_apple/nmwifirename" tmp pair b e n
+  for s in IOSkywalkFamily.kext IO80211FamilyLegacy.kext AirPortBrcmNIC-Tahoe.kext; do
+    i=$(index_of "$s") || i=""
+    [ -n "$i" ] && [ "$(cget "Kernel.Add.$i.Enabled")" = true ] && [ -d "$kd/$s" ] && have=$((have + 1))
+  done
+  [ "$have" = 0 ] && return 0
+  if [ "$have" != 3 ]; then
+    note "older Broadcom Wi-Fi: this setup loads only part of its stack; the macOS 27 copies need all three, so Wi-Fi on that card is left as it is"
+    return 0
+  fi
+  [ -x "$tool" ] || { bad "the kit has no nmwifirename for the older Broadcom Wi-Fi"; return 1; }
+  tmp=$(mktemp -d -t 1401-nmwifi) || { bad "could not make a folder for the Wi-Fi copies"; return 1; }
+  cp -R "$kd/IOSkywalkFamily.kext" "$tmp/NMSkywalkFamily.kext" && cp -R "$kd/IO80211FamilyLegacy.kext" "$tmp/NM80211FamilyLegacy.kext" \
+    && cp -R "$kd/AirPortBrcmNIC-Tahoe.kext" "$tmp/NMAirPortBrcmNIC.kext" && rm -rf "$tmp/NM80211FamilyLegacy.kext/Contents/PlugIns" \
+    || { rm -rf "$tmp"; bad "could not copy the older Broadcom Wi-Fi kexts"; return 1; }
+  # the old family's own copy of the card driver (its PlugIns) stays out: the card driver goes in on its own
+  if ! "$tool" "$tmp/NMSkywalkFamily.kext" "$tmp/NM80211FamilyLegacy.kext" "$tmp/NMAirPortBrcmNIC.kext" \
+      --id com.apple.iokit.IOSkywalkFamily=com.apple.iokit.NMSkywalkFamily >"$tmp/log" 2>&1; then
+    WHY="the older Broadcom Wi-Fi could not be made for macOS 27: $(tail -1 "$tmp/log")"; rm -rf "$tmp"; return 1
+  fi
+  for pair in NMSkywalkFamily:IOSkywalkFamily NM80211FamilyLegacy:IO80211FamilyLegacy NMAirPortBrcmNIC:AirPortBrcmNIC; do
+    b=${pair%%:*}.kext; e=${pair#*:}
+    [ -f "$tmp/$b/Contents/MacOS/$e" ] || { rm -rf "$tmp"; bad "the Wi-Fi rename left no $e in $b"; return 1; }
+    rm -rf "${kd:?}/$b"; cp -R "$tmp/$b" "$kd/$b" || { rm -rf "$tmp"; bad "could not place $b"; return 1; }
+    if ! index_of "$b" >/dev/null; then
+      n=$(cget Kernel.Add)
+      plutil -insert "Kernel.Add.$n" -json "{\"Arch\":\"x86_64\",\"BundlePath\":\"$b\",\"Comment\":\"renamed-legacy-wifi\",\"Enabled\":true,\"ExecutablePath\":\"Contents/MacOS/$e\",\"MaxKernel\":\"\",\"MinKernel\":\"27.0.0\",\"PlistPath\":\"Contents/Info.plist\"}" "$AC" \
+        || { rm -rf "$tmp"; bad "could not add $b"; return 1; }
+    fi
+  done
+  rm -rf "$tmp"
+  note "older Broadcom Wi-Fi: renamed copies of this machine's own macOS 26 Wi-Fi kexts added for macOS 27"
+}
 apply_kit() {    # $1 = the OC folder to change
   local oc=$1 n i name when pos idx have p m li j key type val parent args a added s0 u0 hex fresh k b cid c ixml capids=""
   AC="$oc/config.plist"; local kd="$oc/Kexts"
@@ -1062,7 +1146,7 @@ apply_kit() {    # $1 = the OC folder to change
         for a in $DEVIDS; do case "$(upper "$a")" in "$p"*) have=1;; esac; done; j=$((j + 1)); done
       [ $have = 1 ] || { i=$((i + 1)); continue; }
     fi
-    rm -rf "$kd/$name"; cp -R "$KIT/Kexts/$name" "$kd/$name" || { bad "could not copy $name"; return 1; }
+    rm -rf "${kd:?}/$name"; cp -R "$KIT/Kexts/$name" "$kd/$name" || { bad "could not copy $name"; return 1; }
     if [ -n "$idx" ]; then
       plutil -replace "Kernel.Add.$idx.Enabled" -bool true "$AC" || { bad "could not change $name"; return 1; }
       safe "$(kv kexts.$i.min_kernel)" && safe "$(kv kexts.$i.max_kernel)" && safe "$(kv kexts.$i.executable)" || { bad "$name has a field 1401 will not write"; return 1; }
@@ -1400,9 +1484,12 @@ EOF
       fi
       i=$((i + 1)); done
   fi
+  legacy_wifi "$kd" || return 1
   builtin_devices || return 1
   plutil -lint "$AC" >/dev/null || { bad "the changed config is not a valid property list"; return 1; }
 }
+
+main() {
 
 case "$STEP" in
 status)
@@ -1430,6 +1517,7 @@ preflight)
     for d in $DISPLAYS; do d=$(upper "$d")
       case "$d" in 1002:*|8086:*) ;; 10DE:*) printf '%s\n' $APPLEIDS | grep -qx "$d" || continue;; *) continue;; esac   # NVIDIA only when a Tahoe driver here runs it
       if printf '%s\n' $APPLEIDS | tr '[:lower:]' '[:upper:]' | grep -qx "$d"; then GFX=apple; CHIP=$d; break; fi
+      # shellcheck disable=SC2209 # the value is the command name itself, not its output
       [ -n "$GFX" ] || { GFX=test; CHIP=$d; }
     done
     case "$GFX" in
@@ -1534,15 +1622,17 @@ stage)
   need=$(stage_need_kb); free=$(esp_free_kb)
   if [ -n "$free" ] && [ "$free" -lt "$need" ]; then
     gain=$(esp_old_logs_kb)
-    if [ "$gain" -gt 0 ] && [ $((free + gain)) -ge "$need" ]; then
+    # the logs go when they and the backups that can be moved make the room together (each alone may not)
+    if [ "$gain" -gt 0 ] && [ $((free + gain + $(esp_backups_kb))) -ge "$need" ]; then
       esp_remove_old_logs; note "removed old OpenCore start-up logs from the startup partition ($((gain / 1024)) MB); the three newest are kept"
-      case "$ESPFREE" in ''|*[!0-9]*) free=$(free_kb "$ROOT");; *) free=$((free + gain));; esac
+      # a given free figure (tests) moves with what was freed, so the next room check reads the same number
+      case "$ESPFREE" in ''|*[!0-9]*) free=$(free_kb "$ROOT");; *) free=$((free + gain)); ESPFREE=$free;; esac
     fi
   fi
   [ -n "$free" ] && [ "$free" -ge "$need" ] || stop "the startup partition (the small EFI partition OpenCore starts from, $ROOT - not the disk macOS is on) has $(( ${free:-0} / 1024 )) MB free and the macOS 27 copy needs $((need / 1024)) MB. Nothing was changed"
   # the copy is changed in a scratch folder and moved into place in one rename, so a stopped run leaves no half-made folder
   SCR="$EFI/.golden-gate-scratch"; rm -rf "$SCR"
-  undo() { rm -rf "$SCR" "$EFI/$STAGED" "$ROOT/$DRIVER"; }
+  undo() { rm -rf "$SCR" "${EFI:?}/$STAGED" "${ROOT:?}/$DRIVER"; }
   mkdir "$SCR" && cp -R "$EFI/OC" "$SCR/OC" || { undo; stop "could not copy the startup files. EFI/OC is unchanged"; }
   stage_path
   apply_kit "$SCR/OC" || { undo; stop "the macOS 27 startup files could not be staged ($WHY). EFI/OC is unchanged"; }
@@ -1551,7 +1641,7 @@ stage)
   # Neither package is copied to the startup partition: finish runs both from the private copy of the kit and never
   # from this partition, and the driver package (several hundred MB) is larger than a startup partition has room for.
   # An older 1401 left a copy at NullMoth-v3; it is removed.
-  rm -rf "$ROOT/$DRIVER"
+  rm -rf "${ROOT:?}/$DRIVER"
   DNOTE="not in the kit: finish will refuse until the kit carries a driver package"; DINST=""
   ddir=$(kv driver.dir); dinst=$(kv driver.installer)
   if [ -n "$ddir" ] && [ -n "$dinst" ]; then
@@ -1707,7 +1797,7 @@ rollback|cancel|remove)
   fi
   if [ "$STEP" != rollback ] && [ "$ST" = staged ]; then
     step "Removing the staged macOS 27 files"
-    rm -rf "$EFI/$STAGED" "$ROOT/$DRIVER" && rm -f "$EFI/$STATE" || stop "could not remove the staged files"
+    rm -rf "${EFI:?}/$STAGED" "${ROOT:?}/$DRIVER" && rm -f "$EFI/$STATE" || stop "could not remove the staged files"
     ok "Golden Gate cancelled: the startup partition is as it was"
   elif [ "$STEP" != rollback ]; then ok "Golden Gate was not started on this partition - nothing to cancel"; fi
   [ "$STEP" = remove ] || { echo "RESULT ok"; exit 0; }
@@ -1729,7 +1819,7 @@ rollback|cancel|remove)
   done
   # the folder Preboot holds for that volume group, never the running system's
   case "$grp" in ????????-????-????-????-????????????)
-    if [ "$(upper "$grp")" != "$(upper "${rootg:-x}")" ] && [ -d "$PREBOOT/$grp" ] && [ ! -L "$PREBOOT/$grp" ]; then rm -rf "$PREBOOT/$grp" || note "the Preboot folder of the removed system could not be removed; it is unused"; fi;; esac
+    if [ "$(upper "$grp")" != "$(upper "${rootg:-x}")" ] && [ -d "$PREBOOT/$grp" ] && [ ! -L "$PREBOOT/$grp" ]; then rm -rf "${PREBOOT:?}/$grp" || note "the Preboot folder of the removed system could not be removed; it is unused"; fi;; esac
   rm -f "$GGDIR/macos27-volumes" "$LAYWORK/volumes.created" "$LAYWORK/volumes.complete"
   if [ -n "$found" ]; then ok "macOS 27 and its volumes are removed. The macOS you use now was not touched"
   else ok "the recorded macOS 27 volumes were already gone; their record is removed"; fi
@@ -1756,27 +1846,36 @@ refresh)
   state_or_stop
   [ "$ST" = active ] || stop "this Mac does not start from the macOS 27 startup files (state: $ST), so there is nothing to renew. Nothing was changed"
   have=$(pex kit_md5 "$EFI/$STATE"); want=$(kit_id)
-  if [ -n "$want" ] && [ "$have" = "$want" ]; then ok "the macOS 27 startup files are already this kit's"; echo "RESULT ok"; exit 0; fi
+  if [ -n "$want" ] && [ "$have" = "$want" ]; then
+    # files from an earlier run of this kit still get the one-clock rule (a run before the rule left both clocks on)
+    cp -p "$EFI/OC/config.plist" "$EFI/OC/config.plist.nmclock" || stop "could not keep a copy of the startup settings. Nothing was changed"
+    one_clock "$EFI/OC" || { cp -p "$EFI/OC/config.plist.nmclock" "$EFI/OC/config.plist"; rm -f "$EFI/OC/config.plist.nmclock"; stop "the clock driver could not be chosen. The startup settings are as they were"; }
+    rm -f "$EFI/OC/config.plist.nmclock"
+    ok "the macOS 27 startup files are already this kit's"; echo "RESULT ok"; exit 0
+  fi
   step "Making the macOS 27 startup files again from this kit"
   C="$EFI/$KEPT/config.plist"
   startup_ok || stop "the macOS 26 startup files kept at EFI/$KEPT are not a whole OpenCore config. Nothing was changed"
   need=$(stage_need_kb); free=$(esp_free_kb)
   if [ -n "$free" ] && [ "$free" -lt "$need" ]; then
     gain=$(esp_old_logs_kb)
-    if [ "$gain" -gt 0 ] && [ $((free + gain)) -ge "$need" ]; then
+    # the logs go when they and the backups that can be moved make the room together (each alone may not)
+    if [ "$gain" -gt 0 ] && [ $((free + gain + $(esp_backups_kb))) -ge "$need" ]; then
       esp_remove_old_logs; note "removed old OpenCore start-up logs from the startup partition ($((gain / 1024)) MB); the three newest are kept"
-      case "$ESPFREE" in ''|*[!0-9]*) free=$(free_kb "$ROOT");; *) free=$((free + gain));; esac
+      # a given free figure (tests) moves with what was freed, so the next room check reads the same number
+      case "$ESPFREE" in ''|*[!0-9]*) free=$(free_kb "$ROOT");; *) free=$((free + gain)); ESPFREE=$free;; esac
     fi
   fi
   if [ -n "$free" ] && [ "$free" -lt "$need" ]; then
     gain=$(esp_move_backups "$need")
     if [ "${gain:-0}" -gt 0 ]; then
       note "moved earlier backups of the startup files off the startup partition to $ESPBACKUP on this Mac's disk ($((gain / 1024)) MB)"
-      case "$ESPFREE" in ''|*[!0-9]*) free=$(free_kb "$ROOT");; *) free=$((free + gain));; esac
+      # a given free figure (tests) moves with what was freed, so the next room check reads the same number
+      case "$ESPFREE" in ''|*[!0-9]*) free=$(free_kb "$ROOT");; *) free=$((free + gain)); ESPFREE=$free;; esac
     fi
   fi
   [ -n "$free" ] && [ "$free" -ge "$need" ] || stop "the startup partition (the small EFI partition OpenCore starts from, $ROOT - not the disk macOS is on) has $(( ${free:-0} / 1024 )) MB free and the new macOS 27 copy needs $((need / 1024)) MB. Nothing was changed"
-  SCR="$EFI/.golden-gate-scratch"; rm -rf "$SCR" "$EFI/$RENEWED"
+  SCR="$EFI/.golden-gate-scratch"; rm -rf "$SCR" "${EFI:?}/$RENEWED"
   mkdir "$SCR" && cp -R "$EFI/$KEPT" "$SCR/OC" || { rm -rf "$SCR"; stop "could not copy the startup files. EFI/OC is unchanged"; }
   stage_path
   # The kind of machine (battery, graphics) is read from macOS 15 or 26. From macOS 27 it is not read again:
@@ -1790,6 +1889,7 @@ refresh)
   [ "$GFX" = nvidia ] || { [ "$GFX" = apple ] && is_mac_efi; } || from_ok || { rm -rf "$SCR"; stop "on this PC's graphics the startup files are renewed from macOS 26: start macOS 26 and update there. Nothing was changed"; }
   apply_kit "$SCR/OC" || { rm -rf "$SCR"; stop "the macOS 27 startup files could not be made again ($WHY). EFI/OC is unchanged"; }
   carry_user_startup "$EFI/OC/config.plist" "$SCR/OC" || { rm -rf "$SCR"; stop "the user's own startup additions could not be carried over. EFI/OC is unchanged"; }
+  one_clock "$SCR/OC" || { rm -rf "$SCR"; stop "the clock driver could not be chosen ($WHY). EFI/OC is unchanged"; }
   # A real Mac keeps the platform driver, the exec hook and the boot arguments it already starts macOS 27 with. The
   # kit's builds of those two are made for PCs; on a Mac Pro 6,1 they stopped macOS 27 before its first log line,
   # while the Mac's own pair, with the kit's graphics and system files, started it with its desktop and network.
@@ -2111,3 +2211,5 @@ local)
   ok "the macOS 27 system package and driver are set up. Restart to finish"
   echo "RESULT ok"; exit 0;;
 esac
+}
+main "$@"

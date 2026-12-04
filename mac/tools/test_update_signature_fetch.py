@@ -19,9 +19,10 @@ import sys
 import tempfile
 import threading
 import time
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[2] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 
 root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parents[1])
-src = (root / 'Sources/main.swift').read_text()
+src = read_swift(root / 'Sources/main.swift')
 fails = 0
 
 

@@ -1,12 +1,14 @@
 """Every engine option a user may choose has a control: each p1401 build option and each stick-writer option appears in the
 Windows window or is listed here as set by the app itself; each Mac setup option appears in the Mac app. A new option
 without either fails this test, so it cannot ship unreachable."""
+import sys as _sys, os as _os
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import pathlib
 import re
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-FORM = (ROOT / "windows/App/MainForm.cs").read_text(encoding="utf-8")
+FORM = __import__("winsrc").main_form()
 MAIN = (ROOT / "p1401/__main__.py").read_text()
 USB = (ROOT / "p1401/usbwriter.py").read_text()
 SETUP = (ROOT / "mac/Resources/nullmoth-setup.sh").read_text()
@@ -16,6 +18,9 @@ MAC_SRC = "".join(p.read_text() for p in (ROOT / "mac/Sources").glob("*.swift"))
 SET_BY_THE_WINDOW = {
     "--macos": "the Sequoia / Tahoe picker", "--json": "the window always asks for the result as JSON",
     "--boot-log": "the newest startup log on the stick, found by the window", "--stopped-at": "the line the user typed after a stop",
+    "--apple-fetched": "macOS build host only: the folder of Apple files fetched from Apple's own installer (Apple's aa and hdiutil do not exist on Windows); the Windows window never runs that fetch",
+    "--apple-work": "macOS build host only: the work folder on an external volume for that fetch; same reason as --apple-fetched",
+    "--apple-audio-from-apple": "macOS build host only: takes AppleHDA from Apple's macOS 15 installer, which only a Mac can read; the Windows window offers the NMXAudio-first path",
     "--echo": "engine debugging output", "--state": "storage-prep keeps its record at the default path the window also reads",
 }
 SET_BY_THE_MAC_APP = {
@@ -31,6 +36,9 @@ SET_BY_THE_MAC_APP = {
 SET_BY_HAND = {
     "--kit-model": "keeps the model the v3 kit sets: the second attempt when macOS 27 does not start with the model chosen for this machine",
     "--card-model": "keeps the model chosen for the graphics card: the matching second attempt the other way round",
+    "--apple-hda": "opt-in AppleHDA for macOS 26 from the Mac's own sealed volume (on|off|status); no button yet, typed by hand until the audio card in the Mac app offers it",
+    "--apple-hda-folder": "the folder the Apple fetch step produced (AppleHDA from Apple's installer), handed to the AppleHDA step by the build-host flow; no picker because a user never has such a folder by hand",
+    "--audio-path": "the audio path chosen in 1401, handed to --apple-hda; typed by hand with it",
 }
 
 
