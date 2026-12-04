@@ -370,7 +370,7 @@ def cuda_devices(lib):
             fields = ("pci_domain_id", "pci_bus_id", "pci_device_id")
             if any(d.get(k, {}).get("status") == "measured" and d[k]["value"] != address[i] for i, k in enumerate(fields)):
                 address = None
-        d["pci"] = measured(dict(zip(("domain", "bus", "device", "function"), address)), "nvcuda:cuDeviceGetPCIBusId") if address else unavailable("full PCI function identity unavailable or inconsistent; not joined by partial address", "nvcuda:cuDeviceGetPCIBusId")
+        d["pci"] = measured(dict(zip(("domain", "bus", "device", "function"), address, strict=False)), "nvcuda:cuDeviceGetPCIBusId") if address else unavailable("full PCI function identity unavailable or inconsistent; not joined by partial address", "nvcuda:cuDeviceGetPCIBusId")
         out.append(d)
     return out
 
@@ -410,7 +410,7 @@ def nvidia_compute(nvml=None, cuda=None):
     groups = {}
     for i, (vendor, data, address) in enumerate(records):
         groups.setdefault(address if address else f"unavailable:{i:04d}", []).append((vendor, data, address))
-    for key, group in sorted(groups.items()):
+    for _key, group in sorted(groups.items()):
         ambiguous = any(sum(v == vendor for v, _, _ in group) > 1 for vendor in ("nvml", "cuda"))
         views = [{vendor: data, "pci_address": address, "identity_status": "ambiguous duplicate PCI function"}
                  for vendor, data, address in group] if ambiguous else [
@@ -505,6 +505,11 @@ def _native_collect(checkpoint=None):
         out["device_map"]["qualification"] = "Windows observations; macOS support not assessed"
     except Exception as error:
         out["device_map"] = unavailable_device_map(type(error).__name__)
+    saved()
+    try:
+        out["input_facts"] = _owned_module("input_facts").classify(out["device_map"])
+    except Exception as error:
+        out["input_facts"] = unavailable(type(error).__name__, "input device ids from the device map")
     saved()
     # GPU vendor libraries may hang; all cheaper CPU/PnP/display observations are already recoverable.
     try:
@@ -638,7 +643,7 @@ def _read_checkpoint(path):
         if len(data) > CAPTURE_MAX_BYTES:
             return None
         value = json.loads(data)
-        if not isinstance(value, dict) or not set(value).issubset({"cpu_topology", "device_map", "nvidia"}):
+        if not isinstance(value, dict) or not set(value).issubset({"cpu_topology", "device_map", "input_facts", "nvidia"}):
             return None
         return value
     except (OSError, ValueError):

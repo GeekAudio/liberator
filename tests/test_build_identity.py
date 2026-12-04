@@ -110,8 +110,9 @@ class KeepIdentity(unittest.TestCase):
         self.assertLess(prep.index("_identity_to_keep(out_dir"), prep.index("_prepare_out(out_dir)"))
         self.assertIn("_prepare_for_build(out_dir", inspect.getsource(engine.build))
         self.assertLess(src.index("_select("), src.index("o.build_opencore_efi("))
-        self.assertLess(src.index("o.build_opencore_efi("), src.index("_keep_identity(out_dir"))
-        self.assertLess(src.index("_keep_identity(out_dir"), src.index("policy_mod.apply("))
+        finish = inspect.getsource(engine._finish_efi)   # build() runs it right after the engine: identity, then policy
+        self.assertLess(src.index("o.build_opencore_efi("), src.index("_finish_efi("))
+        self.assertLess(finish.index("_keep_identity(out_dir"), finish.index("policy_mod.apply("))
 
 
 if __name__ == "__main__":

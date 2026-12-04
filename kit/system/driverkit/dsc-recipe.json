@@ -1,0 +1,59 @@
+{
+ "base_sha256": "8a18186c0b098bc8351c9a47b5cda0ddc4f10938766af454a1419dc04ac454d7",
+ "base_size": 27394048,
+ "final_sha256": "e54e128a18f00da40f553f891edbaefd1522412df876b37e26b4ef6f46fad4c6",
+ "final_size": 27557888,
+ "format": 1,
+ "patches": [
+  {
+   "image": "/System/DriverKit/usr/lib/system/libdyld.dylib",
+   "new": 48,
+   "offset": 148103,
+   "old": 40
+  },
+  {
+   "image": "/System/DriverKit/usr/lib/system/libdyld.dylib",
+   "new": 88,
+   "offset": 149787,
+   "old": 80
+  },
+  {
+   "image": "/System/DriverKit/usr/lib/system/libdyld.dylib",
+   "new": 80,
+   "offset": 149832,
+   "old": 72
+  },
+  {
+   "image": "/System/DriverKit/usr/lib/system/libdyld.dylib",
+   "new": 32,
+   "offset": 150021,
+   "old": 24
+  },
+  {
+   "image": "/System/DriverKit/usr/lib/system/libdyld.dylib",
+   "new": 40,
+   "offset": 150078,
+   "old": 32
+  },
+  {
+   "image": "/System/DriverKit/usr/lib/system/libdyld.dylib",
+   "new": 56,
+   "offset": 150108,
+   "old": 48
+  },
+  {
+   "image": "/System/DriverKit/usr/lib/system/libdyld.dylib",
+   "new": 64,
+   "offset": 150132,
+   "old": 56
+  },
+  {
+   "image": "/System/DriverKit/usr/lib/system/libdyld.dylib",
+   "new": 72,
+   "offset": 150153,
+   "old": 64
+  }
+ ],
+ "resign": "dsc_sign",
+ "uuid": "8e799d4ef60b3cf8ae62f8311c1bd3b0"
+}

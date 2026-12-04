@@ -36,6 +36,7 @@ stick made by an old 1401 keeps the old problem until you make it again.
 | Stops at "PCI configuration" | Usually Resizable BAR or Above 4G Decoding settings. | In the BIOS: Above 4G Decoding on, CSM off. If it still stops, send the stick logs. |
 | Loops at `AppleKeyStore` after installing the driver, GTX 16 / RTX 20 (Turing) | The card's firmware needed more time before the driver turned the display on. | Fixed in 1.13 (Setup adds `nvrmsettle=10000` on Turing). |
 | macOS 26 installed, then a black screen with only the cursor where setup should start | Without a graphics driver macOS 26 cannot draw its first setup screens, and the driver is installed from macOS itself. | Start Recovery from the stick, open Utilities > Terminal and run `sh /Volumes/1401/NullMoth/finish-setup.sh`. It asks for an account name and password, makes the account and skips the setup screens; macOS then starts straight to the desktop, where the 1401 Mac app installs the driver. If `/Volumes/1401` is missing, run `diskutil list`, find the stick's small FAT32 partition (e.g. `disk5s1`) and `diskutil mount disk5s1`. |
+| macOS 27 installed with "Set up as a new Mac", then it does not start on the next boot | macOS turns FileVault on during a new-Mac setup, and a start while the disk is still being encrypted has been reported to fail. | Reported fix (one user, not reproduced by us): start macOS 27 once, leave it running until the encryption finishes, then in System Settings > Privacy & Security turn FileVault off; if it switches itself back on, wait longer. Send logs if it still does not start. |
 
 ## 3. After installing the NVIDIA driver
 
@@ -47,6 +48,7 @@ stick made by an old 1401 keeps the old problem until you make it again.
 | No picture after switching the monitor to another input and back | The driver only brought up displays it had not seen before. | Fixed in 1.14. Before that: unplug and replug the cable. |
 | Black after about 100 s on an older Intel board without Resizable BAR (B150 and similar), log says "cannot hold … not placing" | The firmware lists no 64-bit PCI range, so the card's memory window had nowhere to go. | Fixed in 1.14. |
 | The monitor stays on with a frozen picture when the display sleeps | The driver did not turn the display off. | Fixed in 1.14. |
+| AMD (Ryzen) PC: the driver log shows `rm_init_adapter -> FAILED` and WindowServer loops | The AMD kernel patch set has two "Fix PAT" patches for `_mtrr_update_action`. The AMD_Vanilla authors say Shaneee's variant "can stop NVIDIA GPUs from booting" and that Algrey's is the one that works for all GPUs. | In `Kernel > Patch`, enable the Algrey / Zormeister `_mtrr_update_action` Fix PAT row for your macOS version and disable the Shaneee one (their note: [AMD_Vanilla, "Information on the fix PAT patch"](https://github.com/AMD-OSX/AMD_Vanilla)). One laptop reporter fixed `rm_init_adapter` this way. Do not enable both. Note: Hybrid laptop mode on Ryzen laptops asks for the opposite (Fix PAT off); follow the app's note there. |
 | Windows go black or show an old picture until clicked; Preview shows images as blocks | An image's contents were marked up to date before the GPU had drawn them. | 1.14 includes the fix (community patch). Send logs if you still see it. |
 | "Your browser does not support WebGL" | Some WebGL shaders failed to translate. | Fixed in 1.14. |
 | Photos / face detection keeps crashing (mediaanalysisd) | A Metal object was freed twice in our driver. | Fixed in 1.14. |
@@ -68,3 +70,20 @@ stick made by an old 1401 keeps the old problem until you make it again.
 GTX 10 and older (Pascal, Kepler), AMD RX 7000/9000, Intel Iris Xe and Arc, and Ryzen AI graphics run macOS with basic
 display (no graphics acceleration). To help support them, run **1401 Probe 2.1** on that machine: its GPU test records
 what Linux's own driver does on your GPU, which is how support for a new GPU gets built.
+
+## 6. Laptops, small memory windows, and reports
+
+| What you see | Why | Fix |
+|---|---|---|
+| Laptop (muxless or "hybrid"): the NVIDIA card loads but macOS shows no NVIDIA Metal device, "0 connectors", heads 0, or `kapiInit failed` | On a laptop without a MUX switch the screen and every port are wired to the integrated GPU, so the NVIDIA card has no display output to start graphics on. | Turn on **Hybrid laptop** in the Mac app after the driver is installed (it adds a panel driver for the Intel or AMD graphics; the NVIDIA card renders and each frame goes to the screen through the integrated GPU). It is experimental: Send logs afterwards so it can be fixed. Intel Tiger Lake and newer, and Ryzen with Radeon graphics, are covered by it; if the screen stays dark, pick **1401: Start once without NVIDIA driver** in the OpenCore picker and turn it off. A BIOS Discrete GPU mode, where the laptop has one, is the other route. A monitor on a port wired to the NVIDIA card also works. |
+| 1401 says Above 4G Decoding and Resizable BAR are required, and the BIOS has neither option | Some OEM firmware hides them. Without them the card's memory window can be as small as 256 MB. | Check for a BIOS update that adds them. Without them the driver runs a reduced-memory path that is slower and can flicker; it is not guaranteed to work. Do not edit boot settings by hand to force it: wrong BAR settings can stop the boot before the picker. Send logs and the report ID so the memory window can be read. |
+| Metal shows as Metal 3 or unsupported for an NVIDIA card that computes fine, or a second GPU (iGPU) is listed beside it | macOS reports Metal support per GPU. The driver supplies Metal 3 for the NVIDIA card; an integrated GPU with no macOS driver is not a Metal device. | Check About This Mac > System Report > Graphics for the NVIDIA entry. If it shows Metal 3 there, nothing is wrong. If not, send logs. |
+| "Driver install failed" or the download stops (1401 or the Mac app) | A blocked or filtered network, antivirus web scanning, or a file only half downloaded. | Use another network or a phone hotspot, turn off web scanning, delete the partly downloaded file, and try again with the newest version. If it still fails, send logs and post the report ID. |
+| A report is empty, is only the issue template, or was written by an AI | Reports cannot be acted on without the machine's details. See CONTRIBUTING.md: AI-written issues are closed without review. | Write the report in your own words (what card, what macOS, what you see) and press **Send logs**, then post the report ID. |
+
+### What to send for a driver problem
+
+On the Mac, press **Send logs** in the Mac app while the problem is on screen. It records the driver-state report and the
+driver's kernel log, which are what show whether the card started, what memory window it got and what the display path
+did. On Windows, use **Scan for logs and send them**. Post the report ID. For a crash, also attach the `.ips` crash report
+from Console > Crash Reports (or `~/Library/Logs/DiagnosticReports`).

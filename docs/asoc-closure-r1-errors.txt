@@ -1,0 +1,4 @@
+a parameter list without types is only allowed in a function definition [sound/soc/soc-core.c]
+type specifier missing, defaults to 'int'; ISO C99 and later do not support implicit int [-Wimplicit-int] [sound/soc/soc-core.c]
+a parameter list without types is only allowed in a function definition [sound/soc/soc-dapm.c]
+type specifier missing, defaults to 'int'; ISO C99 and later do not support implicit int [-Wimplicit-int] [sound/soc/soc-dapm.c]

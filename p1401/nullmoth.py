@@ -134,7 +134,7 @@ def mux_help(report):
     """The build note for a laptop whose built-in panel runs on another GPU (Optimus mode), or None.
     (five uploaded logs in one night were RTX 4060/5060/5070 Ti laptops in Optimus mode.)"""
     mons = list((report.get("Monitor") or {}).values())
-    for n, g in cards(report).items():
+    for n, _g in cards(report).items():
         panel = [m for m in mons if m.get("Connector Type") == "Internal" and m.get("Connected GPU", n) != n]
         if panel:
             integrated = (report.get("GPU") or {}).get(panel[0].get("Connected GPU"), {})
@@ -606,7 +606,7 @@ def selftest():
         open(os.path.join(d, "nullmoth-nvidia-1.0.6.tar.gz"), "wb").write(b"old")
         open(os.path.join(d, "1401-Mac-1.0.9.zip"), "wb").write(b"old")
     got = []
-    lines = update([app, stick], rel, lambda u, p: (got.append(u), open(p, "wb").write(blob[u])), sigkey=tkey)
+    update([app, stick], rel, lambda u, p: (got.append(u), open(p, "wb").write(blob[u])), sigkey=tkey)
     got = [u for u in got if not u.endswith(".sig")]
     arm("Update driver downloads each file once, puts both in the app folder and on the stick, removes the old copies",
         len(got) == 2 and sorted(os.listdir(app)) == sorted(os.listdir(stick)) == ["1401-Mac-1.0.10.zip", "nullmoth-nvidia-1.0.7.tar.gz"],

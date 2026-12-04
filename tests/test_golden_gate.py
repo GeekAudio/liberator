@@ -14,7 +14,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(HERE, "tools"))
+sys.path[0:0] = [os.path.join(HERE, "tools", g) for g in ("build", "check", "corpus")]
 sys.path.insert(0, os.path.join(HERE, "tests"))
 from p1401 import golden_gate as gg, v3_macos27  # noqa: E402
 from p1401.__main__ import main as cli  # noqa: E402
@@ -667,12 +667,12 @@ class WindowsButton(unittest.TestCase):
     """The Windows form is not compiled here; these pin the gate in its source."""
 
     def setUp(self):
-        with open(os.path.join(HERE, "windows", "App", "MainForm.cs"), encoding="utf-8") as fh:
-            self.form = fh.read()
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        self.form = __import__("winsrc").main_form()
 
     def test_the_button_is_shown_only_with_a_kit(self):
         self.assertEqual(self.form.count("goldenGate, fullInstaller, recoveryPick, bar, log)"), 1)
-        self.assertIn('if (V3Kit() != "" && summary.Contains("NVIDIA")) Show(disks, refresh, armApps, goldenGate, fullInstaller, recoveryPick, bar, log); else',
+        self.assertIn('if (V3Kit() != "" && summary.Contains("NVIDIA")) Show(disks, refresh, saveZip, armApps, goldenGate, fullInstaller, recoveryPick, bar, log); else',
                       self.form)
         self.assertIn("guide, ocLink, logLink, armApps, fullInstaller, goldenGate }) c.Visible = on.Contains(c);", self.form)
 

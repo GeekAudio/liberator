@@ -5,6 +5,7 @@ R=${NM_REPORT_DIR:-/Library/NullMoth/report}
 LOG=${NM_REPORT_LOG:-/var/log/nullmoth-start-report.log}
 VARLOG=${NM_VARLOG:-/var/log}
 GFXPATH=${NM_GFXPATH:-/Library/NullMoth/bringup/graphics-path}
+PIPE_FINAL=${NM_PIPE_FINAL:-/var/run/nvload.pipe}   # nvload's "final <time> <outcome>", emptied at every boot
 URL=${NM_REPORT_URL:-https://nullmothsystems.com/api/upload}
 WAIT_S=600          # chosen: how long a start may take to reach a healthy desktop before it is left as "not reached"
 STEADY_S=120        # chosen: a window server that keeps one process id this long counts as up (paths without nvload)
@@ -12,13 +13,34 @@ MAX_FAILED=3        # chosen: failed-start reports per install; more would repea
 SEND_TRIES=5        # tries per start for each queued file
 SEND_BOOTS=3        # starts a queued file is kept for
 CONSENT=$R/consent; PENDING=$R/start.pending; SENT=$R/first-desktop.sent; FAILED_N=$R/failed.count; Q=$R/queue
+# >>> common.sh logsay
 say() { echo "$(date '+%F %T') $*" >> "$LOG"; }
+# <<< common.sh logsay
 
 boot_sec() { /usr/sbin/sysctl -n kern.boottime 2>/dev/null | sed -n 's/^{ *sec = \([0-9]*\).*/\1/p'; }
 now_sec() { date +%s; }
 sysctl_s() { /usr/sbin/sysctl -n "$1" 2>/dev/null; }
 ioreg_out() { /usr/sbin/ioreg "$@" 2>/dev/null; }
 profiler() { /usr/sbin/system_profiler "$@" 2>/dev/null; }
+A2X_REPORTS=${NM_A2X_REPORTS:-/private/var/tmp/a2x-reports}
+# Every program the engine runs leaves a file in A2X_REPORTS, empty unless it was stopped: only a file that holds a stop counts.
+engine_stop_files() {   # one file name per line, newest first
+  # shellcheck disable=SC2010 # these names are our own fixed file names, never user input
+  ( cd "$A2X_REPORTS" 2>/dev/null && ls -t | grep '\.log$' | while IFS= read -r r; do
+      grep -q -a -E 'a2x-stop: |^\[host\] (SIG|FATAL)' "$r" 2>/dev/null && echo "$r"; done )
+}
+# display_pci_list: the display-class PCI functions in an ioreg listing on stdin, as "VVVV:DDDD" (upper case, space
+# separated). ioreg lists a device's properties alphabetically, class-code BEFORE device-id and vendor-id, so a device is
+# judged at its end: judging it at the class-code line finds no vendor yet and reports "none found".
+display_pci_list() {
+  LC_ALL=C awk '
+    function flush() { if (substr(c, 5, 2) == "03" && v != "" && d != "") printf "%s%s:%s%s ", substr(v, 3, 2), substr(v, 1, 2), substr(d, 3, 2), substr(d, 1, 2); v = ""; d = ""; c = "" }
+    /\+-o / { flush() }
+    /"vendor-id" = </ { v = substr($0, index($0, "<") + 1, 4) }
+    /"device-id" = </ { d = substr($0, index($0, "<") + 1, 4) }
+    /"class-code" = </ { c = substr($0, index($0, "<") + 1, 8) }
+    END { flush() }' | tr 'a-f' 'A-F' | sed 's/ $//'
+}
 ws_pid() { /usr/bin/pgrep -x WindowServer 2>/dev/null | head -n 1; }
 console_user() { /usr/bin/stat -f %Su /dev/console 2>/dev/null; }
 nap() { sleep "$1"; }
@@ -74,12 +96,7 @@ pc_facts() {  # sets P_* variables: what the PC is, read once
   P_MEM_GB=$(( $(sysctl_s hw.memsize || echo 0) / 1073741824 ))
   P_PATH=$(cat "$GFXPATH" 2>/dev/null || echo nvidia)
   P_KIT=$(kit_tag)
-  P_GPUS=$(ioreg_out -r -c IOPCIDevice -l -w 0 | awk '
-    /\+-o / { v = ""; d = ""; c = "" }
-    /"vendor-id" = </ { v = substr($0, index($0, "<") + 1, 4) }
-    /"device-id" = </ { d = substr($0, index($0, "<") + 1, 4) }
-    /"class-code" = </ { c = substr($0, index($0, "<") + 1, 8); if (substr(c, 5, 2) == "03" && v != "" && d != "") {
-        printf "%s%s:%s%s ", substr(v, 3, 2), substr(v, 1, 2), substr(d, 3, 2), substr(d, 1, 2) } }' | tr 'a-f' 'A-F' | sed 's/ $//')
+  P_GPUS=$(ioreg_out -r -c IOPCIDevice -l -w 0 | display_pci_list)
   local sp; sp=$(profiler SPDisplaysDataType)
   P_CHIP=$(printf '%s\n' "$sp" | sed -n 's/^ *Chipset Model: *//p' | paste -sd ';' -)
   P_METAL=$(printf '%s\n' "$sp" | sed -n 's/^ *Metal Support: *//p' | paste -sd ';' -)
@@ -89,7 +106,8 @@ pc_facts() {  # sets P_* variables: what the PC is, read once
   P_AUDIO=$(profiler SPAudioDataType | grep -c 'Output Channels')
   P_NET=$(/sbin/route -n get default 2>/dev/null | sed -n 's/^ *interface: *//p')
   P_GUARD=$(/usr/sbin/nvram 7C436110-AB2A-4BBB-A880-FE41995C9F82:nullmoth-nv-starts 2>/dev/null | cut -f2-)
-  P_STOPS=$(ls /private/var/tmp/a2x-reports 2>/dev/null | grep -c '\.log$')
+  # every program the engine runs leaves a file there, empty unless it was stopped: count the stops, not the files
+  P_STOPS=$(engine_stop_files | grep -c .)
 }
 
 write_text() {  # $1 = out file, $2 = headline, $3 = seconds from start to a healthy desktop ("" when not reached)
@@ -168,8 +186,8 @@ report_failed_start() {  # reads the marker of the earlier start
     # The records of programs the engine stopped, which the summary only counts: which program, which signal, where.
     # Without them a start that reached loginwindow and then went white could not be told apart from any other.
     echo "== interpreter stop records (newest 6)"
-    ls -t /private/var/tmp/a2x-reports 2>/dev/null | grep '\.log$' | head -n 6 | while IFS= read -r r; do
-      echo "-- $r"; grep -a -E 'a2x-stop: (build|program|signal|frame|reason)|^\[host\] (SIG|FATAL)|FATAL' "/private/var/tmp/a2x-reports/$r" 2>/dev/null | head -n 14
+    engine_stop_files | head -n 6 | while IFS= read -r r; do
+      echo "-- $r"; grep -a -E 'a2x-stop: (build|program|signal|frame|reason)|^\[host\] (SIG|FATAL)|FATAL' "$A2X_REPORTS/$r" 2>/dev/null | head -n 14
     done
     echo "== crash reports since that start"
     for d in /Library/Logs/DiagnosticReports /Users/*/Library/Logs/DiagnosticReports; do
@@ -184,17 +202,20 @@ report_failed_start() {  # reads the marker of the earlier start
 }
 
 wait_healthy() {  # $1 = nvload lines at the beginning of this start; prints seconds waited, exit 1 when not reached
-  local t0 pid0="" since=0 pid
-  t0=$(now_sec)
-  while [ $(( $(now_sec) - t0 )) -lt "$WAIT_S" ]; do
-    if lines_since "$VARLOG/nullmoth-nvload.log" "$1" | grep -q 'HEALTHY'; then echo $(( $(now_sec) - t0 )); return 0; fi
-    if [ "$(cat "$GFXPATH" 2>/dev/null || echo nvidia)" != nvidia ]; then
+  # nvload's last word for this boot is read first: this job can start after nvload has already said HEALTHY, and
+  # then that line is not among the new ones. The wait counts its own naps, because the clock is often set by
+  # hours during a start (a PC whose hardware clock keeps local time), which ended the wait at once.
+  local waited=0 pid0="" steady=0 pid
+  while [ "$waited" -lt "$WAIT_S" ]; do
+    if grep -q -E '^final [0-9:]+ (flip on|display elsewhere)$' "$PIPE_FINAL" 2>/dev/null; then echo "$waited"; return 0; fi
+    if lines_since "$VARLOG/nullmoth-nvload.log" "$1" | grep -q 'HEALTHY'; then echo "$waited"; return 0; fi
+    if [ "$(cat "$GFXPATH" 2>/dev/null || echo nvidia)" != nvidia ] || grep -q -E '^final [0-9:]+ no nvidia card$' "$PIPE_FINAL" 2>/dev/null; then
       pid=$(ws_pid)
       if [ -n "$pid" ] && [ "$pid" = "$pid0" ] && [ "$(console_user)" != root ] && [ -n "$(console_user)" ]; then
-        [ $(( $(now_sec) - since )) -ge "$STEADY_S" ] && { echo $(( $(now_sec) - t0 )); return 0; }
-      else pid0=$pid; since=$(now_sec); fi
+        steady=$((steady + 5)); [ "$steady" -ge "$STEADY_S" ] && { echo "$waited"; return 0; }
+      else pid0=$pid; steady=0; fi
     fi
-    nap 5
+    nap 5; waited=$((waited + 5))
   done
   return 1
 }

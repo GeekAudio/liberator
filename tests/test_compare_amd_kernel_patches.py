@@ -1,9 +1,9 @@
-"""tools/compare_amd_kernel_patches.py: a patch list covers another when same-bytes patches span its kernel range."""
+"""tools/check/compare_amd_kernel_patches.py: a patch list covers another when same-bytes patches span its kernel range."""
 import os
 import sys
 import unittest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+sys.path[0:0] = [os.path.join(os.path.dirname(__file__), "..", "tools", g) for g in ("build", "check", "corpus")]
 import compare_amd_kernel_patches as cmp  # noqa: E402
 
 

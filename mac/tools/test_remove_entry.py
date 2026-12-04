@@ -6,7 +6,9 @@ import os, plistlib, re, subprocess, sys, tempfile, unittest
 from pathlib import Path
 import os as _os, pathlib as _pl
 # the NVIDIA driver checkout these app/driver contract tests read (NULLMOTH_DRIVER, else the sibling driver/)
-DRV = _pl.Path(_os.environ.get("NULLMOTH_DRIVER") or next((p for p in (_pl.Path(__file__).resolve().parents[3] / n for n in ("driver-29", "driver")) if p.is_dir()), _pl.Path("/nonexistent")))
+import sys as _sys; _sys.path[0:0] = [str(_pl.Path(__file__).resolve().parents[2] / "tools" / g) for g in ("build", "check", "corpus")]
+import driver_tree as _dt  # noqa: E402
+DRV = _dt.resolve(__file__)
 
 ROOT = Path(__file__).resolve().parents[1]
 BOOT = '7C436110-AB2A-4BBB-A880-FE41995C9F82'
@@ -15,8 +17,12 @@ OLD_REV = '57798ba'
 
 def old_source():
     # OLD_REV is a commit of the NVIDIA driver repository, where the app lived until it moved into 1401
-    return subprocess.run(['git', '-C', str(DRV), 'show', f'{OLD_REV}:app/Resources/nullmoth-setup.sh'],
-                          capture_output=True, text=True, check=True).stdout
+    r = subprocess.run(['git', '-C', str(DRV), 'show', f'{OLD_REV}:app/Resources/nullmoth-setup.sh'],
+                       capture_output=True, text=True)
+    if r.returncode and any(w in r.stderr for w in ('invalid object', 'bad object', 'unknown revision', 'not a valid object', 'exists on disk, but not in')):
+        raise unittest.SkipTest(f'commit {OLD_REV} is not in the driver clone at {DRV}')
+    r.check_returncode()
+    return r.stdout
 
 
 def extract(text, start_marker, end_marker):

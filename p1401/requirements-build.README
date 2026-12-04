@@ -1,0 +1,4 @@
+requirements-build.txt is generated from requirements-build.in:
+  uv pip compile requirements-build.in --python-platform windows --python-version 3.12 --generate-hashes --no-header -o requirements-build.txt
+Install with: pip install --require-hashes -r requirements-build.txt
+(wmi pulls pywin32 on Windows; both are hashed.)

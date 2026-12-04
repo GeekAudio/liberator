@@ -62,6 +62,7 @@
 
 volatile int a2x_hook_enabled = 0;      /*  off until a sysctl says otherwise */
 struct a2x_hook_stats a2x_hook_stats;
+int (*a2x_read_slice)(void *imgp, unsigned long long off, void *buf, unsigned long len);   /* kext sets; NULL = no reads */
 
 /* Field accessors. Deliberately ugly so every access names its offset. */
 #define IPU64(p, off)   (*(volatile uint64_t *)((char *)(p) + (off)))
@@ -141,6 +142,141 @@ a2x_reset_save_path(void *imgp)
 	IPI32(imgp, A2X_IP_STRSPACE) = A2X_NCARGS + A2X_PAGE_SIZE;
 }
 
+/* Little-endian 32-bit load from bytes: the buffers here are not promised to be aligned. */
+static uint32_t
+a2x_le32(const unsigned char *p)
+{
+	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+int
+a2x_cat_scan(const unsigned char *buf, unsigned long base, unsigned long len,
+    unsigned long total, uint32_t *ncmds, unsigned long *pos)
+{
+	while (*ncmds > 0) {
+		unsigned long p = *pos;
+		uint32_t cmd, csz;
+
+		/*  The header says there are more commands but the region has no room for another command header:
+		 * the file is malformed, and a malformed file is not Catalyst. */
+		if (p > total || total - p < 8) {
+			return A2X_CAT_NO;
+		}
+		if (p < base || len < 8 || p - base > len - 8) {
+			return A2X_CAT_NEED_MORE;       /* this command's header is not in the buffer yet */
+		}
+		cmd = a2x_le32(buf + (p - base));
+		csz = a2x_le32(buf + (p - base) + 4);
+		/*  cmdsize below 8 would never advance (0) or point back into its own header; one that runs past
+		 * sizeofcmds points outside the region. Both stop the scan. A multiple-of-4 rule is deliberately not
+		 * enforced: the kernel's own parser is stricter, and a file it would refuse never gets here. */
+		if (csz < 8 || csz > total - p) {
+			return A2X_CAT_NO;
+		}
+		if (cmd == A2X_LC_BUILD_VERSION) {
+			if (csz < 12) {
+				return A2X_CAT_NO;      /* too small to hold a platform */
+			}
+			if (len < 12 || p - base > len - 12) {
+				return A2X_CAT_NEED_MORE;
+			}
+			if (a2x_le32(buf + (p - base) + 8) == A2X_PLATFORM_MACCATALYST) {
+				return A2X_CAT_YES;
+			}
+		}
+		*pos = p + csz;
+		(*ncmds)--;
+	}
+	return A2X_CAT_NO;
+}
+
+/* Plain substring test; the kext has no libc strstr. NUL-terminated inputs only. */
+static int
+a2x_has(const char *hay, const char *needle)
+{
+	for (; *hay; hay++) {
+		const char *h = hay, *n = needle;
+		while (*n && *h == *n) { h++; n++; }
+		if (*n == 0) {
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/*
+ *  Only a main app executable may skip the launcher. The launcher exists because a full interpreter as the first
+ * exec is still starting (about 50 ms) when RunningBoard suspends a process it spawned for an extension (about
+ * 10 ms): widgets froze, and a service host (sshd-keygen-wrapper) broke. Catalyst widget and app extensions are
+ * platform 6 as well, so the platform alone is not enough: the executed path must be ABSOLUTE and sit in
+ * ".app/Contents/MacOS/", and must not sit in an extension, plug-in or XPC bundle. A relative or odd path fails
+ * this test and keeps the launcher, which is the old and safe behaviour.
+ */
+static int
+a2x_cat_path_ok(const char *path)
+{
+	if (path == NULL || path[0] != '/') {
+		return 0;
+	}
+	return a2x_has(path, ".app/Contents/MacOS/") && !a2x_has(path, ".appex/") && !a2x_has(path, "/PlugIns/") &&
+	    !a2x_has(path, "/Extensions/") && !a2x_has(path, ".xpc/");
+}
+
+/*
+ * a2x_is_catalyst - does the guest carry a build-version command for Mac Catalyst?
+ *
+ *  ip_vdata holds only the first page of the slice, and on real apps the platform-6 command ends inside it for
+ * only 2 of 14, so the first page is scanned and, when it runs out, the rest is read through a2x_read_slice.
+ *
+ *  THE READ SHAPE: a window of 256 bytes read at the next unseen command's offset, scanned, then the next window
+ * at the first command that did not fit. No state crosses a window edge (a command cut by the edge is simply read
+ * again from its own start), the stack cost is the one 256-byte window, and only the 8 or 12 leading bytes of
+ * a command are ever needed, so a command larger than the window costs nothing extra. Worst case is about 256
+ * reads for a maximal 65536-byte region, against one read per command (hundreds) for the simpler form. Every
+ * read starts at a command boundary inside [header, header + sizeofcmds) and stays inside it.
+ *
+ *  Any failure answers no: the guest goes to the launcher exactly as it did before this check existed.
+ */
+static int
+a2x_is_catalyst(void *imgp, const char *vdata)
+{
+	unsigned char win[256];
+	uint32_t ncmds = a2x_le32((const unsigned char *)vdata + 16);
+	unsigned long total = a2x_le32((const unsigned char *)vdata + 20);
+	unsigned long pos = 0, base, want, plen;
+	int r, counted = 0;
+
+	if (total == 0 || total > A2X_CAT_MAX_CMDS_SIZE) {
+		return 0;
+	}
+	plen = A2X_PAGE_SIZE - A2X_MACH_HEADER_64_SIZE;
+	if (plen > total) {
+		plen = total;
+	}
+	r = a2x_cat_scan((const unsigned char *)vdata + A2X_MACH_HEADER_64_SIZE, 0, plen, total, &ncmds, &pos);
+
+	while (r == A2X_CAT_NEED_MORE) {
+		if (!counted) {
+			a2x_hook_stats.cat_read++;
+			counted = 1;
+		}
+		/*  pos is a command boundary and at least 8 bytes of the region remain (the scan said so), so
+		 * want >= 8 and the window always makes progress. */
+		base = pos;
+		want = total - pos;
+		if (want > sizeof(win)) {
+			want = sizeof(win);
+		}
+		if (a2x_read_slice == NULL ||
+		    a2x_read_slice(imgp, (unsigned long long)(A2X_MACH_HEADER_64_SIZE + base), win, want) != 0) {
+			a2x_hook_stats.cat_read_fail++;
+			return 0;
+		}
+		r = a2x_cat_scan(win, base, want, total, &ncmds, &pos);
+	}
+	return r == A2X_CAT_YES;
+}
+
 int
 a2x_exec_decide(void *imgp)
 {
@@ -150,6 +286,7 @@ a2x_exec_decide(void *imgp)
 	char *interp;
 	unsigned long hlen;
 	const char *host = A2X_LAUNCH_PATH;
+	int launcher = 1;
 	const char *saved;
 
 	a2x_hook_stats.seen++;
@@ -222,8 +359,21 @@ a2x_exec_decide(void *imgp)
 
 	/* The path being executed was saved at ip_strings behind the key by the kernel before this pass. */
 	saved = IPPTR(imgp, A2X_IP_STRINGS);
-	if (saved != NULL && a2x_streq(saved + A2X_EXECUTABLE_KEY_LEN, A2X_XPCPROXY_PATH))
+	if (saved != NULL && a2x_streq(saved + A2X_EXECUTABLE_KEY_LEN, A2X_XPCPROXY_PATH)) {
 		host = A2X_HOST_PATH;
+		launcher = 0;
+	}
+
+	/*
+	 *  A Mac Catalyst guest skips the launcher. This must run BEFORE ip_arch_offset is zeroed below: the kext's
+	 * reader adds it to find the slice inside a fat file, and a zero would read the wrong bytes of the file.
+	 * xpcproxy keeps the host whatever its own header says.
+	 */
+	if (launcher && saved != NULL && a2x_cat_path_ok(saved + A2X_EXECUTABLE_KEY_LEN) &&
+	    a2x_is_catalyst(imgp, vdata)) {
+		host = A2X_CAT_PATH;
+		a2x_hook_stats.cat++;
+	}
 
 	hlen = a2x_strlen(host);
 	if (hlen + 1 > A2X_IMG_SHSIZE) {
@@ -394,6 +544,106 @@ mk(uint32_t magic, int32_t cputype, uint32_t filetype)
 	return f;
 }
 
+/* ---- Catalyst check: a fake file behind a fake reader that checks every read it is given ---- */
+static unsigned char g_file[A2X_CAT_MAX_CMDS_SIZE + 4096];
+static uint32_t g_sizeofcmds;           /* what the header of g_file says */
+static int g_reads, g_rd_oob, g_rd_arch_bad, g_rd_fail, g_rd_cmds_after;
+static unsigned long long g_rd_lo, g_rd_hi;
+static int g_reader_set;
+
+static int
+fake_reader(void *imgp, unsigned long long off, void *buf, unsigned long len)
+{
+	g_reads++;
+	/* every read must stay inside the load commands the header declares, and be slice-relative */
+	if (off < A2X_MACH_HEADER_64_SIZE || off + len > A2X_MACH_HEADER_64_SIZE + g_sizeofcmds ||
+	    off + len > sizeof(g_file)) {
+		g_rd_oob++;
+		return 22;
+	}
+	if (g_reads == 1 || off < g_rd_lo) {
+		g_rd_lo = off;
+	}
+	if (off + len > g_rd_hi) {
+		g_rd_hi = off + len;
+	}
+	/* the kext adds ip_arch_offset itself, so it must still be set when we are called */
+	if (IPU64(imgp, A2X_IP_ARCH_OFFSET) != 0x4000) {
+		g_rd_arch_bad++;
+	}
+	if (g_rd_fail) {
+		return 5;
+	}
+	memcpy(buf, g_file + off, len);
+	return 0;
+}
+
+struct cspec { uint32_t cmd, size, plat; };
+
+/* Lay out header + commands in g_file. Non-build-version commands are filled with 0xaa after their 8 byte head. */
+static void
+build(const struct cspec *c, int n, uint32_t ncmds_hdr, uint32_t sizeofcmds_hdr)
+{
+	unsigned long o = A2X_MACH_HEADER_64_SIZE;
+
+	memset(g_file, 0, sizeof(g_file));
+	*(uint32_t *)(void *)(g_file + 0) = A2X_MH_MAGIC_64;
+	*(int32_t *)(void *)(g_file + 4) = A2X_CPU_TYPE_ARM64;
+	*(uint32_t *)(void *)(g_file + 12) = A2X_MH_EXECUTE;
+	for (int i = 0; i < n; i++) {
+		*(uint32_t *)(void *)(g_file + o) = c[i].cmd;
+		*(uint32_t *)(void *)(g_file + o + 4) = c[i].size;
+		if (c[i].cmd == A2X_LC_BUILD_VERSION) {
+			*(uint32_t *)(void *)(g_file + o + 8) = c[i].plat;
+		} else if (c[i].size > 8) {
+			memset(g_file + o + 8, 0xaa, c[i].size - 8);
+		}
+		o += c[i].size ? c[i].size : 8;         /* a zero-size command still takes room in the test file */
+	}
+	*(uint32_t *)(void *)(g_file + 16) = ncmds_hdr;
+	*(uint32_t *)(void *)(g_file + 20) = sizeofcmds_hdr;
+	g_sizeofcmds = sizeofcmds_hdr;
+}
+
+/* A fake imgp whose first page is the first page of g_file; a fat guest's slice offset is left set like mk() does. */
+static struct fake *
+mkcat(void)
+{
+	struct fake *f = mk(A2X_MH_MAGIC_64, A2X_CPU_TYPE_ARM64, A2X_MH_EXECUTE);
+
+	memcpy(f->page, g_file, sizeof(f->page));
+	strcpy(f->strings, A2X_EXECUTABLE_KEY "/Applications/Foo.app/Contents/MacOS/Foo");
+	g_reads = g_rd_oob = g_rd_arch_bad = 0;
+	g_rd_lo = g_rd_hi = 0;
+	return f;
+}
+
+static int
+chose(struct fake *f, const char *path)
+{
+	return strcmp(IPFIELD(f->imgp, A2X_IP_INTERP_BUFFER), path) == 0 &&
+	    strcmp(f->strings + A2X_EXECUTABLE_KEY_LEN, path) == 0;
+}
+
+/* The pure scanner on an exact-size heap copy, so a read past the end is caught by the sanitizer build. */
+static int
+scan_exact(const struct cspec *c, int n, uint32_t ncmds, unsigned long total_hdr, unsigned long cut)
+{
+	unsigned long len;
+	unsigned char *b;
+	uint32_t nc = ncmds;
+	unsigned long pos = 0;
+	int r;
+
+	build(c, n, ncmds, (uint32_t)total_hdr);
+	len = cut;
+	b = malloc(len ? len : 1);
+	memcpy(b, g_file + A2X_MACH_HEADER_64_SIZE, len);
+	r = a2x_cat_scan(b, 0, len, total_hdr, &nc, &pos);
+	free(b);
+	return r;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -540,6 +790,296 @@ main(int argc, char **argv)
 	arm("S2 the 17 decide() calls above were all seen",
 	    a2x_hook_stats.seen == 17);
 
+	/* ---------- Mac Catalyst guests go to the Catalyst host ---------- */
+	a2x_read_slice = fake_reader;
+	g_reader_set = 1;
+	{
+		/* a plain Catalyst app, every command inside the first page */
+		struct cspec in_page[] = { { 0x19, 72, 0 }, { A2X_LC_BUILD_VERSION, 24, 6 }, { 0x1b, 24, 0 } };
+		/* the platform-6 command lies after one command bigger than the first page */
+		struct cspec past[] = { { 0x19, 5000, 0 }, { A2X_LC_BUILD_VERSION, 24, 6 } };
+		struct cspec macos_past[] = { { 0x19, 5000, 0 }, { A2X_LC_BUILD_VERSION, 24, 1 }, { 0x1b, 24, 0 } };
+		/* the platform-6 command starts 4 bytes before the end of the first page's command bytes */
+		struct cspec edge[] = { { 0x19, 4060, 0 }, { A2X_LC_BUILD_VERSION, 24, 6 } };
+		struct cspec zip_in[] = { { A2X_LC_BUILD_VERSION, 24, 1 }, { A2X_LC_BUILD_VERSION, 24, 6 } };
+		struct cspec zip_split[] = { { A2X_LC_BUILD_VERSION, 24, 1 }, { 0x19, 5000, 0 }, { A2X_LC_BUILD_VERSION, 24, 6 } };
+		struct cspec macos_in[] = { { 0x19, 72, 0 }, { A2X_LC_BUILD_VERSION, 24, 1 } };
+		uint64_t cat0, rd0, rf0;
+
+		build(in_page, 3, 3, 72 + 24 + 24);
+		f = mkcat();
+		cat0 = a2x_hook_stats.cat; rd0 = a2x_hook_stats.cat_read;
+		r = a2x_exec_decide(f->imgp);
+		arm("C1 a Catalyst guest whose platform-6 command is in the first page goes to the Catalyst host with no read",
+		    r == A2X_CLAIMED && chose(f, A2X_CAT_PATH) && g_reads == 0 &&
+		    a2x_hook_stats.cat == cat0 + 1 && a2x_hook_stats.cat_read == rd0);
+		arm("C2 the Catalyst claim zeroes the slice window and the original cputype like any other claim",
+		    IPU64(f->imgp, A2X_IP_ARCH_OFFSET) == 0 && IPU64(f->imgp, A2X_IP_ARCH_SIZE) == 0 &&
+		    IPI32(f->imgp, A2X_IP_ORIGCPUTYPE) == 0 && (IPI32(f->imgp, A2X_IP_FLAGS) & A2X_IMGPF_INTERPRET));
+		free(f);
+
+		build(past, 2, 2, 5000 + 24);
+		f = mkcat();
+		cat0 = a2x_hook_stats.cat; rd0 = a2x_hook_stats.cat_read;
+		r = a2x_exec_decide(f->imgp);
+		arm("C3 a Catalyst guest whose platform-6 command lies past the first page goes to the Catalyst host after a read",
+		    r == A2X_CLAIMED && chose(f, A2X_CAT_PATH) && g_reads >= 1 &&
+		    a2x_hook_stats.cat == cat0 + 1 && a2x_hook_stats.cat_read == rd0 + 1);
+		arm("C4 the read offsets are slice-relative (no slice offset added) and inside header plus sizeofcmds",
+		    g_rd_oob == 0 && g_rd_lo >= A2X_MACH_HEADER_64_SIZE &&
+		    g_rd_hi <= A2X_MACH_HEADER_64_SIZE + g_sizeofcmds && g_rd_lo < 0x4000);
+		arm("C5 the reader was called while ip_arch_offset was still set, so the Catalyst check runs before it is zeroed",
+		    g_rd_arch_bad == 0 && g_reads >= 1 && IPU64(f->imgp, A2X_IP_ARCH_OFFSET) == 0);
+		free(f);
+
+		build(edge, 2, 2, 4060 + 24);
+		f = mkcat();
+		r = a2x_exec_decide(f->imgp);
+		arm("C6 a build-version command cut by the page edge is read again from its own start and found",
+		    r == A2X_CLAIMED && chose(f, A2X_CAT_PATH) && g_reads == 1 && g_rd_lo == A2X_MACH_HEADER_64_SIZE + 4060 &&
+		    g_rd_oob == 0);
+		free(f);
+
+		/* many small commands: more than one window must be read, and the answer still comes out right */
+		{
+			struct cspec many[401];
+			for (int i = 0; i < 400; i++) {
+				many[i].cmd = 0x19; many[i].size = 56; many[i].plat = 0;
+			}
+			many[400].cmd = A2X_LC_BUILD_VERSION; many[400].size = 24; many[400].plat = 6;
+			build(many, 401, 401, 400 * 56 + 24);
+			f = mkcat();
+			r = a2x_exec_decide(f->imgp);
+			arm("C7 401 commands spanning many read windows still find the platform-6 command at the end",
+			    r == A2X_CLAIMED && chose(f, A2X_CAT_PATH) && g_reads > 2 && g_rd_oob == 0 &&
+			    g_rd_hi <= A2X_MACH_HEADER_64_SIZE + g_sizeofcmds);
+			free(f);
+			many[400].plat = 1;
+			build(many, 401, 401, 400 * 56 + 24);
+			f = mkcat();
+			r = a2x_exec_decide(f->imgp);
+			arm("C8 the same 401 commands with platform 1 are scanned to the end and go to the launcher",
+			    r == A2X_CLAIMED && chose(f, A2X_LAUNCH_PATH) && g_reads > 2 && g_rd_oob == 0);
+			free(f);
+		}
+
+		build(macos_in, 2, 2, 72 + 24);
+		f = mkcat();
+		cat0 = a2x_hook_stats.cat;
+		r = a2x_exec_decide(f->imgp);
+		arm("C9 a plain macOS guest (platform 1) in the first page still goes to the launcher, with no read",
+		    r == A2X_CLAIMED && chose(f, A2X_LAUNCH_PATH) && g_reads == 0 && a2x_hook_stats.cat == cat0);
+		free(f);
+
+		build(macos_past, 3, 3, 5000 + 24 + 24);
+		f = mkcat();
+		cat0 = a2x_hook_stats.cat;
+		r = a2x_exec_decide(f->imgp);
+		arm("C10 a plain macOS guest whose commands run past the first page is read, found not Catalyst, and goes to the launcher",
+		    r == A2X_CLAIMED && chose(f, A2X_LAUNCH_PATH) && g_reads >= 1 && g_rd_oob == 0 && a2x_hook_stats.cat == cat0);
+		free(f);
+
+		build(in_page, 3, 3, 72 + 24 + 24);
+		f = mkcat();
+		strcpy(f->strings, A2X_EXECUTABLE_KEY A2X_XPCPROXY_PATH);
+		cat0 = a2x_hook_stats.cat;
+		r = a2x_exec_decide(f->imgp);
+		arm("C11 xpcproxy still goes to the host even when its header says platform 6, and nothing is read for it",
+		    r == A2X_CLAIMED && chose(f, A2X_HOST_PATH) && g_reads == 0 && a2x_hook_stats.cat == cat0);
+		free(f);
+		build(past, 2, 2, 5000 + 24);
+		f = mkcat();
+		strcpy(f->strings, A2X_EXECUTABLE_KEY A2X_XPCPROXY_PATH);
+		r = a2x_exec_decide(f->imgp);
+		arm("C12 xpcproxy whose platform-6 command is past the first page is not read at all",
+		    r == A2X_CLAIMED && chose(f, A2X_HOST_PATH) && g_reads == 0);
+		free(f);
+
+		build(zip_in, 2, 2, 48);
+		f = mkcat();
+		r = a2x_exec_decide(f->imgp);
+		arm("C13 a zippered file with platform 1 then platform 6 is Catalyst",
+		    r == A2X_CLAIMED && chose(f, A2X_CAT_PATH) && g_reads == 0);
+		free(f);
+		build(zip_split, 3, 3, 24 + 5000 + 24);
+		f = mkcat();
+		r = a2x_exec_decide(f->imgp);
+		arm("C14 a zippered file whose platform-6 command is past the first page is Catalyst after a read",
+		    r == A2X_CLAIMED && chose(f, A2X_CAT_PATH) && g_reads >= 1 && g_rd_oob == 0);
+		free(f);
+
+		/* ---- the reader fails or is missing: strictly additive, the old launcher path ---- */
+		build(past, 2, 2, 5000 + 24);
+		f = mkcat();
+		g_rd_fail = 1;
+		cat0 = a2x_hook_stats.cat; rf0 = a2x_hook_stats.cat_read_fail;
+		r = a2x_exec_decide(f->imgp);
+		arm("C15 a guest needing a read when the reader fails goes to the launcher, is still claimed, and the failure is counted",
+		    r == A2X_CLAIMED && chose(f, A2X_LAUNCH_PATH) && g_reads == 1 &&
+		    a2x_hook_stats.cat_read_fail == rf0 + 1 && a2x_hook_stats.cat == cat0);
+		free(f);
+		g_rd_fail = 0;
+		a2x_read_slice = NULL;
+		f = mkcat();
+		rf0 = a2x_hook_stats.cat_read_fail;
+		r = a2x_exec_decide(f->imgp);
+		arm("C16 with no reader installed the same guest goes to the launcher and the miss is counted",
+		    r == A2X_CLAIMED && chose(f, A2X_LAUNCH_PATH) && g_reads == 0 && a2x_hook_stats.cat_read_fail == rf0 + 1);
+		free(f);
+		build(in_page, 3, 3, 72 + 24 + 24);
+		f = mkcat();
+		r = a2x_exec_decide(f->imgp);
+		arm("C17 with no reader installed a Catalyst guest whose command is in the first page is still Catalyst",
+		    r == A2X_CLAIMED && chose(f, A2X_CAT_PATH));
+		free(f);
+		a2x_read_slice = fake_reader;
+
+		/* ---- malformed commands: NO, and no read outside the declared region ---- */
+		{
+			struct cspec z[] = { { 0x19, 0, 0 }, { A2X_LC_BUILD_VERSION, 24, 6 } };
+			struct cspec four[] = { { 0x19, 4, 0 }, { A2X_LC_BUILD_VERSION, 24, 6 } };
+			struct cspec over[] = { { 0x19, 72, 0 }, { A2X_LC_BUILD_VERSION, 24, 6 } };
+			struct cspec tiny_bv[] = { { A2X_LC_BUILD_VERSION, 8, 6 }, { A2X_LC_BUILD_VERSION, 24, 6 } };
+			struct cspec zero_past[] = { { 0x19, 5000, 0 }, { 0x19, 0, 0 }, { A2X_LC_BUILD_VERSION, 24, 6 } };
+			struct cspec four_past[] = { { 0x19, 5000, 0 }, { 0x19, 4, 0 }, { A2X_LC_BUILD_VERSION, 24, 6 } };
+			struct cspec run_past[] = { { 0x19, 5000, 0 }, { A2X_LC_BUILD_VERSION, 200, 6 } };
+			struct cspec ok[] = { { 0x19, 72, 0 }, { A2X_LC_BUILD_VERSION, 24, 6 } };
+
+			build(z, 2, 2, 24 + 24);
+			f = mkcat(); r = a2x_exec_decide(f->imgp);
+			arm("M1 a command of size 0 stops the scan: not Catalyst, launcher, no read", r == A2X_CLAIMED &&
+			    chose(f, A2X_LAUNCH_PATH) && g_reads == 0);
+			free(f);
+			build(four, 2, 2, 24 + 24);
+			f = mkcat(); r = a2x_exec_decide(f->imgp);
+			arm("M2 a command of size 4 stops the scan: not Catalyst, launcher, no read", r == A2X_CLAIMED &&
+			    chose(f, A2X_LAUNCH_PATH) && g_reads == 0);
+			free(f);
+			build(over, 2, 2, 72 + 20);     /* the platform-6 command runs 4 bytes past sizeofcmds */
+			f = mkcat(); r = a2x_exec_decide(f->imgp);
+			arm("M3 a command running past sizeofcmds is not Catalyst, even though its bytes are in the page",
+			    r == A2X_CLAIMED && chose(f, A2X_LAUNCH_PATH) && g_reads == 0);
+			free(f);
+			build(tiny_bv, 2, 2, 8 + 24);
+			f = mkcat(); r = a2x_exec_decide(f->imgp);
+			arm("M4 a build-version command too small to hold a platform stops the scan", r == A2X_CLAIMED &&
+			    chose(f, A2X_LAUNCH_PATH));
+			free(f);
+			build(zero_past, 3, 3, 5000 + 8 + 24);
+			f = mkcat(); r = a2x_exec_decide(f->imgp);
+			arm("M5 a size-0 command found past the first page is not Catalyst and every read stayed inside the region",
+			    r == A2X_CLAIMED && chose(f, A2X_LAUNCH_PATH) && g_reads >= 1 && g_rd_oob == 0);
+			free(f);
+			build(four_past, 3, 3, 5000 + 8 + 24);
+			f = mkcat(); r = a2x_exec_decide(f->imgp);
+			arm("M6 a size-4 command found past the first page is not Catalyst and every read stayed inside the region",
+			    r == A2X_CLAIMED && chose(f, A2X_LAUNCH_PATH) && g_reads >= 1 && g_rd_oob == 0);
+			free(f);
+			build(run_past, 2, 2, 5000 + 100);
+			f = mkcat(); r = a2x_exec_decide(f->imgp);
+			arm("M7 a command that runs past sizeofcmds, found past the first page, is not Catalyst and nothing is read past it",
+			    r == A2X_CLAIMED && chose(f, A2X_LAUNCH_PATH) && g_rd_oob == 0);
+			free(f);
+
+			build(ok, 2, 2, 72 + 24);
+			*(uint32_t *)(void *)(g_file + 20) = A2X_CAT_MAX_CMDS_SIZE + 1;
+			f = mkcat(); r = a2x_exec_decide(f->imgp);
+			arm("M8 a sizeofcmds over 65536 is not Catalyst and nothing is read", r == A2X_CLAIMED &&
+			    chose(f, A2X_LAUNCH_PATH) && g_reads == 0);
+			free(f);
+			build(ok, 2, 2, 72 + 24);
+			*(uint32_t *)(void *)(g_file + 20) = 0;
+			f = mkcat(); r = a2x_exec_decide(f->imgp);
+			arm("M9 a sizeofcmds of 0 is not Catalyst", r == A2X_CLAIMED && chose(f, A2X_LAUNCH_PATH) && g_reads == 0);
+			free(f);
+			build(ok, 2, 1000, 72 + 24);    /* header promises 1000 commands, the region holds 2 */
+			f = mkcat(); r = a2x_exec_decide(f->imgp);
+			arm("M10 an ncmds larger than the region holds still finds the command that is there",
+			    r == A2X_CLAIMED && chose(f, A2X_CAT_PATH));
+			free(f);
+			build(ok, 2, 1, 72 + 24);       /* only the first command is counted: the platform-6 one is out of ncmds */
+			f = mkcat(); r = a2x_exec_decide(f->imgp);
+			arm("M11 a command beyond ncmds is not looked at", r == A2X_CLAIMED && chose(f, A2X_LAUNCH_PATH));
+			free(f);
+			build(past, 2, 1000, 5000 + 24);
+			f = mkcat(); r = a2x_exec_decide(f->imgp);
+			arm("M12 an ncmds larger than the region holds, scanned past the first page, ends cleanly",
+			    r == A2X_CLAIMED && chose(f, A2X_CAT_PATH) && g_rd_oob == 0);
+			free(f);
+
+			/* the pure scanner, on exactly-sized heap buffers (the sanitizer build makes an overread fatal) */
+			arm("P1 the scanner says YES for platform 6 inside the buffer",
+			    scan_exact(ok, 2, 2, 96, 96) == A2X_CAT_YES);
+			arm("P2 the scanner says NO when every command was inside the buffer and none matched",
+			    scan_exact(macos_in, 2, 2, 96, 96) == A2X_CAT_NO);
+			arm("P3 the scanner says NEED_MORE when the buffer ends before the commands do",
+			    scan_exact(ok, 2, 2, 96, 80) == A2X_CAT_NEED_MORE && scan_exact(ok, 2, 2, 96, 7) == A2X_CAT_NEED_MORE);
+			arm("P4 the scanner says NEED_MORE when only part of the build-version command is in the buffer",
+			    scan_exact(ok, 2, 2, 96, 72 + 11) == A2X_CAT_NEED_MORE &&
+			    scan_exact(ok, 2, 2, 96, 72 + 12) == A2X_CAT_YES);
+			arm("P5 the scanner says NO on size 0, size 4 and a command past total, never NEED_MORE",
+			    scan_exact(z, 2, 2, 48, 48) == A2X_CAT_NO && scan_exact(four, 2, 2, 48, 48) == A2X_CAT_NO &&
+			    scan_exact(over, 2, 2, 92, 92) == A2X_CAT_NO);
+			arm("P6 the scanner says NO for an empty region and for a short tail with commands still owed",
+			    scan_exact(ok, 2, 2, 5, 5) == A2X_CAT_NO && scan_exact(macos_in, 2, 3, 96, 96) == A2X_CAT_NO);
+		}
+
+		/* ---- extensions and odd paths keep the launcher, whatever their platform says ---- */
+		{
+			static const struct { const char *path; int cat; const char *what; } pt[] = {
+				{ "/Applications/Foo.app/Contents/MacOS/Foo", 1, "an app executable" },
+				{ "/System/Applications/Maps.app/Contents/MacOS/Maps", 1, "a system app" },
+				{ "/Applications/Foo.app/Contents/PlugIns/W.appex/Contents/MacOS/W", 0, "a widget extension (.appex, PlugIns)" },
+				{ "/Applications/Foo.app/Contents/Extensions/W.appex/Contents/MacOS/W", 0, "an extension under Extensions" },
+				{ "/Applications/Foo.app/Contents/Foo.appex/Contents/MacOS/W", 0, "an .appex outside PlugIns" },
+				{ "/Applications/Foo.app/Contents/PlugIns/Bar/Contents/.app/Contents/MacOS/W", 0, "anything under PlugIns" },
+				{ "/Applications/Foo.app/Contents/XPCServices/S.xpc/Contents/MacOS/S", 0, "an XPC service" },
+				{ "Foo.app/Contents/MacOS/Foo", 0, "a relative path" },
+				{ "/usr/local/bin/tool", 0, "a command line tool" },
+				{ "", 0, "an empty path" },
+			};
+			build(in_page, 3, 3, 72 + 24 + 24);
+			for (unsigned i = 0; i < sizeof(pt) / sizeof(pt[0]); i++) {
+				char name[160];
+				f = mkcat();
+				strcpy(f->strings, A2X_EXECUTABLE_KEY);
+				strcat(f->strings, pt[i].path);
+				r = a2x_exec_decide(f->imgp);
+				snprintf(name, sizeof(name), "PA%u a platform-6 guest that is %s goes to the %s", i, pt[i].what,
+				    pt[i].cat ? "Catalyst host" : "launcher");
+				arm(name, r == A2X_CLAIMED && chose(f, pt[i].cat ? A2X_CAT_PATH : A2X_LAUNCH_PATH));
+				free(f);
+			}
+			/* an extension whose commands run past the first page is not even read */
+			build(past, 2, 2, 5000 + 24);
+			f = mkcat();
+			strcpy(f->strings, A2X_EXECUTABLE_KEY "/Applications/Foo.app/Contents/PlugIns/W.appex/Contents/MacOS/W");
+			r = a2x_exec_decide(f->imgp);
+			arm("PB an extension with its platform-6 command past the first page goes to the launcher with no read",
+			    r == A2X_CLAIMED && chose(f, A2X_LAUNCH_PATH) && g_reads == 0);
+			free(f);
+		}
+
+		/* ---- the Catalyst check does not fire where the hook does not claim ---- */
+		build(in_page, 3, 3, 72 + 24 + 24);
+		f = mkcat();
+		*(int32_t *)(void *)(f->page + 4) = A2X_CPU_TYPE_X86_64;
+		cat0 = a2x_hook_stats.cat;
+		r = a2x_exec_decide(f->imgp);
+		arm("C18 an x86_64 file with a platform-6 command is not claimed and not counted as Catalyst",
+		    r == A2X_NOT_OURS && a2x_hook_stats.cat == cat0 && g_reads == 0);
+		free(f);
+		(void)macos_past; (void)zip_split; (void)edge;
+	}
+	arm("S3 every call is still accounted for in exactly one counter",
+	    a2x_hook_stats.seen ==
+	    a2x_hook_stats.claimed + a2x_hook_stats.not_mach +
+	    a2x_hook_stats.not_arm64 + a2x_hook_stats.no_fname +
+	    a2x_hook_stats.already + a2x_hook_stats.disabled);
+	arm("S4 Catalyst claims never exceed claims, and a failed read was always a read",
+	    a2x_hook_stats.cat <= a2x_hook_stats.claimed && a2x_hook_stats.cat_read_fail <= a2x_hook_stats.cat_read);
+	(void)g_reader_set; (void)g_rd_cmds_after;
+
 	/* The claim table. Every refusal arm must fire: B1 proves a match is possible at all. */
 	{
 		static int fileA, fileB;        /* two distinct addresses stand in for two vnodes */
@@ -573,11 +1113,11 @@ main(int argc, char **argv)
 
 	printf("\n%d arms, %d failed\n", arms, fails);
 	printf("seen=%llu claimed=%llu not_mach=%llu not_arm64=%llu "
-	    "no_fname=%llu already=%llu disabled=%llu\n",
+	    "no_fname=%llu already=%llu disabled=%llu cat=%llu cat_read=%llu cat_read_fail=%llu\n",
 	    a2x_hook_stats.seen, a2x_hook_stats.claimed,
 	    a2x_hook_stats.not_mach, a2x_hook_stats.not_arm64,
 	    a2x_hook_stats.no_fname, a2x_hook_stats.already,
-	    a2x_hook_stats.disabled);
+	    a2x_hook_stats.disabled, a2x_hook_stats.cat, a2x_hook_stats.cat_read, a2x_hook_stats.cat_read_fail);
 	return fails ? 1 : 0;
 }
 #endif /* A2X_SELFTEST */

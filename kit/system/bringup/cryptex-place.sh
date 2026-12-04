@@ -1,6 +1,7 @@
 #!/bin/bash
 # Moves Apple's OS and App cryptex content, left beside its place when macOS 27 was laid down, into place.
 # Run by ws-gate.sh before the first window server start of each boot. It never replaces a folder that holds anything.
+set -u   # an unset variable is a bug here, not an empty string
 CRYPTEXES=/System/Volumes/Preboot/Cryptexes
 STAGE_NAME=.golden-gate-stage
 VERSION_PLIST=/System/Library/CoreServices/SystemVersion.plist
@@ -8,10 +9,10 @@ say() { echo "$(date '+%F %T') cryptex-place: $*"; }
 
 running_build() { /usr/bin/plutil -extract ProductBuildVersion raw -o - "$VERSION_PLIST" 2>/dev/null; }
 
-entries() { ls -A "$1" >/dev/null 2>&1 || { echo unknown; return; }; ls -A "$1" 2>/dev/null | wc -l | tr -d ' '; }
+entries() { ls -A "${1:-}" >/dev/null 2>&1 || { echo unknown; return; }; ls -A "${1:-}" 2>/dev/null | wc -l | tr -d ' '; }
 
 place_one() {
-  local name=$1 src="$CRYPTEXES/$STAGE_NAME/$1" dst="$CRYPTEXES/$1" n
+  local name=${1:-} src="$CRYPTEXES/$STAGE_NAME/${1:-}" dst="$CRYPTEXES/${1:-}" n
   [ -d "$src" ] && [ ! -L "$src" ] || return 0
   if [ -L "$dst" ]; then say "$name: $dst is a link, not a folder; the staged content is left where it is"; return 1; fi
   if [ -d "$dst" ]; then

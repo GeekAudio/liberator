@@ -28,15 +28,37 @@ DRIVERS = [
     {   # Realtek Wi-Fi 6/6E/7 (RTW89) and the RTW88 cards the engine has no driver for, native Wi-Fi menu
         "name": "AirportRTW", "repo": "souissiak1-maker/AirportRTW", "section": "Network", "experimental": True,
         "ids": ["10EC-8852", "10EC-A85A", "10EC-B852", "10EC-B85B", "10EC-B851", "10EC-B520", "10EC-C852",
-                "10EC-8922", "10EC-892B", "10EC-C82F", "10EC-B821", "10EC-D723"],
+                "10EC-8922", "10EC-892B", "10EC-C82F", "10EC-B821", "10EC-D723", "10EC-8821"],
         "requires": ["AMFIPass"],
         "builds": {
-            SEQUOIA: ("https://github.com/souissiak1-maker/AirportRTW/releases/download/V2.1.0/AirportRTW-Sequoia-Release.zip",
-                      20187077, "1e6b5daf388968d5af42a26b51b71a1b1019bd9229efe08474d3d4f26931d1b7"),
-            TAHOE: ("https://github.com/souissiak1-maker/AirportRTW/releases/download/V2.1.0/AirportRTW-Tahoe-Release.zip",
-                    20187579, "3c5b6a31d23d088826614d54267bdc9f33137b1e8a67df9b38a94ef558ea6ed1"),
+            SEQUOIA: ("https://github.com/souissiak1-maker/AirportRTW/releases/download/V2.3.3/AirportRTW-Sequoia-Release.zip",
+                      20181030, "c34945ff6558bfa226be5398a4e97b8677e4280a9351b65fbcebc355f1521099"),
+            TAHOE: ("https://github.com/souissiak1-maker/AirportRTW/releases/download/V2.3.3/AirportRTW-Tahoe-Release.zip",
+                    20225204, "0ea85ab1558b9dbb61d8af1611fa8cad64bddbe2dcd732d92eb848801a737d93"),
         },
-        "what": "Realtek Wi-Fi (AirportRTW 2.1.0, native Wi-Fi menu)",
+        "what": "Realtek Wi-Fi (AirportRTW 2.3.3, native Wi-Fi menu)",
+    },
+    {   # Intel BE200 / BE201 / BE202 Wi-Fi 7 on Sequoia: Eric's AirportItlwm build (GPL-2.0, fetched from the author). The
+        # kext folder inside the zip is named for the build, so the entry is named the same: the engine looks the kext up
+        # by that name. One entry per macOS, so exactly one Intel Wi-Fi kext is ever added.
+        "name": "AirportItlwm-Sequoia-BE200", "repo": "Ersiter/Eric-AirportItlwm", "section": "Network", "experimental": True,
+        "ids": ["8086-272B", "8086-A840", "8086-7740", "8086-4D40"],
+        "conflicts": ["AirportItlwm", "itlwm"], "quiet_without_build": True, "boot_args": ["itlwm_he=1"],
+        "builds": {
+            SEQUOIA: ("https://github.com/Ersiter/Eric-AirportItlwm/releases/download/FIX31-20261109/AirportItlwm-BE200-macOS15-Sequoia-20261109-Fix31-Release.zip",
+                      18025467, "3951b1aba7d0b4c42ad24b80453165c9d40409920caf6b8737dd5ca7df5adb93"),
+        },
+        "what": "Intel BE200/BE201 Wi-Fi 7 (AirportItlwm Fix31 by Eric, native Wi-Fi menu)",
+    },
+    {   # the same driver for Tahoe
+        "name": "AirportItlwm-Tahoe-BE200", "repo": "Ersiter/Eric-AirportItlwm", "section": "Network", "experimental": True,
+        "ids": ["8086-272B", "8086-A840", "8086-7740", "8086-4D40"],
+        "conflicts": ["AirportItlwm", "itlwm"], "quiet_without_build": True, "boot_args": ["itlwm_he=1"],
+        "builds": {
+            TAHOE: ("https://github.com/Ersiter/Eric-AirportItlwm/releases/download/FIX31-20261109/AirportItlwm-BE200-macOS26-Tahoe-20261109-Fix31-Release.zip",
+                    18026183, "741171027ad07d03c5c745d93c9251ef129ffdb295d10de20285e9bd24b266f9"),
+        },
+        "what": "Intel BE200/BE201 Wi-Fi 7 (AirportItlwm Fix31 by Eric, native Wi-Fi menu)",
     },
     {   # MediaTek MT7921 / MT7922 / RZ616 on Tahoe: the native Wi-Fi menu (Sequoia keeps netsupport.py's build)
         "name": "AirportMtkWlan", "repo": "flxxxxddd/SimpleMtkWlan", "section": "Network", "experimental": True,
@@ -47,6 +69,16 @@ DRIVERS = [
                     1848113, "3b3f354f88d2ff3a3987d7adbeeb3a96b7929a22909115fab602fbaa6b22dcc0"),
         },
         "what": "MediaTek Wi-Fi (AirportMtkWlan 1.5.0, native Wi-Fi menu)",
+    },
+    {   # Qualcomm QCA6174 / QCA9377 Wi-Fi: the author's own release (GPL-3.0), tested by the author on Sequoia only; macOS 26 is
+        # untested (its README names no other system). Fetched from the author, never mirrored (mirror.json names nothing of it).
+        "name": "Ath10kMac", "repo": "jonasw8/Ath10kMac", "section": "Network", "experimental": True,
+        "ids": ["168C-003E", "168C-0042"],
+        "builds": {
+            v: ("https://github.com/jonasw8/Ath10kMac/releases/download/v0.0.96/Ath10kMac-0.0.96-x86_64.zip",
+                1334407, "21cdac54c11b7b13d8e46d000d5c78fe3106a39bc830236c82f361666d051697") for v in (SEQUOIA, TAHOE)
+        },
+        "what": "Qualcomm QCA6174 / QCA9377 Wi-Fi (Ath10kMac 0.0.96; the author tested macOS 15, macOS 26 is untested here; QCA9377 is experimental)",
     },
     {   # Qualcomm WCN7850 / FastConnect 7800 (NCM865) Wi-Fi; built for Tahoe (MinKernel 25)
         "name": "AirportWCN7850", "repo": "razvanccr/AirportWCN7850", "section": "Network", "experimental": True,
@@ -92,29 +124,29 @@ DRIVERS = [
         "what": "AMD USB storage disconnect fix (KernReserveLow 1.0.0, reserves about 155 MB of low RAM)",
     },
     {   # Lenovo firmware that loads Microsoft's cloud-recovery driver: random vm_page_validate_no_references panics
-        "name": "LegionCbmrFix.efi", "repo": "watchthelight-labs/LegionCbmrFix", "section": None, "vendor": "LENOVO",
+        "name": "LegionCbmrFix.efi", "repo": "watchthelight-labs/WTLLegionCbmrFix", "section": None, "vendor": "LENOVO",
         "experimental": True, "efi": True,
         "builds": {
-            v: ("https://github.com/watchthelight-labs/LegionCbmrFix/releases/download/1.0.0/LegionCbmrFix-1.0.0.zip",
+            v: ("https://github.com/watchthelight-labs/WTLLegionCbmrFix/releases/download/1.0.0/LegionCbmrFix-1.0.0.zip",
                 961, "52f7217896ca72c74a2527f5e5943939dda99a3b46bba4651bc05cd135255ec9") for v in (SEQUOIA, TAHOE)
         },
         "what": "Lenovo cloud-recovery panic fix (LegionCbmrFix 1.0.0)",
     },
     {   # Arrow Lake-HX / 800-series PCH I2C controllers, so VoodooI2C drives the touchpad (codeless)
-        "name": "LegionI2CArrowLake", "repo": "watchthelight-labs/LegionI2CArrowLake", "section": None,
+        "name": "LegionI2CArrowLake", "repo": "watchthelight-labs/WTLI2CArrowLake", "section": None,
         "experimental": False, "ids": ["8086-7F4C", "8086-7F4D", "8086-7F4E", "8086-7F4F"],
         "requires": ["VoodooI2C"], "only_with": "VoodooI2C",
         "builds": {
-            v: ("https://github.com/watchthelight-labs/LegionI2CArrowLake/releases/download/1.1.0/LegionI2CArrowLake-1.1.0.zip",
-                2341, "41cae11bbd5e12a6a9949bb5a3320fca6ee74b3fceaa2ae728a28070b55ef6ea") for v in (SEQUOIA, TAHOE)
+            v: ("https://github.com/watchthelight-labs/WTLI2CArrowLake/releases/download/1.2.0/LegionI2CArrowLake-1.2.0.zip",
+                1282, "69a0004ac6582071f4feb0222ff51b3206cf743c31cdf0afd399013bb7d04124") for v in (SEQUOIA, TAHOE)
         },
-        "what": "Arrow Lake I2C touchpad controller (LegionI2CArrowLake 1.1.0)",
+        "what": "Arrow Lake I2C touchpad controller (LegionI2CArrowLake 1.2.0)",
     },
     {   # ITE 8258 USB keyboard (048D:C195): without it the internal keyboard enumerates but does not type (codeless)
-        "name": "LegionITEKbdFix", "repo": "watchthelight-labs/LegionITEKbdFix", "section": None, "experimental": False,
+        "name": "LegionITEKbdFix", "repo": "watchthelight-labs/WTLLegionITEKbdFix", "section": None, "experimental": False,
         "ids": ["048D-C195"],
         "builds": {
-            v: ("https://github.com/watchthelight-labs/LegionITEKbdFix/releases/download/1.0.0/LegionITEKbdFix-1.0.0.zip",
+            v: ("https://github.com/watchthelight-labs/WTLLegionITEKbdFix/releases/download/1.0.0/LegionITEKbdFix-1.0.0.zip",
                 2147, "3624df9a1b5da807213761cbc5cb9b5b54398bd7c12adf2116f2a73911af8645") for v in (SEQUOIA, TAHOE)
         },
         "what": "ITE 8258 laptop keyboard (LegionITEKbdFix 1.0.0)",
@@ -131,10 +163,10 @@ DRIVERS = [
         "what": "Intel MKL compatibility for AMD processors (IntelMKLFixup 1.0.0)",
     },
     {   # Arrow Lake (Core Ultra 200HX): real clocks and power limits on Tahoe; does nothing on any other CPU
-        "name": "LegionCpuPower", "repo": "watchthelight-labs/LegionCpuPower", "section": None, "codename": "Arrow Lake",
+        "name": "LegionCpuPower", "repo": "watchthelight-labs/WTLLegionCpuPower", "section": None, "codename": "Arrow Lake",
         "experimental": True, "requires": ["Lilu"],
         "builds": {
-            TAHOE: ("https://github.com/watchthelight-labs/LegionCpuPower/releases/download/0.3.3/LegionCpuPower-0.3.3.zip",
+            TAHOE: ("https://github.com/watchthelight-labs/WTLLegionCpuPower/releases/download/0.3.3/LegionCpuPower-0.3.3.zip",
                     75086, "441a25bd349395954208c60e6577494987f5f4f4aede4a8a20681d28302bc813"),
         },
         "what": "Arrow Lake CPU clocks and power (LegionCpuPower 0.3.3)",
@@ -205,6 +237,8 @@ def _decide(d, report, macos_version, experimental, engine_kexts=()):
     if d.get("only_with") and d["only_with"] not in engine_kexts:
         return None, None
     if not build_for(d, macos_version):
+        if d.get("quiet_without_build"):
+            return None, None            # a sibling entry carries the build for the other macOS
         return None, f"{d['what']}: matches this machine but has no build for this macOS version; not added."
     if d["experimental"] and not experimental:
         return None, (f"{d['what']}: a community driver exists for this hardware and is NOT in this build. "

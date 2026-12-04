@@ -1,4 +1,6 @@
 """The experimental older macOS releases: the module's own named arms, and the opt-in at the engine's door."""
+import sys as _sys, os as _os
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import os
 import subprocess
 import sys
@@ -45,7 +47,7 @@ class LegacyTargets(unittest.TestCase):
     def test_windows_picker_matches_the_engine(self):
         import re
         from p1401 import legacy
-        src = open(os.path.join(REPO, "windows", "App", "MainForm.cs"), encoding="utf-8").read()
+        src = __import__("winsrc").main_form()
         names = re.search(r"OlderNames = \{(.*?)\};", src, re.S).group(1)
         older = re.findall(r'"([^"]+)"', names)
         # picker order is newest first: after Sequoia, Tahoe and (with a v3 kit) macOS 27 comes Darwin 23, the last is Darwin 11

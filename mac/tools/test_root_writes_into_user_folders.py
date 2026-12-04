@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[2] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 
 MAC = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parents[1]
 FAILS = []
@@ -48,7 +49,7 @@ if m:
     arm("chown never follows a link (-h)", "/usr/sbin/chown -h " in tmpl)
 
 # 2. a newest-release driver package must verify against the release key before it is installed
-main = (MAC / "Sources/main.swift").read_text()
+main = read_swift(MAC / "Sources/main.swift")
 pdf = main[main.find("private func processDriverFile"):]
 pdf = pdf[:pdf.find("\n    }\n")]
 arm("processDriverFile checks the release signature for a newest-release package",

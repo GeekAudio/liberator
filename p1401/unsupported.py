@@ -8,6 +8,8 @@ for (community.reclaim, netsupport) is never reported as lost.
 """
 import re
 
+from . import bt_outcome
+
 WIFI_WORDS = ("wi-fi", "wifi", "wireless", "wlan", "802.11", "wi fi", "be200", "be201", "ax200", "ax201", "ax203", "ax210",
               "ax211", "ax411", "qca6", "qca9", "wcn", "fastconnect", "mt79", "mt76", "rtl88", "rtl81", "rtw8", "ar9", "bcm43",
               "bcm94")
@@ -38,7 +40,7 @@ def _label(name, props):
     return f"{name} ({did})" if did else name
 
 
-def _text(section, name, props, wifi_ok):
+def _text(section, name, props, wifi_ok, sound_left=True):
     label = _label(name, props)
     if section == "Network":
         if _is_wifi(name, props):
@@ -49,14 +51,21 @@ def _text(section, name, props, wifi_ok):
                 + ("Wi-Fi works on this PC. " if wifi_ok else "")
                 + "A USB Ethernet adapter based on a Realtek RTL8153 or ASIX AX88179 chip works.")
     if section == "Bluetooth":
+        why = bt_outcome.sentence(props.get("Device ID"))
         return (f"Bluetooth: {label} has no macOS driver, so Bluetooth keyboards, mice and headphones will not connect "
-                "through it. Use a USB Bluetooth adapter built on a Broadcom chip, or wired or 2.4 GHz-dongle devices.")
+                "through it; a USB Bluetooth adapter built on a Broadcom chip works, and so do wired or 2.4 GHz-dongle "
+                "devices." + (" " + why[:1].upper() + why[1:] + "." if why else ""))
     if section == "SD Controller":
         return (f"Card reader: {label} has no macOS driver, so the SD card slot will not work. A USB card reader does.")
     if section == "Storage Controllers":
         return (f"Drive: {label} is a storage device macOS is known not to work with, so 1401 leaves it out of the setup. "
                 "Install macOS on another drive (a different SSD, a SATA SSD or a USB SSD); this one cannot hold macOS.")
     if section == "Sound":
+        if not sound_left:
+            # The one device macOS cannot drive is the PC's only sound device (a main codec such as Senary 14F1-1F87 on
+            # 71 field PCs, or AMD 1022-15E2): "use the motherboard's audio" would send the user to the very device lost.
+            return (f"Sound: {label} has no macOS driver and this PC has no other sound device macOS can use, so it will "
+                    "have no built-in sound. A USB audio device or Bluetooth headphones work without a driver.")
         if str(props.get("Device ID", "")).upper().startswith("10DE"):
             return (f"Sound: {label} (audio over HDMI or DisplayPort from the graphics card) is not set up in macOS. "
                     "Use the motherboard's audio jacks or a USB audio device.")
@@ -108,7 +117,8 @@ def _graphics(label, props, macos, kept):
     drives = (f"{kept} drives the display" if kept else
               "macOS shows the picture through the firmware's basic display (the desktop and apps work, with no graphics acceleration)")
     return (f"Graphics: {label} has no macOS driver on this macOS version, so it is switched off; {drives}. "
-            "The NullMoth driver covers GeForce GTX 16 series and newer.")
+            "The NullMoth driver covers GeForce GTX 16 series and newer, and an AMD Radeon RX 6000 series or older card has a "
+            "macOS driver of its own: a card from either list gives the full desktop.")
 
 
 def _deselected(section, label, kept):
@@ -128,6 +138,9 @@ def notes(report, disabled, customization=None, macos=None, explained=(), existi
     existing = [n for n in existing if "\n" not in n]     # the engine's multi-line transcripts print every ID; they explain nothing
     customization = customization or {}
     wifi_ok = any(isinstance(p, dict) and _is_wifi(n, p) and n not in disabled for n, p in (report.get("Network") or {}).items())
+    # Sound devices still switched on after the driver passes: with none left, the sound note must not point at "the other one".
+    sound_left = any(isinstance(p, dict) and f"Sound: {n}" not in disabled and n not in disabled
+                     for n, p in (report.get("Sound") or {}).items())
     for key, props in (disabled or {}).items():
         props = props if isinstance(props, dict) else {}
         section, name = locate(report, key, props)
@@ -145,12 +158,13 @@ def notes(report, disabled, customization=None, macos=None, explained=(), existi
         elif has_driver(props, macos) and section in ("Network", "Bluetooth"):
             out.append(_deselected(section, label, kept))
         else:
-            text = _text(section, name, props, wifi_ok)
+            text = _text(section, name, props, wifi_ok, sound_left)
             if text:
                 out.append(text)
     if bio:
         out.append("Fingerprint or face sign-in: " + "; ".join(bio) + ". macOS does not support PC fingerprint or face "
-                   "sensors (Touch ID needs Apple's own security chip), so sign in with the password.")
+                   "sensors (Touch ID needs Apple's own security chip), so sign in with the account password, which works "
+                   "on every PC.")
     return out
 
 

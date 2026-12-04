@@ -123,7 +123,7 @@ namespace A1401
             }
             finally
             {
-                if (temporary != null) { try { File.Delete(temporary); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+                if (temporary != null) { try { File.Delete(temporary); } catch (IOException) { } catch (UnauthorizedAccessException) { } }   // best effort: a temporary file that cannot be removed is harmless
             }
         }
         internal static string[] Find(string work)

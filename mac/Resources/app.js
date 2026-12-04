@@ -95,7 +95,7 @@ function gmEvent(d) {
 function render(m) {
   S.mac = m;
   // The community GPU cards appear only on a Mac whose scan shows the GPU they are for.
-  $("xecard").hidden = !m.gpus.some((g) => g.xe); $("rdna4card").hidden = !m.gpus.some((g) => g.rdna4);
+  $("ytcard").hidden = !m.yt6801; $("xecard").hidden = !m.gpus.some((g) => g.xe); $("rdna4card").hidden = !m.gpus.some((g) => g.rdna4);
   $("ver").textContent = m.version;
   const card = m.gpus.find((g) => g.supported) || m.gpus.find((g) => g.vendor === "10DE");
   const on = m.kexts >= 4 && m.metal.some((n) => /NVIDIA|GeForce|RTX/i.test(n));
@@ -108,15 +108,27 @@ function render(m) {
       row("Resizable BAR", esc(rb) + (Number(f["nvrm-rebar-max-mb"]) ? ", up to " + esc(mb(f["nvrm-rebar-max-mb"])) : "") + "; Above 4G Decoding: " + esc(String(f["nvrm-above-4g"] || "unknown"))) +
       row("PCIe link power (ASPM)", esc(String(f["nvrm-aspm"] || "unknown")));
   }
+  // Per-model verdicts, generated from p1401/mac_verdict.py: MAC_MODELS maps a model to an entry of MAC_REASONS [code, text].
+  // Only MacPro6,1 is proven; every other entry names the blocker.
+  const MAC_REASONS = [["cannot", "Core Solo/Duo cannot run the x86_64-only kernel (32-bit CPU)"], ["spi-untested", "SPI keyboard and trackpad carried from Tahoe, untested on hardware"], ["cannot", "no SSE4.1, which 27 needs; software emulation is too slow to use"], ["no-metal", "no Metal GPU, and 27 userspace needs Metal; software rendering is not working yet"], ["driver-carry-untested", "GPU driver must be carried from Tahoe and re-linked for 27; not run on this model"], ["t2-untested", "T2 chip with OpenCore is not working (OCLP #1136); T2 audio has no route"], ["gpu-swap", "stock GPU has no Metal; fit a Polaris card and follow the MacPro6,1 path (untested on this model)"], ["proven", "runs the newest macOS to the desktop (measured)"]];
+  const MAC_MODELS = {"MacBook1,1":0,"MacBook10,1":1,"MacBook2,1":2,"MacBook3,1":2,"MacBook4,1":3,"MacBook5,1":3,"MacBook5,2":3,"MacBook6,1":3,"MacBook7,1":3,"MacBook8,1":1,"MacBook9,1":1,"MacBookAir1,1":2,"MacBookAir2,1":3,"MacBookAir3,1":3,"MacBookAir3,2":3,"MacBookAir4,1":3,"MacBookAir4,2":3,"MacBookAir5,1":4,"MacBookAir5,2":4,"MacBookAir6,1":4,"MacBookAir6,2":4,"MacBookAir7,1":4,"MacBookAir7,2":4,"MacBookAir8,1":5,"MacBookAir8,2":5,"MacBookAir9,1":5,"MacBookPro1,1":0,"MacBookPro1,2":0,"MacBookPro10,1":4,"MacBookPro10,2":4,"MacBookPro11,1":4,"MacBookPro11,2":4,"MacBookPro11,3":4,"MacBookPro11,4":4,"MacBookPro11,5":4,"MacBookPro12,1":1,"MacBookPro13,1":1,"MacBookPro13,2":1,"MacBookPro13,3":1,"MacBookPro14,1":1,"MacBookPro14,2":1,"MacBookPro14,3":1,"MacBookPro15,1":5,"MacBookPro15,2":5,"MacBookPro15,3":5,"MacBookPro15,4":5,"MacBookPro16,1":5,"MacBookPro16,2":5,"MacBookPro16,3":5,"MacBookPro16,4":5,"MacBookPro2,1":2,"MacBookPro2,2":2,"MacBookPro3,1":2,"MacBookPro4,1":3,"MacBookPro5,1":3,"MacBookPro5,2":3,"MacBookPro5,3":3,"MacBookPro5,4":3,"MacBookPro5,5":3,"MacBookPro6,1":3,"MacBookPro6,2":3,"MacBookPro7,1":3,"MacBookPro8,1":3,"MacBookPro8,2":3,"MacBookPro8,3":3,"MacBookPro9,1":4,"MacBookPro9,2":4,"MacPro1,1":2,"MacPro2,1":2,"MacPro3,1":6,"MacPro4,1":6,"MacPro5,1":6,"MacPro6,1":7,"MacPro7,1":5,"Macmini1,1":0,"Macmini2,1":2,"Macmini3,1":3,"Macmini4,1":3,"Macmini5,1":3,"Macmini5,2":3,"Macmini5,3":3,"Macmini6,1":4,"Macmini6,2":4,"Macmini7,1":4,"Macmini8,1":5,"Xserve1,1":2,"Xserve2,1":6,"Xserve3,1":6,"iMac10,1":3,"iMac11,1":3,"iMac11,2":3,"iMac11,3":3,"iMac12,1":3,"iMac12,2":3,"iMac13,1":4,"iMac13,2":4,"iMac13,3":4,"iMac14,1":4,"iMac14,2":4,"iMac14,3":4,"iMac14,4":4,"iMac15,1":4,"iMac16,1":4,"iMac16,2":4,"iMac17,1":4,"iMac18,1":1,"iMac18,2":1,"iMac18,3":1,"iMac19,1":4,"iMac19,2":4,"iMac20,1":5,"iMac20,2":5,"iMac4,1":0,"iMac4,2":0,"iMac5,1":2,"iMac5,2":2,"iMac6,1":2,"iMac7,1":2,"iMac8,1":3,"iMac9,1":3,"iMacPro1,1":5};
+  const MAC_GATE = {"MacBook1,1": "32-bit CPU and 32-bit EFI: 27 has no 32-bit kernel", "MacBookPro1,1": "32-bit CPU and 32-bit EFI: 27 has no 32-bit kernel", "MacBookPro1,2": "32-bit CPU and 32-bit EFI: 27 has no 32-bit kernel", "iMac4,1": "32-bit CPU and 32-bit EFI: 27 has no 32-bit kernel", "iMac4,2": "32-bit CPU and 32-bit EFI: 27 has no 32-bit kernel", "Macmini1,1": "32-bit CPU and 32-bit EFI: 27 has no 32-bit kernel", "MacPro1,1": "64-bit CPU but 32-bit EFI: the installer's 64-bit OpenCore cannot be loaded, and its NVIDIA cards have no GOP", "MacPro2,1": "64-bit CPU but 32-bit EFI: the installer's 64-bit OpenCore cannot be loaded, and its NVIDIA cards have no GOP"};
+  function macVerdict(model) {
+    const i = MAC_MODELS[model]; if (i === undefined) return "";
+    return (MAC_GATE[model] ? MAC_GATE[model] + ". " : "") + MAC_REASONS[i][1];
+  }
   $("mac").innerHTML =
     row("macOS", esc(m.macos) + (OS_OK.includes(m.major) ? "" : ' <span class="bad">(not a macOS Liberator runs on)</span>')) +
     row("Processor", m.arch === "x86_64" && !m.translated ? "x86_64" : '<span class="bad">Apple silicon - this driver is for Intel Macs and PCs</span>') +
+    (macVerdict(m.hwModel) && m.arch === "x86_64" && !m.translated ? row("This Mac model", esc(macVerdict(m.hwModel))) : "") +
     row("Graphics", m.gpus.length ? m.gpus.map((g) => esc(g.name) + (g.supported ? (g.tested ? ' <span class="good">listed device, model tested</span>' : ' <span class="warn">listed by NVIDIA, model not tested yet</span>') : g.vendor === "10DE" ? ' <span class="bad">not supported (needs RTX 20 series or newer)</span>' : "")).join("<br>") : "none found") +
     nvrmFactRows(m) +
     row("OpenCore", m.opencore ? esc(m.opencore) : m.nativeMacPro ? 'not needed: Mac Pro (2019) on Apple\'s firmware <span class="warn">(experimental, needs SIP off)</span>' : '<span class="warn">not detected</span>') +
     row("Installed driver package", m.installedDriverVersion ? esc(m.installedDriverVersion) : "No version record") +
     row("NullMoth driver", on ? '<span class="good">running</span> (' + esc(m.metal.join(", ")) + ")" : m.kexts >= 4 ? '<span class="warn">loaded, no NVIDIA Metal device yet</span>' : m.files ? '<span class="warn">installed, not running yet</span>' : "not installed");
 
+  // Apple silicon and an unsupported macOS rule out every path. The other reasons are about installing the NVIDIA driver,
+  // which Golden Gate does not need: when its card accepts this Mac they are shown as a note, not a refusal (see nvOnly below).
   let why = "";
   if (m.arch !== "x86_64" || m.translated) why = "This Mac has Apple silicon. Its own graphics are already Apple's.";
   else if (!OS_OK.includes(m.major)) why = esc(V.otherOs) + esc(m.macos) + ".";
@@ -146,6 +158,13 @@ function render(m) {
   $("ggkitr").textContent = S.ggKit === "current" ? $("ggkitr").dataset.current : S.ggKit === "other" ? $("ggkitr").dataset.other : "";
   if (m.goldenGate && !S.ggReady && !$("ggt").textContent) $("ggt").textContent = OS_FROM.includes(m.major) ? $("ggt").dataset.need : $("ggt").dataset.from;
   $("steps").hidden = true;
+  // the reasons above the first two are all about the NVIDIA driver; the first two rule out Golden Gate as well
+  const nvOnly = !!why && m.arch === "x86_64" && !m.translated && OS_OK.includes(m.major);
+  if (why && nvOnly && S.ggReady) {
+    // the same verdict the Golden Gate card uses (ggWhy above): a Mac it accepts never gets the refusal banner
+    $("verdict").innerHTML = `<p class="warn">${esc(V.noNvidiaGg)}</p><p>${why}</p>`;
+    return;
+  }
   if (why) { $("verdict").innerHTML = `<p class="bad">Liberator can't be used here.</p><p>${why}</p>`; return; }
   // On a starting system the driver there belongs to the other app; this one only makes the move.
   if (OS_FROM.includes(m.major)) {
@@ -426,6 +445,10 @@ $("xeon").onclick = () => post({ act: "xe", on: true, efi: efi() });
 $("xeoff").onclick = () => post({ act: "xe", on: false, efi: efi() });
 $("r4on").onclick = () => post({ act: "rdna4", on: true, efi: efi() });
 $("r4off").onclick = () => post({ act: "rdna4", on: false, efi: efi() });
+$("ytget").onclick = () => { $("ytr").textContent = "Downloading from the author..."; post({ act: "yt6801", op: "get" }); };
+$("ytcheck").onclick = () => post({ act: "yt6801", op: "check" });
+$("itlon").onclick = () => post({ act: "itlwm", on: true, efi: efi() });
+$("itloff").onclick = () => post({ act: "itlwm", on: false, efi: efi() });
 const prevOn = NM.on;
 NM.on = (m) => {
   if (m.event === "diagnosticsStatus") { $("odr").textContent = m.data.text; return; }
@@ -445,6 +468,7 @@ NM.on = (m) => {
     }
     usbRender(); return;
   }
+  if (m.event === "yt6801") { $("ytr").textContent = m.data.text; return; }
   if (m.event === "usbErr") { $("uerr").textContent = m.data; return; }
   if (m.event === "early") {
     $("earlyr").textContent = m.data.on ? "On: new drivers reach this Mac first, before they are offered to everyone." : "Off: this Mac gets releases once they have held up for everyone who went first.";

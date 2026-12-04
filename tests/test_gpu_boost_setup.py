@@ -8,6 +8,7 @@ import tarfile
 import tempfile
 import sys
 import unittest
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[1] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 T = (ROOT / "mac/Resources/nullmoth-setup.sh").read_text()
@@ -92,7 +93,7 @@ class Boost(unittest.TestCase):
 
 class Wiring(unittest.TestCase):
     def test_status_is_read_by_the_app_without_a_password_and_on_carries_the_package(self):
-        swift = (ROOT / "mac/Sources/main.swift").read_text()
+        swift = read_swift(ROOT / "mac/Sources/main.swift")
         self.assertIn('send("boostStatus"', swift)
         self.assertIn('"--gpu-boost", "on", "--pkg", pkg.path, "--sha", pkg.sha', swift)
         self.assertIn('extra: ["--gpu-boost", op]', swift)

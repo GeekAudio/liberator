@@ -1,0 +1,1322 @@
+diff --git a/Daemon/compat/include/linux/dmi.h b/Daemon/compat/include/linux/dmi.h
+index ba6551f..c2d9cf0 100644
+--- a/Daemon/compat/include/linux/dmi.h
++++ b/Daemon/compat/include/linux/dmi.h
+@@ -9,3 +9,16 @@
+  */
+ 
+ #include <lkpi/lkpi.h>
++
++#ifndef LKPI_DMI_H
++#define LKPI_DMI_H
++#include <lkpi/lkpi.h>
++
++/* the SMBIOS structure header: type, length, handle (SMBIOS specification) */
++struct dmi_header {
++	u8 type;
++	u8 length;
++	__le16 handle;
++} __packed;
++int dmi_walk(void (*decode)(const struct dmi_header *, void *), void *private_data);
++#endif
+diff --git a/Daemon/compat/include/linux/hashtable.h b/Daemon/compat/include/linux/hashtable.h
+new file mode 100644
+index 0000000..26f4ed8
+--- /dev/null
++++ b/Daemon/compat/include/linux/hashtable.h
+@@ -0,0 +1,67 @@
++/*
++ * hashtable.h
++ * RTW89 for macOS
++ *
++ * Fixed-size hash tables over the hlist the port already has: DEFINE_HASHTABLE, DECLARE_HASHTABLE, hash_init, hash_add, hash_del,
++ * hash_empty, hash_for_each, hash_for_each_safe, hash_for_each_possible, hash_for_each_possible_safe, hash_min, HASH_SIZE, HASH_BITS.
++ * The bucket is chosen by a multiplicative hash (the 32-bit Fibonacci constant), so entries land in different buckets from Linux; nothing
++ * depends on the bucket order.
++ *
++ * Written for this port from the public API (names, argument order, return values); no Linux source text is copied.
++ *
++ * Copyright (c) 2026 NullMoth Systems. All rights reserved.
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++#ifndef LKPI_HASHTABLE_H
++#define LKPI_HASHTABLE_H
++#include <lkpi/lkpi.h>
++
++#ifndef hash_32
++static inline u32 hash_32(u32 val, unsigned int bits) { return (u32)(val * 0x9e3779b1u) >> (32 - bits); }
++static inline u32 hash_64(u64 val, unsigned int bits) { return (u32)((val * 0x9e3779b97f4a7c15ull) >> (64 - bits)); }
++#define hash_long(val, bits) hash_64((u64)(val), bits)
++#endif
++#ifndef __read_mostly
++#define __read_mostly
++#endif
++
++#define DEFINE_HASHTABLE(name, bits) struct hlist_head name[1 << (bits)] = { [0 ... ((1 << (bits)) - 1)] = HLIST_HEAD_INIT }
++#define DECLARE_HASHTABLE(name, bits) struct hlist_head name[1 << (bits)]
++#define HASH_SIZE(name) ((unsigned int)ARRAY_SIZE(name))
++#define HASH_BITS(name) ((unsigned int)ilog2(HASH_SIZE(name)))
++#define hash_min(val, bits) (sizeof(val) <= 4 ? hash_32((u32)(val), bits) : hash_long(val, bits))
++
++static inline void __hash_init(struct hlist_head *ht, unsigned int size)
++{
++	unsigned int i;
++	for (i = 0; i < size; i++)
++		INIT_HLIST_HEAD(&ht[i]);
++}
++#define hash_init(ht) __hash_init(ht, HASH_SIZE(ht))
++#define hash_add(ht, node, key) hlist_add_head(node, &(ht)[hash_min(key, HASH_BITS(ht))])
++static inline bool hash_hashed(struct hlist_node *node) { return !hlist_unhashed(node); }
++static inline bool __hash_empty(struct hlist_head *ht, unsigned int size)
++{
++	unsigned int i;
++	for (i = 0; i < size; i++)
++		if (!hlist_empty(&ht[i]))
++			return false;
++	return true;
++}
++#define hash_empty(ht) __hash_empty(ht, HASH_SIZE(ht))
++static inline void hash_del(struct hlist_node *node) { hlist_del_init(node); }
++
++#define hash_for_each(ht, bkt, obj, member) \
++	for ((bkt) = 0; (bkt) < HASH_SIZE(ht); (bkt)++) hlist_for_each_entry(obj, &(ht)[bkt], member)
++#define hash_for_each_safe(ht, bkt, tmp, obj, member) \
++	for ((bkt) = 0; (bkt) < HASH_SIZE(ht); (bkt)++) hlist_for_each_entry_safe(obj, tmp, &(ht)[bkt], member)
++#define hash_for_each_possible(ht, obj, member, key) \
++	hlist_for_each_entry(obj, &(ht)[hash_min(key, HASH_BITS(ht))], member)
++#define hash_for_each_possible_safe(ht, obj, tmp, member, key) \
++	hlist_for_each_entry_safe(obj, tmp, &(ht)[hash_min(key, HASH_BITS(ht))], member)
++/* RCU forms: the port has no RCU, so they are the plain forms */
++#define hash_add_rcu hash_add
++#define hash_del_rcu hash_del
++#define hash_for_each_rcu hash_for_each
++#define hash_for_each_possible_rcu(ht, obj, member, key, ...) hash_for_each_possible(ht, obj, member, key)
++#endif
+diff --git a/Daemon/compat/include/linux/kfifo.h b/Daemon/compat/include/linux/kfifo.h
+new file mode 100644
+index 0000000..252334e
+--- /dev/null
++++ b/Daemon/compat/include/linux/kfifo.h
+@@ -0,0 +1,53 @@
++/*
++ * kfifo.h
++ * RTW89 for macOS
++ *
++ * The typed pointer-style FIFO the Wi-Fi drivers use: DECLARE_KFIFO_PTR, kfifo_alloc, kfifo_free, kfifo_put, kfifo_get, kfifo_in,
++ * kfifo_out, kfifo_len, kfifo_is_empty, kfifo_is_full, kfifo_avail, kfifo_size, kfifo_reset. Power-of-two ring indexed by free-running
++ * in / out counters. Not thread-safe by itself, like the originals: callers serialise (single producer, single consumer).
++ *
++ * Written for this port from the public API (names, argument order, return values); no Linux source text is copied.
++ *
++ * Copyright (c) 2026 NullMoth Systems. All rights reserved.
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++#ifndef NMX_KFIFO_H
++#define NMX_KFIFO_H
++#include <lkpi/lkpi.h>
++#include <linux/kernel.h>
++
++#define DECLARE_KFIFO_PTR(fifo, type) struct { unsigned int in, out, mask; type *data; } fifo
++
++static inline unsigned int nmx_kfifo_pow2(unsigned int n) { unsigned int p = 1; while (p < n) p <<= 1; return p; }
++
++#define kfifo_initialized(fifo) ((fifo)->mask != 0)
++#define kfifo_size(fifo) ((fifo)->mask + 1)
++#define kfifo_len(fifo) ((unsigned int)((fifo)->in - (fifo)->out))
++#define kfifo_is_empty(fifo) ((fifo)->in == (fifo)->out)
++#define kfifo_is_full(fifo) (kfifo_len(fifo) > (fifo)->mask)
++#define kfifo_avail(fifo) (kfifo_size(fifo) - kfifo_len(fifo))
++#define kfifo_reset(fifo) ((fifo)->in = (fifo)->out = 0)
++#define kfifo_alloc(fifo, size, gfp_mask) ({ \
++	unsigned int __n = nmx_kfifo_pow2(size); \
++	(fifo)->in = (fifo)->out = 0; \
++	(fifo)->data = kcalloc(__n, sizeof(*(fifo)->data), gfp_mask); \
++	(fifo)->mask = (fifo)->data ? __n - 1 : 0; \
++	(fifo)->data ? 0 : -ENOMEM; })
++#define kfifo_free(fifo) ({ kfree((fifo)->data); (fifo)->data = NULL; (fifo)->in = (fifo)->out = (fifo)->mask = 0; })
++#define kfifo_put(fifo, val) ({ \
++	unsigned int __ok = !kfifo_is_full(fifo); \
++	if (__ok) (fifo)->data[(fifo)->in++ & (fifo)->mask] = (val); \
++	__ok; })
++#define kfifo_get(fifo, valp) ({ \
++	unsigned int __ok = !kfifo_is_empty(fifo); \
++	if (__ok) *(valp) = (fifo)->data[(fifo)->out++ & (fifo)->mask]; \
++	__ok; })
++#define kfifo_in(fifo, buf, n) ({ \
++	unsigned int __i = 0, __n = (n); \
++	while (__i < __n && !kfifo_is_full(fifo)) { (fifo)->data[(fifo)->in++ & (fifo)->mask] = (buf)[__i]; __i++; } \
++	__i; })
++#define kfifo_out(fifo, buf, n) ({ \
++	unsigned int __i = 0, __n = (n); \
++	while (__i < __n && !kfifo_is_empty(fifo)) { (buf)[__i] = (fifo)->data[(fifo)->out++ & (fifo)->mask]; __i++; } \
++	__i; })
++#endif
+diff --git a/Daemon/compat/include/linux/notifier.h b/Daemon/compat/include/linux/notifier.h
+new file mode 100644
+index 0000000..21fbe24
+--- /dev/null
++++ b/Daemon/compat/include/linux/notifier.h
+@@ -0,0 +1,42 @@
++/*
++ * notifier.h
++ * RTW89 for macOS
++ *
++ * Notifier chains: struct notifier_block, the NOTIFY_* return values and the atomic / blocking / raw chain heads. The chains are plain\n * singly linked lists ordered by priority; registration and calls are declared here and defined by the runtime that uses them.
++ *
++ * Written for this port from the public API (names, argument order, return values); no Linux source text is copied.
++ *
++ * Copyright (c) 2026 NullMoth Systems. All rights reserved.
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++#ifndef LKPI_NOTIFIER_H
++#define LKPI_NOTIFIER_H
++#include <lkpi/lkpi.h>
++
++#define NOTIFY_DONE		0x0000
++#define NOTIFY_OK		0x0001
++#define NOTIFY_STOP_MASK	0x8000
++#define NOTIFY_BAD		(NOTIFY_STOP_MASK | 0x0002)
++#define NOTIFY_STOP		(NOTIFY_OK | NOTIFY_STOP_MASK)
++
++struct notifier_block;
++typedef int (*notifier_fn_t)(struct notifier_block *nb, unsigned long action, void *data);
++struct notifier_block {
++	notifier_fn_t notifier_call;
++	struct notifier_block *next;
++	int priority;
++};
++struct atomic_notifier_head { spinlock_t lock; struct notifier_block *head; };
++struct blocking_notifier_head { struct mutex lock; struct notifier_block *head; };
++struct raw_notifier_head { struct notifier_block *head; };
++
++int atomic_notifier_chain_register(struct atomic_notifier_head *nh, struct notifier_block *nb);
++int atomic_notifier_chain_unregister(struct atomic_notifier_head *nh, struct notifier_block *nb);
++int atomic_notifier_call_chain(struct atomic_notifier_head *nh, unsigned long val, void *v);
++int blocking_notifier_chain_register(struct blocking_notifier_head *nh, struct notifier_block *nb);
++int blocking_notifier_chain_unregister(struct blocking_notifier_head *nh, struct notifier_block *nb);
++int blocking_notifier_call_chain(struct blocking_notifier_head *nh, unsigned long val, void *v);
++int raw_notifier_chain_register(struct raw_notifier_head *nh, struct notifier_block *nb);
++int raw_notifier_chain_unregister(struct raw_notifier_head *nh, struct notifier_block *nb);
++int raw_notifier_call_chain(struct raw_notifier_head *nh, unsigned long val, void *v);
++#endif
+diff --git a/Daemon/compat/include/linux/rhashtable-types.h b/Daemon/compat/include/linux/rhashtable-types.h
+new file mode 100644
+index 0000000..4e80c90
+--- /dev/null
++++ b/Daemon/compat/include/linux/rhashtable-types.h
+@@ -0,0 +1,47 @@
++/*
++ * rhashtable-types.h
++ * RTW89 for macOS
++ *
++ * The types of the resizable hash table: rhash_head, rhlist_head, rhashtable_params, rhashtable, rhltable and the callback typedefs.\n * Only the members drivers set in rhashtable_params are meaningful here; the rest of struct rhashtable is the runtime's own.
++ *
++ * Written for this port from the public API (names, argument order, return values); no Linux source text is copied.
++ *
++ * Copyright (c) 2026 NullMoth Systems. All rights reserved.
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++#ifndef LKPI_RHASHTABLE_TYPES_H
++#define LKPI_RHASHTABLE_TYPES_H
++#include <lkpi/lkpi.h>
++
++struct rhash_head { struct rhash_head *next; };
++struct rhlist_head { struct rhash_head rhead; struct rhlist_head *next; };
++struct rhashtable;
++struct rhashtable_compare_arg { struct rhashtable *ht; const void *key; };
++typedef u32 (*rht_hashfn_t)(const void *data, u32 len, u32 seed);
++typedef u32 (*rht_obj_hashfn_t)(const void *data, u32 len, u32 seed);
++typedef int (*rht_obj_cmpfn_t)(struct rhashtable_compare_arg *arg, const void *obj);
++
++struct rhashtable_params {
++	u16 nelem_hint;
++	u16 key_len;
++	u16 key_offset;
++	u16 head_offset;
++	unsigned int max_size;
++	u16 min_size;
++	bool automatic_shrinking;
++	rht_hashfn_t hashfn;
++	rht_obj_hashfn_t obj_hashfn;
++	rht_obj_cmpfn_t obj_cmpfn;
++};
++struct rhashtable {
++	void *tbl;
++	unsigned int key_len;
++	unsigned int max_elems;
++	struct rhashtable_params p;
++	bool rhlist;
++	struct mutex mutex;
++	spinlock_t lock;
++	atomic_t nelems;
++};
++struct rhltable { struct rhashtable ht; };
++#endif
+diff --git a/Daemon/compat/include/linux/rhashtable.h b/Daemon/compat/include/linux/rhashtable.h
+new file mode 100644
+index 0000000..58da074
+--- /dev/null
++++ b/Daemon/compat/include/linux/rhashtable.h
+@@ -0,0 +1,25 @@
++/*
++ * rhashtable.h
++ * RTW89 for macOS
++ *
++ * Declarations of the resizable hash table calls the ath11k / ath12k drivers make: rhashtable_init, rhashtable_destroy,
++ * rhashtable_free_and_destroy and the *_fast lookup, remove, insert and lookup_get_insert forms. The *_fast forms take the parameter
++ * block by value, as in the Linux API. All are declared only; the runtime defines what it needs.
++ *
++ * Written for this port from the public API; no Linux source text is copied.
++ *
++ * Copyright (c) 2026 NullMoth Systems. All rights reserved.
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++#ifndef NMX_RHASHTABLE_H
++#define NMX_RHASHTABLE_H
++#include <linux/rhashtable-types.h>
++
++int rhashtable_init(struct rhashtable *ht, const struct rhashtable_params *params);
++void rhashtable_destroy(struct rhashtable *ht);
++void rhashtable_free_and_destroy(struct rhashtable *ht, void (*free_fn)(void *ptr, void *arg), void *arg);
++void *rhashtable_lookup_fast(struct rhashtable *ht, const void *key, const struct rhashtable_params params);
++int rhashtable_remove_fast(struct rhashtable *ht, struct rhash_head *obj, const struct rhashtable_params params);
++int rhashtable_insert_fast(struct rhashtable *ht, struct rhash_head *obj, const struct rhashtable_params params);
++void *rhashtable_lookup_get_insert_fast(struct rhashtable *ht, struct rhash_head *obj, const struct rhashtable_params params);
++#endif
+diff --git a/Daemon/compat/include/linux/suspend.h b/Daemon/compat/include/linux/suspend.h
+new file mode 100644
+index 0000000..c668d6c
+--- /dev/null
++++ b/Daemon/compat/include/linux/suspend.h
+@@ -0,0 +1,24 @@
++/*
++ * suspend.h
++ * RTW89 for macOS
++ *
++ * The PM notifier events (PM_HIBERNATION_PREPARE .. PM_POST_RESTORE) and register_pm_notifier / unregister_pm_notifier, as the Wi-Fi
++ * drivers use them for suspend handling. Registration is declared here and defined by the runtime that needs it.
++ *
++ * Written for this port from the public API; no Linux source text is copied.
++ *
++ * Copyright (c) 2026 NullMoth Systems. All rights reserved.
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++#ifndef NMX_SUSPEND_H
++#define NMX_SUSPEND_H
++#include <linux/notifier.h>
++#define PM_HIBERNATION_PREPARE	0x0001
++#define PM_POST_HIBERNATION	0x0002
++#define PM_SUSPEND_PREPARE	0x0003
++#define PM_POST_SUSPEND		0x0004
++#define PM_RESTORE_PREPARE	0x0005
++#define PM_POST_RESTORE		0x0006
++int register_pm_notifier(struct notifier_block *nb);
++int unregister_pm_notifier(struct notifier_block *nb);
++#endif
+diff --git a/Daemon/compat/include/linux/uuid.h b/Daemon/compat/include/linux/uuid.h
+index e0adbde..84a8ac9 100644
+--- a/Daemon/compat/include/linux/uuid.h
++++ b/Daemon/compat/include/linux/uuid.h
+@@ -9,3 +9,4 @@
+  */
+ 
+ #include <lkpi/lkpi.h>
++#define UUID_STRING_LEN 36
+diff --git a/Daemon/compat/include/lkpi/bits.h b/Daemon/compat/include/lkpi/bits.h
+index 1d634ab..9b80bc5 100644
+--- a/Daemon/compat/include/lkpi/bits.h
++++ b/Daemon/compat/include/lkpi/bits.h
+@@ -102,8 +102,14 @@ static inline u16 be16_get_bits(__be16 v, u64 field) { return (u16)((__builtin_b
+ #define __cpu_to_le32 cpu_to_le32
+ #define __le16_to_cpu le16_to_cpu
+ #define __le32_to_cpu le32_to_cpu
++#define __cpu_to_le64 cpu_to_le64
++#define __le64_to_cpu le64_to_cpu
+ #define __cpu_to_be16 cpu_to_be16
++#define __cpu_to_be32 cpu_to_be32
++#define __cpu_to_be64 cpu_to_be64
+ #define __be16_to_cpu be16_to_cpu
++#define __be32_to_cpu be32_to_cpu
++#define __be64_to_cpu be64_to_cpu
+ 
+ #undef htons
+ #undef ntohs
+diff --git a/Daemon/compat/include/lkpi/ctype.h b/Daemon/compat/include/lkpi/ctype.h
+index 19f503c..5c263c9 100644
+--- a/Daemon/compat/include/lkpi/ctype.h
++++ b/Daemon/compat/include/lkpi/ctype.h
+@@ -11,6 +11,12 @@
+ #ifndef LKPI_CTYPE_H
+ #define LKPI_CTYPE_H
+ 
++#ifndef isprint
++static inline int isprint(int c) { return c >= 0x20 && c < 0x7f; }
++#endif
++#ifndef isascii
++static inline int isascii(int c) { return (unsigned)c < 0x80u; }
++#endif
+ #ifndef isdigit
+ static inline int isdigit(int c) { return c >= '0' && c <= '9'; }
+ #endif
+diff --git a/Daemon/compat/include/lkpi/device.h b/Daemon/compat/include/lkpi/device.h
+index 4c6470c..b74d68e 100644
+--- a/Daemon/compat/include/lkpi/device.h
++++ b/Daemon/compat/include/lkpi/device.h
+@@ -32,9 +32,15 @@ struct dev_pm_ops {
+ #define SIMPLE_DEV_PM_OPS(name, suspend_fn, resume_fn) const struct dev_pm_ops name = { 0 }
+ #define DEFINE_SIMPLE_DEV_PM_OPS(name, suspend_fn, resume_fn) const struct dev_pm_ops name = { 0 }
+ 
++struct module;
++struct bus_type;
++struct device_type;
++struct kobject { const char *name; };
+ struct device_driver {
+ 	const char *name;
+ 	const struct dev_pm_ops *pm;
++	struct module *owner;
++	const struct bus_type *bus;
+ };
+ 
+ struct lkpi_device_rt;
+@@ -49,6 +55,10 @@ struct device {
+ 	struct lkpi_device_rt *lkpi;
+ 	struct device_node *of_node;   /* always NULL: there is no device tree on this host */
+ 	void *platform_data;
++	struct kobject kobj;
++	const struct bus_type *bus;
++	const struct device_type *type;
++	void (*release)(struct device *dev);
+ };
+ 
+ static inline void *dev_get_drvdata(const struct device *dev) { return dev->driver_data; }
+@@ -97,7 +107,10 @@ void dev_coredumpm(struct device *dev, struct module *owner, void *data, size_t
+ #define EXPORT_SYMBOL_NS(sym, ns) EXPORT_SYMBOL(sym)
+ #define EXPORT_SYMBOL_NS_GPL(sym, ns) EXPORT_SYMBOL(sym)
+ 
+-enum lkpi_param_type { LKPI_PARAM_bool, LKPI_PARAM_uint, LKPI_PARAM_int, LKPI_PARAM_ushort, LKPI_PARAM_charp };
++enum lkpi_param_type { LKPI_PARAM_bool, LKPI_PARAM_uint, LKPI_PARAM_int, LKPI_PARAM_ushort, LKPI_PARAM_charp, LKPI_PARAM_ulong };
++/* `bool` is macro-expanded to _Bool before it is pasted onto LKPI_PARAM_ */
++#define LKPI_PARAM__Bool LKPI_PARAM_bool
++#define LKPI_PARAM_ULONG_ENUM 1
+ void lkpi_param_register(const char *name, void *var, enum lkpi_param_type type);
+ #define module_param_named(name, var, type, perm) \
+ 	static void __attribute__((constructor)) __lkpi_param_##name(void) \
+diff --git a/Daemon/compat/include/lkpi/errno.h b/Daemon/compat/include/lkpi/errno.h
+index 3d43146..f5c7491 100644
+--- a/Daemon/compat/include/lkpi/errno.h
++++ b/Daemon/compat/include/lkpi/errno.h
+@@ -97,6 +97,11 @@
+ #define EKEYREJECTED 129
+ #define ERFKILL 132
+ 
++/* Linux errno names with no FreeBSD number: placed above the FreeBSD range */
++#define ECOMM 1070
++#define ELNRNG 1048
++#define ENOMEDIUM 1123
++#define ETOOSMALL 1525
+ #define ERESTARTSYS 512
+ #define ENOTSUPP 524
+ #define EPROBE_DEFER 517
+diff --git a/Daemon/compat/include/lkpi/fix_cfg80211.h b/Daemon/compat/include/lkpi/fix_cfg80211.h
+index aadb716..6dd4b86 100644
+--- a/Daemon/compat/include/lkpi/fix_cfg80211.h
++++ b/Daemon/compat/include/lkpi/fix_cfg80211.h
+@@ -11,26 +11,90 @@
+ #ifndef LKPI_FIX_CFG80211_H
+ #define LKPI_FIX_CFG80211_H
+ 
+-#undef IEEE80211_EHT_MAC_CAP0_MAX_MPDU_LEN_MASK
+-#define IEEE80211_EHT_MAC_CAP0_MAX_MPDU_LEN_MASK 0xc0
+-#undef IEEE80211_EHT_MAC_CAP0_MAX_MPDU_LEN_7991
+-#define IEEE80211_EHT_MAC_CAP0_MAX_MPDU_LEN_7991 1
+ 
++
++
++
++#undef IEEE80211_EML_CAP_EMLSR_TRANSITION_DELAY_256US
++#define IEEE80211_EML_CAP_EMLSR_TRANSITION_DELAY_256US 5
++#define IEEE80211_EML_CAP_EML_PADDING_DELAY_256US 4
++/* Linux 7.x field masks (include/linux/ieee80211-eht.h): the field names mt76 reads eml_capabilities with */
++#undef IEEE80211_EML_CAP_EMLSR_SUPP
++#define IEEE80211_EML_CAP_EMLSR_SUPP 0x0001
++#define IEEE80211_EML_CAP_EML_PADDING_DELAY 0x000e
++#define IEEE80211_EML_CAP_EML_TRANSITION_DELAY 0x0070
++#undef IEEE80211_EML_CAP_TRANSITION_TIMEOUT
++#define IEEE80211_EML_CAP_TRANSITION_TIMEOUT 0x7800
++
++/* every EHT capability bit, mask and field value, set to the 802.11be positions (Linux 7.3 values; bit positions are spec facts) */
+ #undef IEEE80211_EHT_MCS_NSS_RX
+ #define IEEE80211_EHT_MCS_NSS_RX 0x0f
+ #undef IEEE80211_EHT_MCS_NSS_TX
+ #define IEEE80211_EHT_MCS_NSS_TX 0xf0
+-
++#undef IEEE80211_EHT_MAC_CAP0_EPCS_PRIO_ACCESS
++#define IEEE80211_EHT_MAC_CAP0_EPCS_PRIO_ACCESS 0x01
++#undef IEEE80211_EHT_MAC_CAP0_OM_CONTROL
++#define IEEE80211_EHT_MAC_CAP0_OM_CONTROL 0x02
++#undef IEEE80211_EHT_MAC_CAP0_TRIG_TXOP_SHARING_MODE1
++#define IEEE80211_EHT_MAC_CAP0_TRIG_TXOP_SHARING_MODE1 0x04
++#undef IEEE80211_EHT_MAC_CAP0_TRIG_TXOP_SHARING_MODE2
++#define IEEE80211_EHT_MAC_CAP0_TRIG_TXOP_SHARING_MODE2 0x08
++#undef IEEE80211_EHT_MAC_CAP0_RESTRICTED_TWT
++#define IEEE80211_EHT_MAC_CAP0_RESTRICTED_TWT 0x10
++#undef IEEE80211_EHT_MAC_CAP0_SCS_TRAFFIC_DESC
++#define IEEE80211_EHT_MAC_CAP0_SCS_TRAFFIC_DESC 0x20
++#undef IEEE80211_EHT_MAC_CAP0_MAX_MPDU_LEN_MASK
++#define IEEE80211_EHT_MAC_CAP0_MAX_MPDU_LEN_MASK 0xc0
++#undef IEEE80211_EHT_MAC_CAP0_MAX_MPDU_LEN_3895
++#define IEEE80211_EHT_MAC_CAP0_MAX_MPDU_LEN_3895 0
++#undef IEEE80211_EHT_MAC_CAP0_MAX_MPDU_LEN_7991
++#define IEEE80211_EHT_MAC_CAP0_MAX_MPDU_LEN_7991 1
++#undef IEEE80211_EHT_MAC_CAP0_MAX_MPDU_LEN_11454
++#define IEEE80211_EHT_MAC_CAP0_MAX_MPDU_LEN_11454 2
++#undef IEEE80211_EHT_MAC_CAP1_MAX_AMPDU_LEN_MASK
++#define IEEE80211_EHT_MAC_CAP1_MAX_AMPDU_LEN_MASK 0x01
++#undef IEEE80211_EHT_MAC_CAP1_EHT_TRS
++#define IEEE80211_EHT_MAC_CAP1_EHT_TRS 0x02
++#undef IEEE80211_EHT_MAC_CAP1_TXOP_RET
++#define IEEE80211_EHT_MAC_CAP1_TXOP_RET 0x04
++#undef IEEE80211_EHT_MAC_CAP1_TWO_BQRS
++#define IEEE80211_EHT_MAC_CAP1_TWO_BQRS 0x08
++#undef IEEE80211_EHT_MAC_CAP1_EHT_LINK_ADAPT_MASK
++#define IEEE80211_EHT_MAC_CAP1_EHT_LINK_ADAPT_MASK 0x30
++#undef IEEE80211_EHT_MAC_CAP1_UNSOL_EPCS_PRIO_ACCESS
++#define IEEE80211_EHT_MAC_CAP1_UNSOL_EPCS_PRIO_ACCESS 0x40
++#undef IEEE80211_EHT_PHY_CAP0_320MHZ_IN_6GHZ
++#define IEEE80211_EHT_PHY_CAP0_320MHZ_IN_6GHZ 0x02
++#undef IEEE80211_EHT_PHY_CAP0_242_TONE_RU_GT20MHZ
++#define IEEE80211_EHT_PHY_CAP0_242_TONE_RU_GT20MHZ 0x04
+ #undef IEEE80211_EHT_PHY_CAP0_NDP_4_EHT_LFT_32_GI
+ #define IEEE80211_EHT_PHY_CAP0_NDP_4_EHT_LFT_32_GI 0x08
++#undef IEEE80211_EHT_PHY_CAP0_PARTIAL_BW_UL_MU_MIMO
++#define IEEE80211_EHT_PHY_CAP0_PARTIAL_BW_UL_MU_MIMO 0x10
++#undef IEEE80211_EHT_PHY_CAP0_SU_BEAMFORMER
++#define IEEE80211_EHT_PHY_CAP0_SU_BEAMFORMER 0x20
+ #undef IEEE80211_EHT_PHY_CAP0_SU_BEAMFORMEE
+ #define IEEE80211_EHT_PHY_CAP0_SU_BEAMFORMEE 0x40
+ #undef IEEE80211_EHT_PHY_CAP0_BEAMFORMEE_SS_80MHZ_MASK
+ #define IEEE80211_EHT_PHY_CAP0_BEAMFORMEE_SS_80MHZ_MASK 0x80
++#undef IEEE80211_EHT_PHY_CAP1_BEAMFORMEE_SS_80MHZ_MASK
++#define IEEE80211_EHT_PHY_CAP1_BEAMFORMEE_SS_80MHZ_MASK 0x03
+ #undef IEEE80211_EHT_PHY_CAP1_BEAMFORMEE_SS_160MHZ_MASK
+ #define IEEE80211_EHT_PHY_CAP1_BEAMFORMEE_SS_160MHZ_MASK 0x1c
+ #undef IEEE80211_EHT_PHY_CAP1_BEAMFORMEE_SS_320MHZ_MASK
+ #define IEEE80211_EHT_PHY_CAP1_BEAMFORMEE_SS_320MHZ_MASK 0xe0
++#undef IEEE80211_EHT_PHY_CAP2_SOUNDING_DIM_80MHZ_MASK
++#define IEEE80211_EHT_PHY_CAP2_SOUNDING_DIM_80MHZ_MASK 0x07
++#undef IEEE80211_EHT_PHY_CAP2_SOUNDING_DIM_160MHZ_MASK
++#define IEEE80211_EHT_PHY_CAP2_SOUNDING_DIM_160MHZ_MASK 0x38
++#undef IEEE80211_EHT_PHY_CAP2_SOUNDING_DIM_320MHZ_MASK
++#define IEEE80211_EHT_PHY_CAP2_SOUNDING_DIM_320MHZ_MASK 0xc0
++#undef IEEE80211_EHT_PHY_CAP3_SOUNDING_DIM_320MHZ_MASK
++#define IEEE80211_EHT_PHY_CAP3_SOUNDING_DIM_320MHZ_MASK 0x01
++#undef IEEE80211_EHT_PHY_CAP3_NG_16_SU_FEEDBACK
++#define IEEE80211_EHT_PHY_CAP3_NG_16_SU_FEEDBACK 0x02
++#undef IEEE80211_EHT_PHY_CAP3_NG_16_MU_FEEDBACK
++#define IEEE80211_EHT_PHY_CAP3_NG_16_MU_FEEDBACK 0x04
+ #undef IEEE80211_EHT_PHY_CAP3_CODEBOOK_4_2_SU_FDBK
+ #define IEEE80211_EHT_PHY_CAP3_CODEBOOK_4_2_SU_FDBK 0x08
+ #undef IEEE80211_EHT_PHY_CAP3_CODEBOOK_7_5_MU_FDBK
+@@ -39,31 +103,81 @@
+ #define IEEE80211_EHT_PHY_CAP3_TRIG_SU_BF_FDBK 0x20
+ #undef IEEE80211_EHT_PHY_CAP3_TRIG_MU_BF_PART_BW_FDBK
+ #define IEEE80211_EHT_PHY_CAP3_TRIG_MU_BF_PART_BW_FDBK 0x40
++#undef IEEE80211_EHT_PHY_CAP3_TRIG_CQI_FDBK
++#define IEEE80211_EHT_PHY_CAP3_TRIG_CQI_FDBK 0x80
++#undef IEEE80211_EHT_PHY_CAP4_PART_BW_DL_MU_MIMO
++#define IEEE80211_EHT_PHY_CAP4_PART_BW_DL_MU_MIMO 0x01
++#undef IEEE80211_EHT_PHY_CAP4_PSR_SR_SUPP
++#define IEEE80211_EHT_PHY_CAP4_PSR_SR_SUPP 0x02
+ #undef IEEE80211_EHT_PHY_CAP4_POWER_BOOST_FACT_SUPP
+ #define IEEE80211_EHT_PHY_CAP4_POWER_BOOST_FACT_SUPP 0x04
++#undef IEEE80211_EHT_PHY_CAP4_EHT_MU_PPDU_4_EHT_LTF_08_GI
++#define IEEE80211_EHT_PHY_CAP4_EHT_MU_PPDU_4_EHT_LTF_08_GI 0x08
+ #undef IEEE80211_EHT_PHY_CAP4_MAX_NC_MASK
+ #define IEEE80211_EHT_PHY_CAP4_MAX_NC_MASK 0xf0
++#undef IEEE80211_EHT_PHY_CAP5_NON_TRIG_CQI_FEEDBACK
++#define IEEE80211_EHT_PHY_CAP5_NON_TRIG_CQI_FEEDBACK 0x01
++#undef IEEE80211_EHT_PHY_CAP5_TX_LESS_242_TONE_RU_SUPP
++#define IEEE80211_EHT_PHY_CAP5_TX_LESS_242_TONE_RU_SUPP 0x02
++#undef IEEE80211_EHT_PHY_CAP5_RX_LESS_242_TONE_RU_SUPP
++#define IEEE80211_EHT_PHY_CAP5_RX_LESS_242_TONE_RU_SUPP 0x04
+ #undef IEEE80211_EHT_PHY_CAP5_PPE_THRESHOLD_PRESENT
+ #define IEEE80211_EHT_PHY_CAP5_PPE_THRESHOLD_PRESENT 0x08
+ #undef IEEE80211_EHT_PHY_CAP5_COMMON_NOMINAL_PKT_PAD_MASK
+ #define IEEE80211_EHT_PHY_CAP5_COMMON_NOMINAL_PKT_PAD_MASK 0x30
+-
+-#undef IEEE80211_EHT_PPE_THRES_INFO_HEADER_SIZE
+-#define IEEE80211_EHT_PPE_THRES_INFO_HEADER_SIZE 9
++#undef IEEE80211_EHT_PHY_CAP5_COMMON_NOMINAL_PKT_PAD_0US
++#define IEEE80211_EHT_PHY_CAP5_COMMON_NOMINAL_PKT_PAD_0US 0
++#undef IEEE80211_EHT_PHY_CAP5_COMMON_NOMINAL_PKT_PAD_8US
++#define IEEE80211_EHT_PHY_CAP5_COMMON_NOMINAL_PKT_PAD_8US 1
++#undef IEEE80211_EHT_PHY_CAP5_COMMON_NOMINAL_PKT_PAD_16US
++#define IEEE80211_EHT_PHY_CAP5_COMMON_NOMINAL_PKT_PAD_16US 2
++#undef IEEE80211_EHT_PHY_CAP5_COMMON_NOMINAL_PKT_PAD_20US
++#define IEEE80211_EHT_PHY_CAP5_COMMON_NOMINAL_PKT_PAD_20US 3
++#undef IEEE80211_EHT_PHY_CAP5_MAX_NUM_SUPP_EHT_LTF_MASK
++#define IEEE80211_EHT_PHY_CAP5_MAX_NUM_SUPP_EHT_LTF_MASK 0xc0
++#undef IEEE80211_EHT_PHY_CAP5_SUPP_EXTRA_EHT_LTF
++#define IEEE80211_EHT_PHY_CAP5_SUPP_EXTRA_EHT_LTF 0x40
++#undef IEEE80211_EHT_PHY_CAP6_MAX_NUM_SUPP_EHT_LTF_MASK
++#define IEEE80211_EHT_PHY_CAP6_MAX_NUM_SUPP_EHT_LTF_MASK 0x07
++#undef IEEE80211_EHT_PHY_CAP6_MCS15_SUPP_80MHZ
++#define IEEE80211_EHT_PHY_CAP6_MCS15_SUPP_80MHZ 0x10
++#undef IEEE80211_EHT_PHY_CAP6_MCS15_SUPP_160MHZ
++#define IEEE80211_EHT_PHY_CAP6_MCS15_SUPP_160MHZ 0x20
++#undef IEEE80211_EHT_PHY_CAP6_MCS15_SUPP_320MHZ
++#define IEEE80211_EHT_PHY_CAP6_MCS15_SUPP_320MHZ 0x40
++#undef IEEE80211_EHT_PHY_CAP6_MCS15_SUPP_MASK
++#define IEEE80211_EHT_PHY_CAP6_MCS15_SUPP_MASK 0x78
++#undef IEEE80211_EHT_PHY_CAP6_EHT_DUP_6GHZ_SUPP
++#define IEEE80211_EHT_PHY_CAP6_EHT_DUP_6GHZ_SUPP 0x80
++#undef IEEE80211_EHT_PHY_CAP7_20MHZ_STA_RX_NDP_WIDER_BW
++#define IEEE80211_EHT_PHY_CAP7_20MHZ_STA_RX_NDP_WIDER_BW 0x01
++#undef IEEE80211_EHT_PHY_CAP7_NON_OFDMA_UL_MU_MIMO_80MHZ
++#define IEEE80211_EHT_PHY_CAP7_NON_OFDMA_UL_MU_MIMO_80MHZ 0x02
++#undef IEEE80211_EHT_PHY_CAP7_NON_OFDMA_UL_MU_MIMO_160MHZ
++#define IEEE80211_EHT_PHY_CAP7_NON_OFDMA_UL_MU_MIMO_160MHZ 0x04
++#undef IEEE80211_EHT_PHY_CAP7_NON_OFDMA_UL_MU_MIMO_320MHZ
++#define IEEE80211_EHT_PHY_CAP7_NON_OFDMA_UL_MU_MIMO_320MHZ 0x08
++#undef IEEE80211_EHT_PHY_CAP7_MU_BEAMFORMER_80MHZ
++#define IEEE80211_EHT_PHY_CAP7_MU_BEAMFORMER_80MHZ 0x10
++#undef IEEE80211_EHT_PHY_CAP7_MU_BEAMFORMER_160MHZ
++#define IEEE80211_EHT_PHY_CAP7_MU_BEAMFORMER_160MHZ 0x20
++#undef IEEE80211_EHT_PHY_CAP7_MU_BEAMFORMER_320MHZ
++#define IEEE80211_EHT_PHY_CAP7_MU_BEAMFORMER_320MHZ 0x40
++#undef IEEE80211_EHT_PHY_CAP7_TB_SOUNDING_FDBK_RATE_LIMIT
++#define IEEE80211_EHT_PHY_CAP7_TB_SOUNDING_FDBK_RATE_LIMIT 0x80
++#undef IEEE80211_EHT_PHY_CAP8_RX_1024QAM_WIDER_BW_DL_OFDMA
++#define IEEE80211_EHT_PHY_CAP8_RX_1024QAM_WIDER_BW_DL_OFDMA 0x01
++#undef IEEE80211_EHT_PHY_CAP8_RX_4096QAM_WIDER_BW_DL_OFDMA
++#define IEEE80211_EHT_PHY_CAP8_RX_4096QAM_WIDER_BW_DL_OFDMA 0x02
++#undef IEEE80211_EHT_PPE_THRES_NSS_POS
++#define IEEE80211_EHT_PPE_THRES_NSS_POS 0
++#undef IEEE80211_EHT_PPE_THRES_NSS_MASK
++#define IEEE80211_EHT_PPE_THRES_NSS_MASK 0xf
+ #undef IEEE80211_EHT_PPE_THRES_RU_INDEX_BITMASK_MASK
+ #define IEEE80211_EHT_PPE_THRES_RU_INDEX_BITMASK_MASK 0x1f0
+ #undef IEEE80211_EHT_PPE_THRES_INFO_PPET_SIZE
+ #define IEEE80211_EHT_PPE_THRES_INFO_PPET_SIZE 3
+-
+-#undef IEEE80211_EML_CAP_EMLSR_TRANSITION_DELAY_256US
+-#define IEEE80211_EML_CAP_EMLSR_TRANSITION_DELAY_256US 5
+-#define IEEE80211_EML_CAP_EML_PADDING_DELAY_256US 4
+-/* Linux 7.x field masks (include/linux/ieee80211-eht.h): the field names mt76 reads eml_capabilities with */
+-#undef IEEE80211_EML_CAP_EMLSR_SUPP
+-#define IEEE80211_EML_CAP_EMLSR_SUPP 0x0001
+-#define IEEE80211_EML_CAP_EML_PADDING_DELAY 0x000e
+-#define IEEE80211_EML_CAP_EML_TRANSITION_DELAY 0x0070
+-#undef IEEE80211_EML_CAP_TRANSITION_TIMEOUT
+-#define IEEE80211_EML_CAP_TRANSITION_TIMEOUT 0x7800
++#undef IEEE80211_EHT_PPE_THRES_INFO_HEADER_SIZE
++#define IEEE80211_EHT_PPE_THRES_INFO_HEADER_SIZE 9
+ 
+ #endif
+diff --git a/Daemon/compat/include/lkpi/iwl_kapi.h b/Daemon/compat/include/lkpi/iwl_kapi.h
+new file mode 100644
+index 0000000..e30ace0
+--- /dev/null
++++ b/Daemon/compat/include/lkpi/iwl_kapi.h
+@@ -0,0 +1,183 @@
++/*
++ * iwl_kapi.h
++ * RTW89 for macOS
++ *
++ * Kernel interfaces the Intel Wi-Fi driver (iwlwifi, mvm and mld op modes) uses that neither the rest of the compat layer nor wifi_kapi.h has:
++ * scatter-gather lists, DMA pools and page mapping, PCI hotplug and MSI-X, PTP clocks, per-CPU data, hardware-address lists, lock-map
++ * annotations and a few skb and mac80211 helpers. Types carry the members the driver touches; constants carry the Linux numeric values;
++ * every function is declared and not defined, so a link against the runtime lists exactly what still has to be provided. Macros that only
++ * wrap an existing primitive, or only annotate, are defined here. What the mac80211 / cfg80211 layer lacks for the newest standards
++ * (UHR, NPCA, NAN, rate control plug-ins) is deliberately NOT declared here: the compile census reports it as the real list.
++ *
++ * Written for this port from the public API (names, argument order, return values); no Linux source text is copied.
++ *
++ * Copyright (c) 2026 NullMoth Systems. All rights reserved.
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++#ifndef LKPI_IWL_KAPI_H
++#define LKPI_IWL_KAPI_H
++#include <lkpi/lkpi.h>
++#include <lkpi/wifi_kapi.h>
++
++#ifndef ____cacheline_aligned_in_smp
++#define ____cacheline_aligned_in_smp
++#endif
++#ifndef __cacheline_aligned_in_smp
++#define __cacheline_aligned_in_smp
++#endif
++#ifndef TRUE
++#define TRUE 1
++#endif
++#define __acquire(x) (void)0
++#define __release(x) (void)0
++#define HWEIGHT32(w) ((unsigned int)__builtin_popcount((unsigned int)(w)))
++#define __le16_to_cpup(p) le16_to_cpu(*(p))
++#define __le32_to_cpup(p) le32_to_cpu(*(p))
++
++/* ---- pages, DMA mapping, DMA pools, per-CPU ---- */
++void free_pages(unsigned long addr, unsigned int order);
++#define SLAB_HWCACHE_ALIGN 0x00002000UL
++#define DMA_ATTR_SKIP_CPU_SYNC (1UL << 5)
++struct page;
++struct dma_pool;
++struct dma_pool *dmam_pool_create(const char *name, struct device *dev, size_t size, size_t align, size_t allocation);
++void *dma_pool_alloc(struct dma_pool *pool, gfp_t mem_flags, dma_addr_t *handle);
++void dma_pool_free(struct dma_pool *pool, void *vaddr, dma_addr_t addr);
++dma_addr_t dma_map_page(struct device *dev, struct page *page, size_t offset, size_t size, enum dma_data_direction dir);
++dma_addr_t dma_map_page_attrs(struct device *dev, struct page *page, size_t offset, size_t size, enum dma_data_direction dir, unsigned long attrs);
++void dma_unmap_page(struct device *dev, dma_addr_t addr, size_t size, enum dma_data_direction dir);
++#define alloc_percpu(type) ((type *)__alloc_percpu(sizeof(type), __alignof__(type)))
++#define per_cpu_ptr(p, cpu) ((void)(cpu), (p))
++unsigned int num_online_cpus(void);
++#define for_each_possible_cpu(cpu) for ((cpu) = 0; (cpu) < num_online_cpus(); (cpu)++)
++typedef struct cpumask cpumask_t;
++int irq_set_affinity_hint(unsigned int irq, const struct cpumask *m);
++
++/* ---- scatter-gather ---- */
++struct scatterlist { unsigned long page_link; unsigned int offset; unsigned int length; dma_addr_t dma_address; unsigned int dma_length; };
++struct scatterlist *sg_next(struct scatterlist *sg);
++void sg_init_table(struct scatterlist *sgl, unsigned int nents);
++void sg_set_page(struct scatterlist *sg, struct page *page, unsigned int len, unsigned int offset);
++void sg_chain(struct scatterlist *prv, unsigned int prv_nents, struct scatterlist *sgl);
++int sg_nents(struct scatterlist *sg);
++size_t sg_pcopy_from_buffer(struct scatterlist *sgl, unsigned int nents, const void *buf, size_t buflen, off_t skip);
++#define for_each_sg(sglist, sg, nr, __i) for ((__i) = 0, (sg) = (sglist); (__i) < (nr); (__i)++, (sg) = sg_next(sg))
++struct sg_table { struct scatterlist *sgl; unsigned int nents; unsigned int orig_nents; };
++void dma_unmap_sgtable(struct device *dev, struct sg_table *sgt, enum dma_data_direction dir, unsigned long attrs);
++void _devcd_free_sgtable(void *data);
++void dev_coredumpsg(struct device *dev, struct scatterlist *table, size_t datalen, gfp_t gfp);
++
++/* ---- modules, firmware, locks ---- */
++bool try_module_get(struct module *module);
++void module_put(struct module *module);
++int request_module_nowait(const char *fmt, ...);
++int request_firmware_nowait(struct module *module, bool uevent, const char *name, struct device *device, gfp_t gfp, void *context,
++			    void (*cont)(const struct firmware *fw, void *context));
++struct lockdep_map { int unused; };
++#define lock_map_acquire(l) ((void)0)        /* lock-order annotations only: no lockdep here */
++#define lock_map_acquire_read(l) ((void)0)
++#define lock_map_release(l) ((void)0)
++#define KUNIT_STATIC_STUB_REDIRECT(fn, ...) ((void)0)
++/* guard(name)(args): a scope guard built from a lock and an unlock expression over _T */
++#ifndef DEFINE_GUARD
++#define DEFINE_GUARD(_name, _type, _lock, _unlock) \
++	typedef _type class_##_name##_t; \
++	static inline void class_##_name##_destructor(_type *_p) { _type _T = *_p; (void)_T; _unlock; } \
++	static inline _type class_##_name##_constructor(_type _T) { _lock; return _T; }
++#endif
++/* an on-stack structure with a trailing flexible array of "count" elements, zeroed */
++#define DEFINE_RAW_FLEX(type, name, member, count) \
++	union { u8 name##_bytes[sizeof(type) + (count) * sizeof(*((type *)0)->member)]; type name##_obj; } name##_storage = { { 0 } }; \
++	type *name = &name##_storage.name##_obj
++#define __struct_size(p) ((size_t)__builtin_dynamic_object_size((p), 0))
++#define spin_lock_nested(l, sub) spin_lock(l)
++int spin_trylock_bh(spinlock_t *lock);
++int atomic_fetch_add_unless(atomic_t *v, int a, int u);
++void list_replace_init(struct list_head *old, struct list_head *new);
++void *bsearch(const void *key, const void *base, size_t num, size_t size, int (*cmp)(const void *key, const void *elt));
++u64 mul_u64_u64_div_u64(u64 a, u64 mul, u64 div);
++void rtnl_lock(void);
++void rtnl_unlock(void);
++int device_reprobe(struct device *dev);
++void device_release_driver(struct device *dev);
++
++/* ---- PCI: hotplug/rescan, slots, MSI-X, managed mapping ---- */
++#define PCI_DEVFN(slot, func) ((((slot) & 0x1f) << 3) | ((func) & 0x07))
++#define PCI_SLOT(devfn) (((devfn) >> 3) & 0x1f)
++#define PCI_FUNC(devfn) ((devfn) & 0x07)
++#define PCI_BASE_ADDRESS_0 0x10
++#define PCI_BASE_ADDRESS_MEM_TYPE_64 0x04
++#define PCI_EXP_LNKSTA 0x12
++#define PCI_EXP_LNKSTA_CLS 0x000f
++#define PCI_EXP_LNKSTA_CLS_8_0GB 0x0003
++#define PCI_EXT_CAP_ID_ERR 0x01
++#define PCI_ERR_ROOT_COMMAND 0x2c
++#define PCI_ERR_ROOT_ERR_SRC 0x34
++struct msix_entry { u32 vector; u16 entry; };
++struct pci_device_id;
++struct pci_dev *pci_dev_get(struct pci_dev *dev);
++void pci_dev_put(struct pci_dev *dev);
++struct pci_dev *pci_get_slot(struct pci_bus *bus, unsigned int devfn);
++struct pci_dev *pcie_find_root_port(struct pci_dev *dev);
++const struct pci_device_id *pci_match_id(const struct pci_device_id *ids, struct pci_dev *dev);
++bool pci_pme_capable(struct pci_dev *dev, pci_power_t state);
++int pci_reset_function(struct pci_dev *dev);
++void pci_lock_rescan_remove(void);
++void pci_unlock_rescan_remove(void);
++unsigned int pci_rescan_bus(struct pci_bus *bus);
++void pci_stop_and_remove_bus_device(struct pci_dev *dev);
++int pci_enable_msix_range(struct pci_dev *dev, struct msix_entry *entries, int minvec, int maxvec);
++int pcim_request_all_regions(struct pci_dev *pdev, const char *name);
++void *const *pcim_iomap(struct pci_dev *pdev, int bar, unsigned long maxlen);
++struct pci_dev *pci_get_device(unsigned int vendor, unsigned int device, struct pci_dev *from);
++#define for_each_pci_dev(d) while (((d) = pci_get_device(PCI_ANY_ID, PCI_ANY_ID, (d))) != NULL)
++
++/* ---- PTP clock ---- */
++struct timespec64;
++struct ptp_clock;
++struct ptp_system_timestamp;
++struct system_device_crosststamp { ktime_t device; ktime_t sys_systime; int clock_id; };
++struct ptp_clock_info {
++	struct module *owner;
++	char name[32];
++	s32 max_adj;
++	int (*adjfine)(struct ptp_clock_info *ptp, long scaled_ppm);
++	int (*adjtime)(struct ptp_clock_info *ptp, s64 delta);
++	int (*gettime64)(struct ptp_clock_info *ptp, struct timespec64 *ts);
++	int (*gettimex64)(struct ptp_clock_info *ptp, struct timespec64 *ts, struct ptp_system_timestamp *sts);
++	int (*settime64)(struct ptp_clock_info *ptp, const struct timespec64 *ts);
++	int (*getcrosststamp)(struct ptp_clock_info *ptp, struct system_device_crosststamp *cts);
++};
++struct ptp_clock *ptp_clock_register(struct ptp_clock_info *info, struct device *parent);
++int ptp_clock_unregister(struct ptp_clock *ptp);
++int ptp_clock_index(struct ptp_clock *ptp);
++struct timespec64 ns_to_timespec64(const s64 nsec);
++ktime_t ktime_sub_ns(const ktime_t kt, u64 nsval);
++#ifndef CLOCK_REALTIME
++#define CLOCK_REALTIME 0
++#endif
++#ifndef CLOCK_BOOTTIME
++#define CLOCK_BOOTTIME 7
++#endif
++
++/* ---- network core: skb helpers, hardware-address lists, checksums, IPv6 ---- */
++#define NETIF_F_TSO ((netdev_features_t)1 << 16)
++#define NETIF_F_TSO6 ((netdev_features_t)1 << 20)
++struct in6_addr { union { u8 u6_addr8[16]; __be16 u6_addr16[8]; __be32 u6_addr32[4]; } in6_u; };
++#define s6_addr in6_u.u6_addr8
++struct skb_shared_hwtstamps { ktime_t hwtstamp; };
++struct skb_shared_hwtstamps *skb_hwtstamps(struct sk_buff *skb);
++struct netdev_hw_addr { u8 addr[ETH_ALEN]; };
++struct netdev_hw_addr_list { int count; };
++#define netdev_hw_addr_list_count(l) ((l)->count)
++#define netdev_hw_addr_list_for_each(ha, l) for ((ha) = NULL; (ha) != NULL; )
++void netdev_rss_key_fill(void *buffer, size_t len);
++bool skb_is_gso(const struct sk_buff *skb);
++int __skb_linearize(struct sk_buff *skb);
++void *skb_frag_address(const void *frag);
++dma_addr_t skb_frag_dma_map(struct device *dev, const void *frag, size_t offset, size_t size, enum dma_data_direction dir);
++void skb_postpush_rcsum(struct sk_buff *skb, const void *start, unsigned int len);
++unsigned int tcp_hdrlen(const struct sk_buff *skb);
++__sum16 csum_unfold(__sum16 n);
++bool ether_addr_equal_unaligned(const u8 *addr1, const u8 *addr2);
++#endif
+diff --git a/Daemon/compat/include/lkpi/pci.h b/Daemon/compat/include/lkpi/pci.h
+index a056405..e9cd09a 100644
+--- a/Daemon/compat/include/lkpi/pci.h
++++ b/Daemon/compat/include/lkpi/pci.h
+@@ -18,6 +18,9 @@
+ #define PCI_VENDOR_ID_REALTEK 0x10ec
+ #define PCI_VENDOR_ID_INTEL 0x8086
+ #define PCI_VENDOR_ID_MEDIATEK 0x14c3
++#define PCI_VENDOR_ID_ATHEROS 0x168c
++#define PCI_VENDOR_ID_UBIQUITI 0x0777
++#define PCI_VENDOR_ID_QCOM 0x17cb
+ #define PCI_VENDOR_ID_ASMEDIA 0x1b21
+ #define PCI_VENDOR_ID_SPACEMIT 0x201f
+ #define PCI_DEVICE_ID_SPACEMIT_K1 0x0001
+@@ -73,6 +76,7 @@ static inline int pcibios_err_to_errno(int err)
+ typedef int pci_power_t;
+ #define PCI_D0 ((pci_power_t)0)
+ #define PCI_D3hot ((pci_power_t)3)
++#define PCI_D3cold ((pci_power_t)4)
+ typedef unsigned int pci_channel_state_t;
+ enum { pci_channel_io_normal = 1, pci_channel_io_frozen = 2, pci_channel_io_perm_failure = 3 };
+ typedef unsigned int pci_ers_result_t;
+@@ -92,6 +96,7 @@ struct pci_bus {
+ };
+ struct lkpi_pci;
+ struct pci_dev {
++	u8 msi_cap;
+ 	struct device dev;
+ 	struct pci_bus *bus;
+ 	unsigned int devfn;
+diff --git a/Daemon/compat/include/lkpi/wifi_kapi.h b/Daemon/compat/include/lkpi/wifi_kapi.h
+new file mode 100644
+index 0000000..2e777d6
+--- /dev/null
++++ b/Daemon/compat/include/lkpi/wifi_kapi.h
+@@ -0,0 +1,221 @@
++/*
++ * wifi_kapi.h
++ * RTW89 for macOS
++ *
++ * Kernel interfaces the Qualcomm Wi-Fi drivers (ath10k / ath11k / ath12k) and the MHI and QMI code under them use, that the rest of the
++ * compat layer does not need: kernel sockets for the QMI link to the firmware, the irq variants of the reader/writer locks, interrupt
++ * control, MSI descriptors, resources and MMIO mapping, device-tree address lookups, a few skb and per-CPU helpers. Types are minimal (the
++ * members the drivers touch); constants carry the Linux numeric values; every function is declared and not defined, so a link against the
++ * runtime lists exactly what still has to be provided. A function that is only a macro wrapper over an existing primitive is defined here.
++ *
++ * Written for this port from the public API (names, argument order, return values); no Linux source text is copied.
++ *
++ * Copyright (c) 2026 NullMoth Systems. All rights reserved.
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++#ifndef LKPI_WIFI_KAPI_H
++#define LKPI_WIFI_KAPI_H
++#include <lkpi/lkpi.h>
++
++#ifndef ulong
++typedef unsigned long ulong;
++#endif
++
++/* ---- kernel sockets (the QMI transport is an AF_QIPCRTR datagram socket) ---- */
++#ifndef AF_QIPCRTR
++#define AF_QIPCRTR 42
++#define PF_QIPCRTR AF_QIPCRTR
++#endif
++#ifndef SOCK_DGRAM
++#define SOCK_DGRAM 2
++#endif
++#ifndef MSG_DONTWAIT
++#define MSG_DONTWAIT 0x40
++#endif
++struct net { int nmx_unused; };
++extern struct net init_net;
++struct sockaddr;
++struct sock {
++	void *sk_user_data;
++	void (*sk_data_ready)(struct sock *sk);
++	void (*sk_error_report)(struct sock *sk);
++};
++struct socket { struct sock *sk; };
++struct kvec { void *iov_base; size_t iov_len; };
++struct msghdr {
++	void *msg_name;
++	int msg_namelen;
++	void *msg_control;
++	size_t msg_controllen;
++	unsigned int msg_flags;
++};
++int sock_create_kern(struct net *net, int family, int type, int proto, struct socket **res);
++void sock_release(struct socket *sock);
++int kernel_sendmsg(struct socket *sock, struct msghdr *msg, struct kvec *vec, size_t num, size_t len);
++int kernel_recvmsg(struct socket *sock, struct msghdr *msg, struct kvec *vec, size_t num, size_t len, int flags);
++int kernel_getsockname(struct socket *sock, struct sockaddr *addr);
++int kernel_connect(struct socket *sock, struct sockaddr *addr, int addrlen, int flags);
++#define trace_sk_data_ready(...) ((void)0)
++
++/* ---- reader/writer locks: the irq variants map onto the plain forms (no interrupts to mask in a daemon) ---- */
++#define write_lock_irq(l) write_lock(l)
++#define write_unlock_irq(l) write_unlock(l)
++#define read_lock_irq(l) read_lock(l)
++#define read_unlock_irq(l) read_unlock(l)
++#define read_lock_irqsave(l, flags) do { (flags) = 0; read_lock(l); } while (0)
++#define read_unlock_irqrestore(l, flags) do { (void)(flags); read_unlock(l); } while (0)
++
++/* ---- interrupts, MSI ---- */
++#define IRQF_NO_SUSPEND 0x00004000u
++#define IRQ_DISABLE_UNLAZY (1u << 19)
++struct cpumask { unsigned long bits[1]; };
++const struct cpumask *cpumask_of(int cpu);
++void enable_irq(unsigned int irq);
++void disable_irq(unsigned int irq);
++void disable_irq_nosync(unsigned int irq);
++void irq_set_status_flags(unsigned int irq, unsigned long set);
++int irq_set_affinity_and_hint(unsigned int irq, const struct cpumask *m);
++struct msi_msg { u32 address_lo; u32 address_hi; u32 data; };
++struct msi_desc { struct msi_msg msg; struct { struct { unsigned int is_64:1; } msi_attrib; } pci; };
++struct msi_desc *irq_get_msi_desc(unsigned int irq);
++u32 get_random_u32_inclusive(u32 floor, u32 ceil);
++
++/* ---- resources, MMIO, device tree addresses ---- */
++struct resource { u64 start; u64 end; unsigned long flags; const char *name; };
++static inline u64 resource_size(const struct resource *r) { return r->end - r->start + 1; }
++void *ioremap(u64 phys, size_t size);
++void *devm_ioremap(struct device *dev, u64 phys, size_t size);
++void iounmap(void *addr);
++struct device_node;
++int of_address_to_resource(struct device_node *np, int index, struct resource *r);
++int of_reserved_mem_region_to_resource(const struct device_node *np, unsigned int index, struct resource *r);
++int of_machine_is_compatible(const char *compat);
++bool of_property_present(const struct device_node *np, const char *propname);
++struct device_node *of_node_get(struct device_node *node);
++struct device_node *of_graph_get_endpoint_by_regs(const struct device_node *parent, int port_reg, int reg);
++struct device_node *of_graph_get_remote_endpoint(const struct device_node *node);
++struct device_node *of_graph_get_port_parent(struct device_node *node);
++int of_reserved_mem_region_to_resource_byname(const struct device_node *np, const char *name, struct resource *r);
++struct device_node *of_find_node_by_type(struct device_node *from, const char *type);
++static inline void __free_device_node(struct device_node **p) { (void)p; }
++struct pci_dev;
++int pci_assign_resource(struct pci_dev *dev, int resno);
++bool pci_is_enabled(struct pci_dev *pdev);
++
++/* ---- DMA, barriers, per-CPU, skb, memory info ---- */
++#define dma_mb() __sync_synchronize()
++void *dma_alloc_noncoherent(struct device *dev, size_t size, dma_addr_t *dma_handle, enum dma_data_direction dir, gfp_t gfp);
++void dma_free_noncoherent(struct device *dev, size_t size, void *vaddr, dma_addr_t dma_handle, enum dma_data_direction dir);
++#define this_cpu_ptr(p) (p)
++#define rcu_dereference_rtnl(p) (p)
++#define tracepoint_string(s) (s)
++#ifndef SZ_512M
++#define SZ_512M 0x20000000
++#endif
++struct sysinfo { unsigned long totalram; unsigned long freeram; unsigned int mem_unit; };
++void si_meminfo(struct sysinfo *val);
++struct sk_buff;
++void *skb_pull_data(struct sk_buff *skb, size_t len);
++int skb_cow_data(struct sk_buff *skb, int tailbits, struct sk_buff **trailer);
++u32 skb_get_hash(struct sk_buff *skb);
++void *pskb_put(struct sk_buff *skb, struct sk_buff *tail, int len);
++
++/* ---- device model: just enough for ONE MHI controller (see docs/mhi-bus-plan.md); declared, not defined ---- */
++#include <lkpi/hwmon.h>   /* struct attribute, attribute_group, device_attribute, ATTRIBUTE_GROUPS */
++#ifndef __percpu
++#define __percpu
++#endif
++typedef unsigned long kernel_ulong_t;
++struct module;
++struct kobj_uevent_env { char *envp[32]; int envp_idx; char buf[2048]; int buflen; };
++enum kobject_action { KOBJ_ADD, KOBJ_REMOVE, KOBJ_CHANGE, KOBJ_MOVE, KOBJ_ONLINE, KOBJ_OFFLINE, KOBJ_BIND, KOBJ_UNBIND };
++struct device_type {
++	const char *name;
++	const struct attribute_group **groups;
++	int (*uevent)(const struct device *dev, struct kobj_uevent_env *env);
++	void (*release)(struct device *dev);
++};
++struct bus_type {
++	const char *name;
++	const char *dev_name;
++	const struct attribute_group **dev_groups;
++	int (*match)(struct device *dev, const struct device_driver *drv);
++	int (*uevent)(const struct device *dev, struct kobj_uevent_env *env);
++	int (*probe)(struct device *dev);
++	void (*remove)(struct device *dev);
++	void (*shutdown)(struct device *dev);
++};
++#define DEVICE_ATTR(_name, _mode, _show, _store) \
++	struct device_attribute dev_attr_##_name = { .attr = { .name = #_name, .mode = (_mode) }, .show = (_show), .store = (_store) }
++#define DEVICE_ATTR_RO(_name) \
++	struct device_attribute dev_attr_##_name = { .attr = { .name = #_name, .mode = 0444 }, .show = _name##_show }
++#define DEVICE_ATTR_WO(_name) \
++	struct device_attribute dev_attr_##_name = { .attr = { .name = #_name, .mode = 0200 }, .store = _name##_store }
++#define DEVICE_ATTR_RW(_name) \
++	struct device_attribute dev_attr_##_name = { .attr = { .name = #_name, .mode = 0644 }, .show = _name##_show, .store = _name##_store }
++int bus_register(const struct bus_type *bus);
++void bus_unregister(const struct bus_type *bus);
++int driver_register(struct device_driver *drv);
++void driver_unregister(struct device_driver *drv);
++void device_initialize(struct device *dev);
++int device_add(struct device *dev);
++void device_del(struct device *dev);
++int dev_set_name(struct device *dev, const char *fmt, ...);
++int device_init_wakeup(struct device *dev, bool enable);
++int device_for_each_child(struct device *dev, void *data, int (*fn)(struct device *child, void *data));
++int sysfs_create_file(struct kobject *kobj, const struct attribute *attr);
++void sysfs_remove_file(struct kobject *kobj, const struct attribute *attr);
++int sysfs_emit_at(char *buf, int at, const char *fmt, ...);
++int kobject_uevent_env(struct kobject *kobj, enum kobject_action action, char *envp[]);
++int add_uevent_var(struct kobj_uevent_env *env, const char *fmt, ...);
++struct ida { unsigned int next; };
++#define DEFINE_IDA(_name) struct ida _name = { 0 }
++int ida_alloc(struct ida *ida, gfp_t gfp);
++void ida_free(struct ida *ida, unsigned int id);
++#define SET_SYSTEM_SLEEP_PM_OPS(suspend_fn, resume_fn) \
++	.suspend = (suspend_fn), .resume = (resume_fn), .freeze = (suspend_fn), .thaw = (resume_fn), .poweroff = (suspend_fn), .restore = (resume_fn),
++#define SET_LATE_SYSTEM_SLEEP_PM_OPS(suspend_fn, resume_fn)   /* the late/early callback slots are not carried by dev_pm_ops here */
++/* init levels: a static pointer to the function, so the daemon can call the table in order */
++#define postcore_initcall(fn) static int (*const lkpi_postcore_##fn)(void) __attribute__((used)) = (fn)
++#define MHI_NAME_SIZE 32
++#define MHI_DEVICE_MODALIAS_FMT "mhi:%s"
++struct mhi_device_id { const char chan[MHI_NAME_SIZE]; kernel_ulong_t driver_data; };
++struct platform_device;
++struct platform_driver {
++	int (*probe)(struct platform_device *pdev);
++	void (*remove)(struct platform_device *pdev);
++	void (*shutdown)(struct platform_device *pdev);
++	struct device_driver driver;
++};
++int platform_driver_register(struct platform_driver *drv);
++void platform_driver_unregister(struct platform_driver *drv);
++
++/* ---- per-CPU, interrupts, PCI domain, napi, lists, work ---- */
++void *__alloc_percpu(size_t size, size_t align);
++void free_percpu(void *ptr);
++bool irq_can_set_affinity(unsigned int irq);
++struct pci_bus;
++int pci_domain_nr(struct pci_bus *bus);
++struct net_device;
++void netif_threaded_enable(struct net_device *dev);
++struct list_head;
++void list_cut_before(struct list_head *list, struct list_head *head, struct list_head *entry);
++#define from_work(var, callback_work, work_name) container_of(callback_work, typeof(*(var)), work_name)
++
++/* ---- mac80211 / cfg80211 helpers newer than the compat layer ---- */
++struct ieee80211_hw;
++struct ieee80211_hdr;
++struct wiphy;
++struct cfg80211_chan_def;
++struct element;
++struct ieee80211_he_cap_elem;
++struct ieee80211_eht_cap_elem_fixed;
++int ieee80211_queue_stopped(struct ieee80211_hw *hw, int queue);
++void michael_mic(const u8 *key, struct ieee80211_hdr *hdr, u8 *data, size_t data_len, u8 *mic);
++const struct element *cfg80211_find_ext_elem(u8 ext_eid, const u8 *ies, int len);
++void cfg80211_incumbent_signal_notify(struct wiphy *wiphy, const struct cfg80211_chan_def *chandef, u32 signal_interference_bitmap, gfp_t gfp);
++u8 ieee80211_eht_mcs_nss_size(const struct ieee80211_he_cap_elem *he_cap, const struct ieee80211_eht_cap_elem_fixed *eht_cap, bool from_ap);
++u32 ieee80211_emlsr_pad_delay_in_us(u16 eml_cap);
++u32 ieee80211_emlsr_trans_delay_in_us(u16 eml_cap);
++u32 ieee80211_eml_trans_timeout_in_us(u16 eml_cap);
++#endif
+diff --git a/Daemon/compat/include/net80211/ieee80211.h b/Daemon/compat/include/net80211/ieee80211.h
+new file mode 100644
+index 0000000..84118b5
+--- /dev/null
++++ b/Daemon/compat/include/net80211/ieee80211.h
+@@ -0,0 +1,22 @@
++/*
++ * ieee80211.h
++ * RTW89 for macOS
++ *
++ * Wrapper around the FreeBSD net80211 header. That header defines WME_AC_BE / BK / VI / VO and WME_NUM_AC as object-like macros;
++ * the ath11k / ath12k drivers declare `enum wme_ac { WME_AC_BE, ... }` with the same names. The macros are removed right after the
++ * header is read; nothing in the Wi-Fi drivers uses the FreeBSD values.
++ *
++ * Written for this port from the public API; no Linux source text is copied.
++ *
++ * Copyright (c) 2026 NullMoth Systems. All rights reserved.
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++#include_next <net80211/ieee80211.h>
++#ifndef NMX_WME_UNDEF
++#define NMX_WME_UNDEF
++#undef WME_AC_BE
++#undef WME_AC_BK
++#undef WME_AC_VI
++#undef WME_AC_VO
++#undef WME_NUM_AC
++#endif
+diff --git a/Daemon/compat/vendor/linux/ieee80211.h b/Daemon/compat/vendor/linux/ieee80211.h
+index ee84834..42ce6f2 100644
+--- a/Daemon/compat/vendor/linux/ieee80211.h
++++ b/Daemon/compat/vendor/linux/ieee80211.h
+@@ -297,6 +297,7 @@ enum ieee80211_tdls_action_code {
+ #define	WLAN_EXT_CAPA10_OBSS_NARROW_BW_RU_TOLERANCE_SUPPORT	BIT(79 % 8)
+ 
+ #define	WLAN_EXT_CAPA11_EMA_SUPPORT				0x00	/* XXX TODO FIXME */
++#define	WLAN_EXT_CAPA11_BCN_PROTECT				BIT(84 % 8)
+ 
+ 
+ /* iwlwifi/mvm/utils:: for (ac = IEEE80211_AC_VO; ac <= IEEE80211_AC_VI; ac++) */
+@@ -547,15 +548,25 @@ struct ieee80211_vendor_ie {
+ /* 802.11-2020, Table 9-359-Block Ack Action field values */
+ enum ieee80211_back {
+ 	WLAN_ACTION_ADDBA_REQ		= 0,
++	WLAN_ACTION_ADDBA_RESP		= 1,
+ };
+ 
+ enum ieee80211_sa_query {
+ 	WLAN_ACTION_SA_QUERY_RESPONSE	= 1,
+ };
+ 
++/* 802.11-2020, Table 9-98-Radio Measurement action field values */
++enum ieee80211_radio_measurement_actioncode {
++	WLAN_RM_ACTION_RADIO_MEASUREMENT_REQUEST	= 0,
++	WLAN_RM_ACTION_RADIO_MEASUREMENT_REPORT	= 1,
++	WLAN_RM_ACTION_LINK_MEASUREMENT_REQUEST	= 2,
++	WLAN_RM_ACTION_LINK_MEASUREMENT_REPORT	= 3,
++};
++
+ /* 802.11-2020, Table 9-51-Category values */
+ enum ieee80211_category {
+ 	WLAN_CATEGORY_BACK		= 3,
++	WLAN_CATEGORY_RADIO_MEASUREMENT	= 5,
+ 	WLAN_CATEGORY_SA_QUERY		= 8,	/* net80211::IEEE80211_ACTION_CAT_SA_QUERY */
+ 	WLAN_CATEGORY_VHT		= 21,
+ };
+@@ -705,6 +716,7 @@ enum ieee80211_eid {
+ 	WLAN_EID_HT_OPERATION			= 61,	/* IEEE80211_ELEMID_HTINFO */
+ 	WLAN_EID_MULTIPLE_BSSID			= 71,	/* IEEE80211_ELEMID_MULTIBSSID */
+ 	WLAN_EID_MULTI_BSSID_IDX		= 85,
++	WLAN_EID_NON_TX_BSSID_CAP		= 83,
+ 	WLAN_EID_EXT_CAPABILITY			= 127,
+ 	WLAN_EID_VHT_CAPABILITY			= 191,	/* IEEE80211_ELEMID_VHT_CAP */
+ 	WLAN_EID_S1G_TWT			= 216,
+@@ -832,6 +844,8 @@ enum ieee80211_ap_reg_power {
+  * United States (2)
+  */
+ #define	IEEE80211_TPE_MAX_IE_NUM		8
++#define	IEEE80211_TPE_EIRP_ENTRIES_320MHZ	5
++#define	IEEE80211_TPE_PSD_ENTRIES_320MHZ	16
+ 
+ /* 802.11ax-2021, 9.4.2.161 Transmit Power Envelope element */
+ struct ieee80211_tx_pwr_env {
+diff --git a/Daemon/compat/vendor/net/cfg80211.h b/Daemon/compat/vendor/net/cfg80211.h
+index d6229d2..0f7f922 100644
+--- a/Daemon/compat/vendor/net/cfg80211.h
++++ b/Daemon/compat/vendor/net/cfg80211.h
+@@ -142,6 +142,7 @@ struct ieee80211_txrx_stypes {
+  * at the end of the file.
+  */
+ struct linuxkpi_ieee80211_channel {
++	int8_t					psd;
+ 	uint32_t				center_freq;
+ 	uint16_t				hw_value;
+ 	enum ieee80211_channel_flags		flags;
+@@ -195,6 +196,7 @@ struct rate_info {
+ 	uint8_t					he_dcm;
+ 	uint8_t					he_gi;
+ 	uint8_t					he_ru_alloc;
++	uint8_t					eht_ru_alloc;
+ 	uint8_t					eht_gi;
+ };
+ 
+@@ -640,6 +642,19 @@ struct station_del_parameters {
+ 	uint32_t				reason_code;	/* elsewhere uint16_t? */
+ };
+ 
++/* per-link station statistics (the members the Qualcomm drivers fill) */
++struct link_station_info {
++	uint64_t					filled;		/* enum nl80211_sta_info */
++	uint64_t					rx_duration;
++	uint64_t					tx_duration;
++	struct rate_info			txrate;
++	struct rate_info			rxrate;
++	int8_t					signal;
++	int8_t					signal_avg;
++	uint32_t				tx_retries;
++	uint32_t				tx_failed;
++};
++
+ struct station_info {
+ 	uint64_t				filled;		/* enum nl80211_sta_info */
+ 	uint32_t				connected_time;
+@@ -710,6 +725,7 @@ struct mac_address {
+ };
+ 
+ struct ieee80211_reg_rule {
++	int8_t	psd;
+ 	/* TODO FIXME */
+ 	uint32_t	flags;
+ 	int	dfs_cac_ms;
+@@ -772,6 +788,7 @@ struct linuxkpi_ieee80211_regdomain {
+ #define	IEEE80211_EHT_PHY_CAP3_SOUNDING_DIM_320MHZ_MASK		0x08
+ 
+ #define	IEEE80211_EHT_PHY_CAP4_EHT_MU_PPDU_4_EHT_LTF_08_GI	0x01
++#define	IEEE80211_EHT_PHY_CAP4_PSR_SR_SUPP			0x02
+ #define	IEEE80211_EHT_PHY_CAP4_PART_BW_DL_MU_MIMO		0x02
+ #define	IEEE80211_EHT_PHY_CAP4_POWER_BOOST_FACT_SUPP		0x03
+ #define	IEEE80211_EHT_PHY_CAP4_MAX_NC_MASK			0x04
+@@ -789,6 +806,8 @@ struct linuxkpi_ieee80211_regdomain {
+ #define	IEEE80211_EHT_PHY_CAP5_SUPP_EXTRA_EHT_LTF		0x0b
+ 
+ #define	IEEE80211_EHT_PHY_CAP6_EHT_DUP_6GHZ_SUPP		0x01
++#define	IEEE80211_EHT_PHY_CAP6_MCS15_SUPP_320MHZ		0x40
++#define	IEEE80211_EHT_OPER_MCS15_DISABLE			0x40
+ #define	IEEE80211_EHT_PHY_CAP6_MCS15_SUPP_MASK			0x02
+ #define	IEEE80211_EHT_PHY_CAP6_MAX_NUM_SUPP_EHT_LTF_MASK	0x03
+ 
+@@ -1167,6 +1186,7 @@ enum wiphy_flags {
+ 	WIPHY_FLAG_4ADDR_STATION		= BIT(15),
+ 	WIPHY_FLAG_SUPPORTS_MLO			= BIT(16),
+ 	WIPHY_FLAG_DISABLE_WEXT			= BIT(17),
++	WIPHY_FLAG_NOTIFY_REGDOM_BY_DRIVER	= BIT(18),
+ };
+ 
+ struct wiphy_work;
+@@ -1247,6 +1267,7 @@ struct wiphy {
+     lockdep_assert_held(&(wiphy)->mtx)
+ 
+ struct wireless_dev {
++	bool					use_4addr;
+ 		/* XXX TODO, like ic? */
+ 	struct wiphy				*wiphy;
+ 	enum nl80211_iftype			iftype;
+diff --git a/Daemon/compat/vendor/net/mac80211.h b/Daemon/compat/vendor/net/mac80211.h
+index 7f57741..aad2e1b 100644
+--- a/Daemon/compat/vendor/net/mac80211.h
++++ b/Daemon/compat/vendor/net/mac80211.h
+@@ -281,6 +281,10 @@ struct ieee80211_parsed_tpe {
+ };
+ 
+ struct ieee80211_bss_conf {
++	bool					eht_80mhz_full_bw_ul_mumimo;
++	bool					eht_disable_mcs15;
++	struct ieee80211_bss_conf		*tx_bss_conf;
++	uint8_t					pwr_reduction;
+ 	/* TODO FIXME */
+ 	struct ieee80211_vif			*vif;
+ 	struct cfg80211_bss			*bss;
+@@ -468,6 +472,7 @@ enum ieee80211_hw_flags {
+ 	IEEE80211_HW_SUPPORTS_RC_TABLE,
+ 	IEEE80211_HW_DETECTS_COLOR_COLLISION,
+ 	IEEE80211_HW_DISALLOW_PUNCTURING,
++	IEEE80211_HW_MLO_MCAST_MULTI_LINK_TX,
+ 	IEEE80211_HW_DISALLOW_PUNCTURING_5GHZ,
+ 	IEEE80211_HW_TX_STATUS_NO_AMPDU_LEN,
+ 	IEEE80211_HW_HANDLES_QUIET_CSA,
+@@ -789,6 +794,7 @@ struct ieee80211_nan_sched_cfg {
+ };
+ 
+ struct ieee80211_sta {
++	uint16_t					eml_cap;
+ 	/* TODO FIXME */
+ 	struct ieee80211_sta __rcu		*nmi;			/* NDI stations: the peer's NMI station */
+ 	struct ieee80211_nan_peer_sched		*nan_sched;		/* NMI stations: the peer's NAN schedule */
+@@ -887,6 +893,7 @@ enum ieee80211_offload_flags {
+ 	IEEE80211_OFFLOAD_ENCAP_4ADDR,
+ 	IEEE80211_OFFLOAD_ENCAP_ENABLED,
+ 	IEEE80211_OFFLOAD_DECAP_ENABLED,
++	IEEE80211_OFFLOAD_ENCAP_MCAST,
+ };
+ 
+ struct ieee80211_vif {
+@@ -1053,6 +1060,7 @@ struct ieee80211_ops {
+ 	int  (*sta_remove)(struct ieee80211_hw *, struct ieee80211_vif *, struct ieee80211_sta *);
+ 	int  (*sta_set_txpwr)(struct ieee80211_hw *, struct ieee80211_vif *, struct ieee80211_sta *);
+ 	void (*sta_statistics)(struct ieee80211_hw *, struct ieee80211_vif *, struct ieee80211_sta *, struct station_info *);
++	void (*link_sta_statistics)(struct ieee80211_hw *, struct ieee80211_vif *, struct ieee80211_link_sta *, struct link_station_info *);
+ 	void (*sta_pre_rcu_remove)(struct ieee80211_hw *, struct ieee80211_vif *, struct ieee80211_sta *);
+ 	int  (*sta_state)(struct ieee80211_hw *, struct ieee80211_vif *, struct ieee80211_sta *, enum ieee80211_sta_state, enum ieee80211_sta_state);
+ 	void (*sta_notify)(struct ieee80211_hw *, struct ieee80211_vif *, enum sta_notify_cmd, struct ieee80211_sta *);
+@@ -2456,7 +2464,7 @@ ieee80211_color_change_finish(struct ieee80211_vif *vif, uint8_t link_id)
+ 
+ static __inline struct sk_buff *
+ ieee80211_get_fils_discovery_tmpl(struct ieee80211_hw *hw,
+-    struct ieee80211_vif *vif)
++    struct ieee80211_vif *vif, unsigned int link_id)
+ {
+ 	TODO();
+ 	return (NULL);
+@@ -2464,7 +2472,7 @@ ieee80211_get_fils_discovery_tmpl(struct ieee80211_hw *hw,
+ 
+ static __inline struct sk_buff *
+ ieee80211_get_unsol_bcast_probe_resp_tmpl(struct ieee80211_hw *hw,
+-    struct ieee80211_vif *vif)
++    struct ieee80211_vif *vif, unsigned int link_id)
+ {
+ 	TODO();
+ 	return (NULL);
+diff --git a/Daemon/compat/vendor/net80211/ieee80211_radiotap.h b/Daemon/compat/vendor/net80211/ieee80211_radiotap.h
+index 578f9a6..72c9090 100644
+--- a/Daemon/compat/vendor/net80211/ieee80211_radiotap.h
++++ b/Daemon/compat/vendor/net80211/ieee80211_radiotap.h
+@@ -685,4 +685,27 @@ struct ieee80211_radiotap_eht {
+ #define	IEEE80211_RADIOTAP_EHT_USER_INFO_NSS_O			0x0f000000
+ #define	IEEE80211_RADIOTAP_EHT_USER_INFO_BEAMFORMING_O		0x20000000
+ 
++/* EHT radiotap fields the monitor path fills (radiotap.org "EHT"); the enums are the value types the drivers declare locals with */
++#define	IEEE80211_RADIOTAP_EHT_KNOWN_DISREGARD_O		0x00000100
++#define	IEEE80211_RADIOTAP_EHT_KNOWN_DISREGARD_S		0x00000200
++#define	IEEE80211_RADIOTAP_EHT_KNOWN_CRC1			0x00002000
++#define	IEEE80211_RADIOTAP_EHT_KNOWN_TAIL1			0x00004000
++#define	IEEE80211_RADIOTAP_EHT_KNOWN_CRC2_O			0x00008000
++#define	IEEE80211_RADIOTAP_EHT_KNOWN_TAIL2_O			0x00010000
++#define	IEEE80211_RADIOTAP_EHT_KNOWN_ENCODING_BLOCK_CRC_M	0x00100000
++#define	IEEE80211_RADIOTAP_EHT_KNOWN_ENCODING_BLOCK_TAIL_M	0x00200000
++#define	IEEE80211_RADIOTAP_EHT_KNOWN_RU_MRU_SIZE_OM		0x00400000
++#define	IEEE80211_RADIOTAP_EHT_KNOWN_RU_MRU_INDEX_OM		0x00800000
++#define	IEEE80211_RADIOTAP_EHT_DATA0_DISREGARD_S		0x000c0000
++#define	IEEE80211_RADIOTAP_EHT_DATA0_DISREGARD_O		0x003c0000
++#define	IEEE80211_RADIOTAP_EHT_DATA0_CRC1_O			0x03c00000
++#define	IEEE80211_RADIOTAP_EHT_DATA0_TAIL1_O			0xfc000000
++#define	IEEE80211_RADIOTAP_EHT_DATA1_RU_SIZE			0x0000001f
++#define	IEEE80211_RADIOTAP_EHT_DATA1_RU_INDEX			0x00001fe0
++#define	IEEE80211_RADIOTAP_EHT_USER_INFO_SPATIAL_CONFIG_KNOWN_M	0x00000040
++#define	IEEE80211_RADIOTAP_EHT_USER_INFO_SPATIAL_CONFIG_M	0x3f000000
++enum ieee80211_radiotap_eht_data { IEEE80211_RADIOTAP_EHT_DATA_ANY = 0 };
++enum ieee80211_radiotap_eht_usig_mu { IEEE80211_RADIOTAP_EHT_USIG_MU_ANY = 0 };
++enum ieee80211_radiotap_eht_usig_tb { IEEE80211_RADIOTAP_EHT_USIG_TB_ANY = 0 };
++
+ #endif /* !_NET80211_IEEE80211_RADIOTAP_H_ */

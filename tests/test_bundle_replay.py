@@ -1,11 +1,11 @@
-"""tools/machine_bundle_replay.py: config read-back and the comparison with stick-log evidence."""
+"""tools/corpus/machine_bundle_replay.py: config read-back and the comparison with stick-log evidence."""
 import os
 import plistlib
 import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
+sys.path[0:0] = [os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", g) for g in ("build", "check", "corpus")]
 import machine_bundle_replay as R  # noqa: E402
 
 Q = {"VirtualMap": True}

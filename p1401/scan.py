@@ -303,7 +303,7 @@ def _add_storage_drives(out_dir):
         return
     rp = os.path.join(out_dir, "Report.json")
     try:
-        with open(rp, "r", encoding="utf-8") as fh:
+        with open(rp, encoding="utf-8") as fh:
             report = json.load(fh)
         if not isinstance(report, dict):
             return
@@ -313,6 +313,47 @@ def _add_storage_drives(out_dir):
             json.dump(report, fh)
         os.replace(tmp, rp)
     except Exception:  # noqa: BLE001 - the report stands without the extra section
+        return
+
+
+def _add_input_facts(out_dir):
+    """Linux only: merge the input and power facts (input_facts.linux_facts) into Report.json as "Input Facts"."""
+    if platform.system() != "Linux":
+        return
+    rp = os.path.join(out_dir, "Report.json")
+    try:
+        from . import input_facts  # noqa: PLC0415
+        with open(rp, encoding="utf-8") as fh:
+            report = json.load(fh)
+        if not isinstance(report, dict):
+            return
+        report["Input Facts"] = input_facts.linux_facts()
+        tmp = rp + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(report, fh)
+        os.replace(tmp, rp)
+    except Exception:  # noqa: BLE001 - the report stands without the extra section
+        return
+
+
+def _add_chassis(out_dir):
+    """Merge the Chassis and Battery entries into Report.json (raw report only, like Storage Drives)."""
+    from . import chassis  # noqa: PLC0415
+    extra = chassis.collect()
+    if not extra:
+        return
+    rp = os.path.join(out_dir, "Report.json")
+    try:
+        with open(rp, encoding="utf-8") as fh:
+            report = json.load(fh)
+        if not isinstance(report, dict):
+            return
+        report.update(extra)
+        tmp = rp + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(report, fh)
+        os.replace(tmp, rp)
+    except Exception:  # noqa: BLE001 - the report stands without the extra entries
         return
 
 
@@ -334,7 +375,9 @@ def _sniffer_body(out_dir, token):
     finally:
         scan_evidence.save_partial(out_dir, token, getattr(h.hardware_info, "result", {}))
     h.export_hardware_report()
+    _add_input_facts(out_dir)  # touchpad and controller ids on Linux (Windows takes them from the device map)
     _add_storage_drives(out_dir)  # record drive models so a "no disk" report can name the exact SSD
+    _add_chassis(out_dir)  # chassis type and battery, read from Windows; a failed read is recorded, never guessed
     h.dump_acpi_tables()
     acpi = os.path.join(out_dir, "ACPI")
     if platform.system() == "Windows":

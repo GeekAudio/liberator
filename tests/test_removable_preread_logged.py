@@ -3,8 +3,9 @@
 and nothing said whether the app's read had been refused as well."""
 import pathlib
 import unittest
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[1] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 
-MAIN = (pathlib.Path(__file__).resolve().parents[1] / "mac/Sources/main.swift").read_text()
+MAIN = read_swift(pathlib.Path(__file__).resolve().parents[1] / "mac/Sources/main.swift")
 
 
 class PrereadLogged(unittest.TestCase):

@@ -11,6 +11,8 @@ Windows downloads or installs the ARM package, and the window's text must not pr
 The arms drive the real copy_to_installer() and cli_write() with the disk and Apple stubbed, and read the window's
 source for the default and the flag it passes.
 """
+import sys as _sys, os as _os
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import json
 import pathlib
 import tempfile
@@ -21,7 +23,7 @@ from unittest.mock import patch
 from p1401 import machine_handoff, usbwriter
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-FORM = (ROOT / "windows/App/MainForm.cs").read_text(encoding="utf-8")
+FORM = __import__("winsrc").main_form()
 LOC = (ROOT / "windows/App/Loc.cs").read_text(encoding="utf-8")
 REQUEST = {"arm_apps": True, "from": "1401-windows", "schema": 1}
 
@@ -97,7 +99,7 @@ class ArmAppsOptIn(unittest.TestCase):
         self.assertEqual(FORM.count("--arm-apps"), 1)
         self.assertIn('if (armApps.Checked && armApps.Visible) args += " --arm-apps";', FORM)
         # shown on the write page only, only for a stick that carries the NVIDIA driver, frozen once written
-        self.assertIn('if (summary.Contains("NVIDIA")) Show(disks, refresh, armApps, fullInstaller, recoveryPick, bar, log); else Show(disks, refresh, fullInstaller, recoveryPick, bar, log);', FORM)
+        self.assertIn('if (summary.Contains("NVIDIA")) Show(disks, refresh, saveZip, armApps, fullInstaller, recoveryPick, bar, log); else Show(disks, refresh, saveZip, fullInstaller, recoveryPick, bar, log);', FORM)
         self.assertIn("armApps.Enabled = !written;", FORM)
         self.assertIn("armApps.SetBounds(", FORM)
 

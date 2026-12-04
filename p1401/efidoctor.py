@@ -119,7 +119,11 @@ def check(root, report=None, boot_logs=(), fix=False, stopped_at=""):
         target.setdefault("DeviceProperties", {}).setdefault("Add", {})
         if nullmoth.apply(target, result, change):
             q = target.setdefault("Booter", {}).setdefault("Quirks", {})
-            if q.get("ResizeAppleGpuBars") != 0:
+            # The Mac app sets the full-size window after the driver is installed (ResizeAppleGpuBars -1 and an explicit
+            # UEFI ResizeGpuBars size). Forcing the installer's 0 back on a later repair makes every start the slow small-BAR one.
+            uq = (target.get("UEFI") or {}).get("Quirks") or {}
+            installed = q.get("ResizeAppleGpuBars") == -1 and isinstance(uq.get("ResizeGpuBars"), int) and uq["ResizeGpuBars"] >= 0
+            if q.get("ResizeAppleGpuBars") != 0 and not installed:
                 change("nullmoth-installer-bar", str(q.get("ResizeAppleGpuBars")), "0", "keeps the installer's screen alive on a Resizable BAR NVIDIA card")
                 q["ResizeAppleGpuBars"] = 0
     elif "nvaccel=1" in nv_args and not hw:

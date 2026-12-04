@@ -162,8 +162,7 @@
  ],
  "gfx_27": [
   "WhateverGreen.kext",
-  "WhateverXe.kext",
-  "NootedRed.kext"
+  "WhateverXe.kext"
  ],
  "gpu_ids": [
   "2D05"
@@ -243,6 +242,14 @@
    "max_kernel": "",
    "min_kernel": "27.0.0",
    "name": "smbios.kext",
+   "position": "end",
+   "when": "always"
+  },
+  {
+   "executable": "Contents/MacOS/a2x_cpupm",
+   "max_kernel": "",
+   "min_kernel": "27.0.0",
+   "name": "A2XCPUPM.kext",
    "position": "end",
    "when": "always"
   },

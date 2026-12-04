@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[2] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -14,13 +15,13 @@ class HardwareMapTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             exe = Path(directory) / 'hardware-map-test'
             subprocess.run(['xcrun', 'swiftc', '-O', '-framework', 'IOKit',
-                            str(ROOT / 'Sources/profile.swift'), str(ROOT / 'Sources/HardwareMap.swift'), str(ROOT / 'Sources/HardwareMapWorker.swift'),
+                            str(ROOT / 'Sources/Profile.swift'), str(ROOT / 'Sources/HardwareMap.swift'), str(ROOT / 'Sources/HardwareMapWorker.swift'),
                             str(ROOT / 'tools/hardware_map_tests/main.swift'), '-o', str(exe)], check=True, capture_output=True)
             result = subprocess.run([str(exe)], check=True, capture_output=True, text=True, timeout=20)
             self.assertIn('Owned worker timeout, crash, output and shape checks: passed', result.stdout)
 
     def test_consent_priority_and_exact_native_command(self):
-        source = (ROOT / 'Sources/main.swift').read_text()
+        source = read_swift(ROOT / 'Sources/main.swift')
         send = source.split('    func sendLogs(sample: String = "") {', 1)[1].split('    func crashReportFromWindow()', 1)[0]
         self.assertLess(send.index('guard a.runModal()'), send.index('HardwareMapWorker.run'))
         self.assertLess(send.index('DispatchQueue.global().async'), send.index('HardwareMapWorker.run'))

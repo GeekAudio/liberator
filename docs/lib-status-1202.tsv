@@ -1,0 +1,47 @@
+id	status	evidence
+BRD-S1	source-has-fix	Spotlight permission: repo source/sandbox/sandbox.c sb_check_bulk (6b535b1) holds the fix; the installed collection needs the b8/sandbox-bulk kcpatch; mds file-name queries also needed the selector forwarder, missing from repo source until b7b-4-port-fwd-sret-to-repo.patch. Confirm with R1.
+BRD-S2	needs-run	hybridsearchd/iconservicesagent/bluetoothd/kernelmanagerd fault reports are on the Mac Pro 27; read them there. Run R2.
+BRD-C1	triaged	split into 5 sub-items in CARRIED-OPEN CHAT-APPS; each needs its reporter's log, none offline. See CAR-CHAT-APPS.
+B7B-3	needs-run	Spotlight index speed: VM/Mac Pro measurement after BRD-S1 fixed. Run R1.
+B7B-4	patch-ready	Weather: guest forwarder a2x_fwd_sret (candidate objc_bridge.c:2250) read instruction words directly inside the fault handler; a sealed page faulted again (SIGBUS in a2x_tramp_sret_probe). patches/b7b-4-fwd-sret-code-view.patch (against the copy) reads through a2x_block_probe_view; repo source lacked the forwarder entirely: patches/b7b-4-port-fwd-sret-to-repo.patch. test_b7b_4_fwd_sret.py 8 arms 0 failed (sealed-page control crashes). Window check is R3.
+B7B-5	source-has-fix	CFProcessPath leak: repo source/interp a2xpre.c, a2xdispatch.c, host.c carry the fix (203a8d0); PC window check R4.
+B7B-7	needs-run	AirDrop: ForbiddenItlwm opt-in stage exists (lib-cover itlwm stage, 11 arms); needs Intel Wi-Fi PC + iPhone. Run R5.
+B7B-8	needs-run	Apple Intelligence: no evidence either way; needs a 27 install toggle + eligibility log. Run R6.
+B7B-10	done-offline	report now carries `display adapters:` line (05015fb) + nvrm BAR line; run R7 proves nmhybrid on a real laptop.
+B7B-13	owner	Mac Pro system half install-system.sh: restart = owner. Run R8.
+B7B-14	partly-read	NM-4T74KWR3 batch 1401-mac-86e704933799c18a (i5-14400F + RTX 5060 Ti, 26.7.3, driver 2.8.1 then 3.0): driver-kernel-log shows auto-go up, head 0 running 2560x1440@240 Hz, first primary flip accepted; no driver fault line; white screen is not visible in these logs. X99 freezes, UHD620 stalls, USB/26 shared container (nx_get_volume_group error 2) not read. Run R9 asks the reporter for a photo + WindowServer log.
+B7B-15	needs-run	Final Beta app+kit end to end on the PC; waits restart. Run R10.
+B7B-21	needs-run	BCM4360 on Mac Pro: legacy Broadcom stack renamed and staged, not loaded; one owner-approved restart. Run R8.
+B7B-22	needs-run	T2 Macs: hardware only (no T2 here).
+B7B-AMDdGPU	needs-run	RADV on Polaris/Navi: needs a card. Run R11.
+B7B-InteliGPU	done-offline	display adapters line records whether anything attached per generation from the next upload; Xe2/Xe3 sources compile (n2 census, PTL GSC note 3974f4f). Display proof per generation needs hardware.
+B7B-AMDiGPU	needs-run	none on 27; RIG-R5 route census (n1-census.sh) pending; needs an APU PC. Run R11.
+B7B-Disks	needs-run	SATA controller 8086:7f68 matched by AppleAHCIPort, no disk attached: add a SATA SSD. Run R12.
+B7B-WiFiBluetooth	done-offline	more cards: MT7925 notice, BT outcome table (bt_outcome.py), ForbiddenItlwm stage; real cards need hardware.
+B7B-Audio	done-offline	audio driver lines now keep `no driver took <id>` when nothing attached (05015fb); codec list compare awaits uploads carrying it.
+B7B-Install	design	network installer with no macOS: a design item (S7), no offline code today.
+B7B-CPUs	needs-run	AMD CPUs: 4 of 7 AMD machines reached a healthy 27 desktop on Beta 5 (field); a Ryzen run of the new build is R13.
+B7B-S1	needs-run	SATA disk in the PC. Run R12.
+B7B-S2	needs-run	AMD dGPU card in a PC. Run R11.
+B7B-S3	needs-run	PC with Intel iGPU as display. Run R7.
+B7B-S4	needs-run	APU machine. Run R11.
+B7B-S5	needs-run	Ryzen PC. Run R13.
+B7B-S6	needs-run	audio on Ryzen and Raptor Lake boards. Run R13.
+B7B-S7	design	install with no macOS: design + VM; not offline.
+B7B-S8	last	Build from Windows (1401): marked LAST by the owner.
+CAR-B7-4	patch-ready	= B7B-4.
+CAR-B7-5	source-has-fix	= B7B-5.
+CAR-B7-7	needs-run	= B7B-7. Run R5.
+CAR-B7-8	needs-run	= B7B-8. Run R6.
+CAR-B7-9	needs-run	5 GHz 1-in-3: RTL8922AE daemon association log over 20 attempts. Run R14.
+CAR-B7-10	done-offline	= B7B-10.
+CAR-B7-21	needs-run	= B7B-21. Run R8.
+CAR-B7-22	needs-run	= B7B-22.
+CAR-B7-1	needs-run	Apple point update on a 27 install: softwareupdate log + boot log. Run R15.
+CAR-MP-CAT	source-has-fix	repo source/interp a2xpre.c and host.c carry a2xhost-cat acceptance and A2X_ARGV_SHIFT (b015336); sweep after restart is R8.
+CAR-MP-PHONE	needs-run	closed as sign-in panel; same sweep after restart. Run R8.
+CAR-MP-STORM	needs-run	log rate 390/s -> 18-50/s; `log stats` for 10 min after restart. Run R8.
+CAR-CHAT-APPS	triaged	5 sub-items, each needs the reporter's id or log (listed in CARRIED-OPEN status block).
+CAR-Status	note	row is the status block itself; no work.
+MAC-M1	owner	BCM4360/43602: no open driver (brcmfmac covers 4350/43602 only); Apple's own kexts from Apple (APL-AF4); Mac Pro restart. Run R8.
+MAC-M3	needs-run	Ivy/Haswell/Broadwell iGPU + Kepler Macs: new compiler hook per GPU family, needs real Macs.

@@ -14,6 +14,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[2] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 
 root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parents[1])
 src = root / 'Sources/ReleaseSignature.swift'
@@ -119,7 +120,7 @@ with tempfile.TemporaryDirectory() as t:
           old_accepts(sig_b.read_text()) and verify(sig_b, pub_a) == 'REFUSE')
 
 # Source wiring: the update path verifies before it unpacks, and the bare codesign-only acceptance is gone.
-mainsrc = (root / 'Sources/main.swift').read_text()
+mainsrc = read_swift(root / 'Sources/main.swift')
 unpack = mainsrc.index('ditto", ["-x", "-k", zip.path')
 check('the update is verified against the release key before it is unpacked',
       'ReleaseSignature.verifyBound(data: zipData, product: "liberator-mac"' in mainsrc

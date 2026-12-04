@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from . import hwcapture, report
 
 RECEIPT = 'scan-evidence.json'
@@ -52,7 +52,7 @@ def begin(directory, run_id=None):
     if path.is_symlink() or any((path / name).exists() for name in ('Report.json', 'ACPI', RECEIPT, PARTIAL)):
         raise ValueError('scan output already contains evidence; use a fresh directory so prior hardware cannot be reused')
     value = {'schema': SCHEMA, 'run_id': token, 'phase': 'inventory', 'scan_status': 'in_progress',
-             'started_utc': datetime.now(timezone.utc).isoformat(), 'identity_binding': 'one local scan run; not physical hardware qualification', 'report_sha256': None,
+             'started_utc': datetime.now(UTC).isoformat(), 'identity_binding': 'one local scan run; not physical hardware qualification', 'report_sha256': None,
              'hardware_summary': {}, 'capture': hwcapture.empty_native('inventory has not completed'), 'acpi_fingerprints': []}
     _atomic(path / RECEIPT, value)
     return token
@@ -105,7 +105,7 @@ def finish(directory, token, ok, error_type=None):
                 value['report_sha256'] = hashlib.sha256(data).hexdigest()
         except (OSError, ValueError): pass
     value['acpi_fingerprints'] = report.acpi_fingerprints(Path(directory) / 'ACPI')
-    value['completed_utc'] = datetime.now(timezone.utc).isoformat()
+    value['completed_utc'] = datetime.now(UTC).isoformat()
     value['scan_status'] = 'complete' if ok else 'failed'
     value['phase'] = 'complete'
     if error_type: value['failure_type'] = str(error_type)[:64]

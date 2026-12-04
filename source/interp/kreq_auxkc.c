@@ -6,8 +6,8 @@
  * The kernel accepts the auxiliary collection ONLY in that first request of a boot: OSKext::loadFileSetKexts
  * (27.2 KDK 0xffffff8000989540) gates the AuxKCName branch on a flag that is cleared once the pageable collection
  * has been loaded, logs "KextLog: Ignoring AuxKC load from %s" and returns kOSKextReturnUnsupported (0xdc008009)
- * for any later request (measured on the box: a separate aux-only request returned exactly 0xdc008009).
- * Measured on the box with the GPU up: "Loading FileSet KC(s)" -> "Loading Pageable KC from file
+ * for any later request (measured: a separate aux-only request returned exactly 0xdc008009).
+ * Measured with the GPU up: "Loading FileSet KC(s)" -> "Loading Pageable KC from file
  * …SystemKernelExtensions.kc" and never "Loading Aux KC from file …", so every kext in
  * /Library/KernelCollections/AuxiliaryKernelExtensions.kc stayed unloaded.
  *
@@ -65,7 +65,7 @@ static int __attribute__((unused)) kreq_aux_present(void)
 
 /* MissingAuxKCBundles — the kernel's own definition (xnu kext_request_keys.h): "kexts which have been removed from
  * disk, but still exist in the AuxKC"; OSKext::isLoadable refuses to match any ID on that list. An Intel
- * kernelmanagerd lists an ID only when its bundle is gone from /Library/Extensions. Measured on the box: the
+ * kernelmanagerd lists an ID only when its bundle is gone from /Library/Extensions. Measured: the
  * interpreted Apple-silicon kernelmanagerd sends this request (the string is in its 27.2 binary) and the four aux
  * NVIDIA kexts never auto-loaded, although their bundles are on disk and a direct LoadFromKC loaded each one. So an
  * ID whose bundle IS on disk is dropped from the list; an ID whose bundle is really gone stays listed. */
@@ -117,12 +117,12 @@ static char *kreq_filter_missing(const char *req, size_t len, kreq_on_disk_fn on
  *    sends nothing of ours to the IOCatalogue: nothing can match, so nothing is ever asked to load.
  *  - A "LoadFromKC" request goes OSKext::loadKextFromKC -> load() -> sendPersonalitiesToCatalog(true), which
  *    copies the kext's own personalities with no explicit-load filter: that is why a direct LoadFromKC loaded
- *    each kext and it then matched at once (measured on the box).
+ *    each kext and it then matched at once (measured).
  * WHAT: the explicit load is the kernel's documented contract for such a kext, and "LoadFromKC" is the request
  * `kmutil load -b <id>` makes kernelmanagerd send. Right after the first loadfilesetkc (the one we add AuxKCName
  * to) succeeds, send one LoadFromKC per aux kext that carries OSBundleRequireExplicitLoad=true, read from the
  * collection file itself (O_RDONLY). A kext without the key is left to matching, as Apple would.
- *  Not done here: rewriting the collection to drop the key (the kernel never re-reads it, and this file never
+ * Not done here: rewriting the collection to drop the key (the kernel never re-reads it, and this file never
  * builds, rewrites or deletes a collection). */
 #define KREQ_ID_MAX   128
 #define KREQ_IDS_MAX  16
@@ -431,7 +431,7 @@ int main(void)
         "</array><key>_PageableKCID</key><data>AA==</data></dict>";
     int ne = kreq_explicit_ids(pl, strlen(pl) + 1, ids, KREQ_IDS_MAX);
     why = ne >= 1 ? ids[0] : "(none)";
-    ARM(" only kexts whose OWN dict says OSBundleRequireExplicitLoad=true are listed (Explicit, Second, in order)",
+    ARM("only kexts whose OWN dict says OSBundleRequireExplicitLoad=true are listed (Explicit, Second, in order)",
         ne == 2 && !strcmp(ids[0], "com.x.Explicit") && !strcmp(ids[1], "com.x.Second"));
     why = "a nested personality key leaked into the kext's";
     int leak = 0; for (int i = 0; i < ne; i++) leak |= !strcmp(ids[i], "com.x.Other") || !strcmp(ids[i], "com.x.NoKey");
@@ -476,7 +476,7 @@ int main(void)
             char got[600] = ""; for (int i = 0; i < nk; i++) { strcat(got, ids[i]); strcat(got, " "); }
             why = got;
             printf("     real collection %s: %d explicit-load kexts: %s\n", real_kc, nk, got);
-            ARM(" the real aux KC lists exactly NMXAudio NVAccel NVRMAGDC NVRMFB as explicit-load",
+            ARM("the real aux KC lists exactly NMXAudio NVAccel NVRMAGDC NVRMFB as explicit-load",
                 nk == 4 && strstr(got, "com.nullmoth.NMXAudio ") && strstr(got, "com.nullmoth.NVAccel ")
                   && strstr(got, "com.nullmoth.NVRMAGDC ") && strstr(got, "com.nullmoth.NVRMFB "));
         } else { why = real_kc; ARM("the real aux KC named by KREQ_SELFTEST_AUXKC is readable", 0); }

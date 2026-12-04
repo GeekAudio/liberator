@@ -11,7 +11,7 @@ extern const a64_xfn A64C_XFN[A64X_N];
 void a64c_fill(struct a64_ce *e, uint64_t key, uint32_t insn);
 uint64_t a64c_epoch(unsigned *gen);     /* the current epoch, as key bits (and the generation it was taken against);
                                            starts a new one if a64_code_gen moved */
-#define A64_CODECHG 100                 /* a generic entry ran (pc not advanced, as for A64_NEXT) and found
+#define A64_CODECHG 100                 /* a generic entry ran (pc NOT advanced, as for A64_NEXT) and found
                                            a64_code_gen moved: take a new epoch, then continue */
 struct a64_ce *a64c_table(void);        /* this thread's table, made on first use; 0 = none (run uncached) */
 void a64c_flush(void);

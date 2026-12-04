@@ -68,6 +68,33 @@ class Restore(unittest.TestCase):
             self.assertEqual(path.read_bytes(), GOOD['X64/EFI/OC/OpenCore.efi'])
             self.assertEqual(validate.release_components(str(self.efi)), [])
 
+    def test_a_cut_cached_zip_is_fetched_again_before_the_boot_files_are_restored(self):
+        # field, 3.1: "The OpenCore archive changed before its boot files could be checked" left OpenHfsPlus.efi unplaced
+        (self.cache / 'OpenCore-TEST.zip').write_bytes(self.archive[:100])
+        path = self.efi / 'EFI/OC/OpenCore.efi'
+        path.write_bytes(b'MZ' + b'\x11' * 50)
+        archive = self.archive
+
+        class Reply:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return archive
+        with self.patched(), patch.object(validate.urllib.request, 'urlopen', lambda *a, **k: Reply()):
+            records = validate.restore_release_components(str(self.efi))
+        self.assertEqual([r['file'] for r in records], ['EFI/OC/OpenCore.efi'])
+        self.assertEqual(path.read_bytes(), GOOD['X64/EFI/OC/OpenCore.efi'])
+
+    def test_a_missing_cached_zip_is_fetched_again_too(self):
+        (self.cache / 'OpenCore-TEST.zip').unlink()
+        archive = self.archive
+
+        class Reply:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return archive
+        with self.patched(), patch.object(validate.urllib.request, 'urlopen', lambda *a, **k: Reply()):
+            self.assertEqual(validate.restore_release_components(str(self.efi)), [])
+
     def test_a_quarantined_looking_file_is_named_as_such(self):
         path = self.efi / 'EFI/OC/OpenCore.efi'
         path.write_bytes(b'')
@@ -107,9 +134,12 @@ class Restore(unittest.TestCase):
     def test_the_build_restores_before_validating_and_explains_a_file_that_still_differs(self):
         source = (pathlib.Path(__file__).resolve().parents[1] / 'p1401/engine.py').read_text()
         build = source[source.index('def build('):]
-        self.assertLess(build.index('validate_mod.restore_release_components(out_dir)'), build.index('validate_mod.validate(out_dir)'))
-        self.assertIn('written back from the verified OpenCore zip just before this check', build)
-        self.assertIn('res.policy_changes += restored', build)
+        finish = source[source.index('def _finish_efi('):source.index('def _raise_if_invalid(')]  # build() calls it before validating
+        invalid = source[source.index('def _raise_if_invalid('):source.index('def _record_failure(')]
+        self.assertLess(build.index('_finish_efi('), build.index('validate_mod.validate(out_dir)'))
+        self.assertIn('validate_mod.restore_release_components(out_dir)', finish)
+        self.assertIn('written back from the verified OpenCore zip just before this check', invalid)
+        self.assertIn('res.policy_changes += restored', finish)
 
 
 if __name__ == '__main__':

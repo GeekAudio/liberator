@@ -56,6 +56,11 @@ $mp"
   DATA=$found
 fi
 [ -d "$DATA/private/var/db" ] || stop "$DATA is not a macOS Data volume (no private/var/db)."
+# FileVault on the target: an account made from here has no secure token and the encrypted Data volume asks for a
+# password nobody can type at boot. Never turn it off for the user; say how.
+if diskutil info "$DATA" 2>/dev/null | grep -Eq '^ *FileVault: *Yes'; then
+  stop "FileVault is on for $DATA. Start the installed macOS, turn FileVault off in System Settings > Privacy & Security, wait for decryption to finish, then run this again."
+fi
 NODE="$DATA/private/var/db/dslocal/nodes/Default"
 [ -d "$NODE/users" ] || stop "$DATA has no local account database yet. Start the installed macOS once, then run this again."
 

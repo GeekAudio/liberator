@@ -31,7 +31,8 @@ def arm(name, ok, detail=""):
 
 def between(text, start, end):
     i = text.index(start)
-    return text[i:text.index(end, i) + len(end)]
+    # the script's main() opens between the helpers and the sections after them; a slice must not carry that line
+    return text[i:text.index(end, i) + len(end)].replace("\nmain() {\n", "\n")
 
 
 src = SRC.read_text()

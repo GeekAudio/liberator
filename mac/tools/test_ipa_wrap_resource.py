@@ -11,6 +11,8 @@ import unittest
 import zipfile
 
 import importlib.util
+# loading the script from the app bundle folder must not leave a __pycache__ folder inside the bundle
+sys.dont_write_bytecode = True
 _spec = importlib.util.spec_from_file_location("nullmoth_ipa2mac", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Resources", "nullmoth-ipa2mac.py"))
 m = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(m)

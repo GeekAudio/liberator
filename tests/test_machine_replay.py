@@ -1,7 +1,7 @@
-"""The replay gate (tools/machine_gate.py) over every PC fingerprint the field has sent (tests/corpus/machines.json.gz).
+"""The replay gate (tools/corpus/machine_gate.py) over every PC fingerprint the field has sent (tests/corpus/machines.json.gz).
 
 The corpus holds device IDs only. Each machine is replayed through the builder's hardware decisions for macOS 15 and 26;
-see tools/machine_replay.py for what that covers and what it cannot (ACPI-dependent steps). The arms below are the rules
+see tools/corpus/machine_replay.py for what that covers and what it cannot (ACPI-dependent steps). The arms below are the rules
 the builder must satisfy for all of them, and the arms that prove each rule can fire.
 """
 import copy
@@ -141,9 +141,9 @@ class FixesFromTheReplay(unittest.TestCase):
         self.assertTrue(any("10EC-C82F" in n and "NOT in this build" in n for n in r["notices"]))
 
     def test_a_card_with_no_driver_anywhere_gets_a_plain_note_with_what_to_use(self):
-        r = self.run_one("Network", {"name": "Intel(R) Wi-Fi 7 BE200 320MHz", "Device ID": "8086-272B", "Bus Type": "PCI",
+        r = self.run_one("Network", {"name": "Broadcom BCM4313 802.11bgn Wireless", "Device ID": "14E4-4727", "Bus Type": "PCI",
                                     "Subsystem ID": "00000000", "PCI Path": "PciRoot(0x0)/Pci(0x1c,0x0)/Pci(0x0,0x0)"})
-        note = next(n for n in r["notices"] if "8086-272B" in n and "\n" not in n)
+        note = next(n for n in r["notices"] if "14E4-4727" in n and "\n" not in n)
         self.assertIn("no macOS driver", note)
         self.assertIn("Ethernet", note)
 

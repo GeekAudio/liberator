@@ -54,6 +54,26 @@ class Doctor(unittest.TestCase):
             again = efidoctor.check(t, report(t), [], fix=False)
             self.assertTrue(again["ok"], again)
 
+    def _bar_after_repair(self, booter_bar, uefi_bar):
+        with tempfile.TemporaryDirectory() as t:
+            cfgp = make(t, ["Lilu.kext", "WhateverGreen.kext"])
+            cfg = plistlib.load(open(cfgp, "rb"))
+            if booter_bar is not None: cfg["Booter"]["Quirks"]["ResizeAppleGpuBars"] = booter_bar
+            if uefi_bar is not None: cfg["UEFI"]["Quirks"]["ResizeGpuBars"] = uefi_bar
+            with open(cfgp, "wb") as fh: plistlib.dump(cfg, fh)
+            dry = efidoctor.check(t, report(t), [], fix=False)
+            efidoctor.check(t, report(t), [], fix=True)
+            return plistlib.load(open(cfgp, "rb"))["Booter"]["Quirks"].get("ResizeAppleGpuBars"), "nullmoth-installer-bar" in " ".join(dry["would_fix"])
+
+    def test_installer_bar_is_forced_but_the_installed_full_bar_is_left_alone(self):
+        # installer-era configs (no value, or a full window with no explicit size) still get the installer's 0
+        self.assertEqual(self._bar_after_repair(None, None), (0, True))
+        self.assertEqual(self._bar_after_repair(-1, -1), (0, True))
+        # the Mac app's installed table (full window plus an explicit 8 GB size) survives a repair run
+        self.assertEqual(self._bar_after_repair(-1, 13), (-1, False))
+        # a card-capped value is not the installed table either
+        self.assertEqual(self._bar_after_repair(8, 13), (0, True))
+
     def test_control_a_correct_desktop_efi_without_nvidia_has_nothing_to_fix(self):
         with tempfile.TemporaryDirectory() as t:
             make(t, ["Lilu.kext", "WhateverGreen.kext"])

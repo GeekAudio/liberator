@@ -15,9 +15,9 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
 sys.path.insert(0, str(REPO))
-sys.path.insert(0, str(REPO / "tools"))
+sys.path[0:0] = [str(REPO / "tools" / g) for g in ("build", "check", "corpus")]
 sys.path.insert(0, str(REPO / "tests"))
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path[0:0] = [str(ROOT / "tools" / g) for g in ("build", "check", "corpus")]
 import strip_test_hooks  # noqa: E402
 from p1401 import v3_macos27  # noqa: E402
 from test_v3_macos27 import Fixture  # noqa: E402
@@ -90,7 +90,7 @@ for name, key in (("../p1401/efi_rules.json", "source"), ("Resources/nullmoth-ru
         f'"{key}"' not in text and f'"{key}"' in json.dumps(data) and carried_rules == without(data))
 code = "".join((ROOT / "Sources" / f).read_text() for f in os.listdir(ROOT / "Sources") if f.endswith(".swift")) + (ROOT / "Resources/app.js").read_text()
 arm("no code of the app reads those notes", '"evidence"' not in code
-    and all('"source"' not in (ROOT / "Sources" / f).read_text() for f in ("EfiRules.swift", "EfiCheck.swift", "profile.swift")))
+    and all('"source"' not in (ROOT / "Sources" / f).read_text() for f in ("EfiRules.swift", "EfiCheck.swift", "Profile.swift")))
 # and the app's own checker decides every recorded case the same from the carried copy of the rules
 with tempfile.TemporaryDirectory() as td:
     carried_path = pathlib.Path(td) / "efi_rules.json"

@@ -75,6 +75,30 @@ class ModernNvidiaStaysOurs(unittest.TestCase):
         self.assertEqual(self.audio("applealc", False), (False, True))
         self.assertEqual(self.audio("applealc", True), (False, True))
 
+    def test_simplehda_is_link_only_and_the_build_says_so_once(self):
+        from Scripts.datasets import kext_data
+        for choice in ("applealc", "voodoohda", "nmxaudio"):
+            kexts = self.km.KextMaestro().kexts
+            kexts[kext_data.kext_index_by_name["SimpleHDA"]].checked = True
+            notes = []
+            engine._tahoe_audio_keep_choice(kexts, choice, notes)
+            self.assertFalse(kexts[kext_data.kext_index_by_name["SimpleHDA"]].checked, choice)
+            self.assertEqual(notes, [engine.SIMPLEHDA_LINK_ONLY], choice)
+        kexts = self.km.KextMaestro().kexts
+        kexts[kext_data.kext_index_by_name["SimpleHDA"]].checked = False
+        notes = []
+        engine._tahoe_audio_keep_choice(kexts, "applealc", notes)
+        self.assertEqual(notes, [])   # control: nothing to say when it was never selected
+
+    def test_nmxaudio_is_the_default_and_selects_no_audio_kext(self):
+        self.assertEqual(engine.Policy().tahoe_audio, "nmxaudio")
+        self.assertEqual(self.audio(engine.audio_choice(engine.Policy()), True), (False, False))
+
+    def test_the_audio_menu_answer_is_applealc_only_when_chosen(self):
+        rule = next(f for r, f in engine.PROMPT_RULES if r.startswith("^Select audio kext"))
+        for choice, answer in (("nmxaudio", "2"), ("voodoohda", "2"), ("applealc", "1"), ("simplehda", "2")):
+            self.assertEqual(rule("", None, engine.Policy(tahoe_audio=choice)), answer, choice)
+
     def test_macos_15_keeps_applealc_where_no_menu_was_shown(self):
         self.assertEqual(self.audio("voodoohda", False), (False, True))
 

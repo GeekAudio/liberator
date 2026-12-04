@@ -16,8 +16,11 @@ import subprocess
 import sys
 import tempfile
 import os as _os, pathlib as _pl
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[2] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 # the NVIDIA driver checkout these app/driver contract tests read (NULLMOTH_DRIVER, else the sibling driver/)
-DRV = _pl.Path(_os.environ.get("NULLMOTH_DRIVER") or next((p for p in (_pl.Path(__file__).resolve().parents[3] / n for n in ("driver-29", "driver")) if p.is_dir()), _pl.Path("/nonexistent")))
+import sys as _sys; _sys.path[0:0] = [str(_pl.Path(__file__).resolve().parents[2] / "tools" / g) for g in ("build", "check", "corpus")]
+import driver_tree as _dt  # noqa: E402
+DRV = _dt.resolve(__file__)
 
 root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parents[1])
 built = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else None
@@ -68,7 +71,7 @@ check('negative control: a bind that keeps the stale list is caught',
 
 # --- app signing: hardened app, unhardened Metal helper ---
 build = (root / 'build.sh').read_text()
-main = (root / 'Sources/main.swift').read_text()
+main = read_swift(root / 'Sources/main.swift')
 check('the app is signed with the hardened runtime and library validation',
       'codesign --force --runtime-version 15.0.0 --options runtime,library --entitlements "$ENT" -s - "$APP"' in build)
 check('the app may send Apple Events (Restart) under the hardened runtime', 'com.apple.security.automation.apple-events' in build)

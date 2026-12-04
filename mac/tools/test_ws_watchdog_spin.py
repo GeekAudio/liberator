@@ -95,6 +95,8 @@ else:
 if old.returncode == 0:
     arm("control: the previous collector has no watchdog block (it sent .ips only)", block_of(old.stdout) is None
         and "WindowServer*.spin" not in old.stdout)
+elif any(w in old.stderr for w in ("invalid object", "bad object", "unknown revision", "not a valid object")):
+    print("skip  control: commit 2847cf1 is not in this clone")
 else:
     arm("control: the previous collector could be read", False, old.stderr[:200])
 sys.exit(1 if fails else 0)

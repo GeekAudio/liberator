@@ -5,7 +5,7 @@ import tempfile
 import unittest
 import zipfile
 
-spec = importlib.util.spec_from_file_location('windows_release', Path(__file__).resolve().parents[1] / 'tools/windows_release.py')
+spec = importlib.util.spec_from_file_location('windows_release', Path(__file__).resolve().parents[1] / 'tools/build/windows_release.py')
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 

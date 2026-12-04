@@ -1,10 +1,10 @@
-// cxx_bridge.cpp — libc++ functions whose return the generic native adapter cannot carry.
-// Audited over the 97 libc++ functions a large C++ game imports. Two shapes break the register-mapping adapter:
-//   - a result returned through memory (std::string, std::locale: non-trivially-copyable): AAPCS64 passes the result pointer in
-//     x8, x86-64 SysV as a hidden first argument (rdi, `this` then in rsi);
-//   - a 16-byte value returned in two registers (string_view): x0+x1 here, rax+rdx there — the adapter keeps only x0.
+// cxx_bridge.cpp — rung 6: libc++ functions whose RETURN the generic native adapter cannot carry.
+// Audited over the 97 libc++ functions Cyberpunk imports. Two shapes break the register-mapping adapter:
+//   - a result returned THROUGH MEMORY (std::string, std::locale: non-trivially-copyable): AAPCS64 passes the result pointer in
+//     x8, x86-64 SysV as a hidden FIRST argument (rdi, `this` then in rsi);
+//   - a 16-byte value returned in TWO registers (string_view): x0+x1 here, rax+rdx there — the adapter keeps only x0.
 // Each handler is a full-register-file bind: arm64 x0..x8 arrive in __arm2x86_rf (objc_bridge.c), the native function is
-//    called through a typed x86 pointer (dlsym of the same mangled symbol), and the result goes back the arm64 way.
+//    called through a TYPED x86 pointer (dlsym of the same mangled symbol), and the result goes back the arm64 way.
 //    std::string / std::locale objects are libc++'s own layout on both slices (same ABI v1, 64-bit, little-endian).
 #include <dlfcn.h>
 #include <stdint.h>
@@ -35,9 +35,9 @@ extern "C" void __arm2x86_cxx_to_string_u(void) {
     if (!f) f = (void *(*)(void *, unsigned))need("_ZNSt3__19to_stringEj");
     f((void *)RX(8), (unsigned)RX(0)); RX(0) = RX(8);
 }
-// SLSDisplayGetTiming RETURNS A struct through x8, and the generic adapter drops it. macOS 27's WindowManager
+// SLSDisplayGetTiming RETURNS A STRUCT THROUGH x8, and the generic adapter drops it. macOS 27's WindowManager
 //    calls it at three sites, every one `add x8, sp, #N / mov x0, #0 / mov x1, <display> / bl _SLSDisplayGetTiming`, then
-//    reads the result from [sp, #N]. On x86-64 that result pointer is a hidden first argument, so through the adapter
+//    reads the result from [sp, #N]. On x86-64 that result pointer is a hidden FIRST argument, so through the adapter
 //    SkyLight took x0 = 0 as the destination: SIGSEGV, fault 0x0, in SkyLight display_get_timing_common+0x53 with the
 //    display ID (0x8c41c03) still in r14. That crash-looped WindowManager, and Finder cannot draw a window without it.
 //    A native probe asking the same display for its modes and refresh rate gets correct answers, so the display is fine.
@@ -48,7 +48,7 @@ extern "C" void __arm2x86_sls_display_get_timing(void) {
     f((void *)RX(8), RX(0), RX(1)); RX(0) = RX(8);
 }
 // the rest of std::to_string (ehmx: to_string(int) went through the adapter and libc++ wrote the string to rdi = 2).
-//    Integers arrive in x0, float/double in v0 (__arm2x86_rf + 80). to_string(long double) is not here: arm64's long double
+//    Integers arrive in x0, float/double in v0 (__arm2x86_rf + 80).  to_string(long double) is NOT here: arm64's long double
 //    is a double, x86's is 80-bit — that one needs a conversion, not a forward.
 #define TO_STRING_X(NAME, SYM, T) extern "C" void NAME(void) { static void *(*f)(void *, T); \
     if (!f) f = (void *(*)(void *, T))need(SYM); f((void *)RX(8), (T)RX(0)); RX(0) = RX(8); }
@@ -62,7 +62,7 @@ TO_STRING_X(__arm2x86_cxx_to_string_y, "_ZNSt3__19to_stringEy", unsigned long lo
 TO_STRING_V(__arm2x86_cxx_to_string_f, "_ZNSt3__19to_stringEf", float)
 TO_STRING_V(__arm2x86_cxx_to_string_d, "_ZNSt3__19to_stringEd", double)
 // __sincos_stret & co: arm64 returns {sin, cos} as an HFA in d0/d1 (s0/s1); x86-64 returns the double pair in
-//    xmm0/xmm1 and packs the float pair into xmm0 — the generic adapter carries v0 only, so cos came back as a stale v1.
+//    xmm0/xmm1 and PACKS the float pair into xmm0 — the generic adapter carries v0 only, so cos came back as a stale v1.
 //    clang turns every sin(x)+cos(x) pair into one of these (ehmx, Cyberpunk imports both). A scalar FP write zeroes the
 //    rest of the vector register, as on the hardware.
 #include <math.h>
@@ -76,30 +76,30 @@ SINCOS_D(__arm2x86_sincos_stret, sin, cos)
 SINCOS_F(__arm2x86_sincosf_stret, sinf, cosf)
 SINCOS_D(__arm2x86_sincospi_stret, __sinpi, __cospi)
 SINCOS_F(__arm2x86_sincospif_stret, __sinpif, __cospif)
-// objc_retain_xN / objc_release_xN are arm64-only libobjc size-saving entry points (objc4 objc-msg-arm64.s:
+// objc_retain_xN / objc_release_xN are arm64-ONLY libobjc size helpers (objc4 objc-msg-arm64.s:
 //    `mov x0, xN; b _objc_retain`): the object arrives in xN, not x0. x86-64 libobjc has none of them, so the import stayed
 //    0 and the first call aborted `no entry for 0x0` (Stocks, macOS 27: 47 unresolved, all but a few of them these).
-//    Same contract here: native retain/release of xN, and x0 = the object afterwards, as the arm64 entry point leaves it.
+//    Same contract here: native retain/release of xN, and x0 = the object afterwards, as the arm64 helper leaves it.
 extern "C" void *objc_retain(void *); extern "C" void objc_release(void *);
-//    The register file carries x0..x8 only, so the lifter stores xN into slot 0 for these binds ('xin' in xlat2's CXX
-//    table) and one handler serves every N. x0 = the object afterwards, as the arm64 entry point leaves it.
+//    The register file carries x0..x8 only, so the LIFTER stores xN into slot 0 for these binds ('xin' in xlat2's CXX
+//    table) and one handler serves every N. x0 = the object afterwards, as the arm64 helper leaves it.
 extern "C" void __arm2x86_objc_retain_xin(void) { RX(0) = (uint64_t)objc_retain((void *)RX(0)); }
 extern "C" void __arm2x86_objc_release_xin(void) { uint64_t o = RX(0); objc_release((void *)o); RX(0) = o; }
-// Per-N wrappers, because the host has no lifter to do the move for it. In a per-app build the
+// PER-N WRAPPERS, because THE HOST HAS NO LIFTER TO DO THE MOVE FOR IT. In a per-app build the
 //    lifter stores xN into slot 0 before this bind (the 'xin' handlers above, and that is why they read slot 0);
 //    the interpreter copies x0..x8 into the register file verbatim, so for every N != 0 the two handlers above
 //    retained whatever x0 happened to hold — and for N > 8 the register file cannot even carry the object.
-// On macOS 27 the 11 arm64-only apps import _objc_retain_x1..x28 and _swift_retain_x1..x28;
+// MEASURED on macOS 27: the 11 arm64-only apps import _objc_retain_x1..x28 AND _swift_retain_x1..x28;
 //    Maps alone left 34 of them unresolved, and the first call would have aborted "no entry for 0x0".
 // __arm2x86_rfall is the additive side channel: all 31 arm64 integer registers, filled on the same path
-//    as __arm2x86_rf, so slot N really is xN. a64_is_rf_callee keys on the wrapper's address, so giving each N
+//    as __arm2x86_rf, so slot N really is xN. a64_is_rf_callee keys on the WRAPPER's address, so giving each N
 //    its own function is what recovers N — no new conveyance is needed beyond the registers themselves.
-// x18 is reserved on Darwin and has no entry point; the list below skips it exactly as the generator does.
-// The arm64 entry point's contract, read off the real thing (arm64 libobjc, _objc_retain_x19): the first
+// x18 is reserved on Darwin and has no helper; the list below skips it exactly as the generator does.
+// The arm64 helper's contract, read off the real thing (libobjc, _objc_retain_x19): the first
 //    instruction is `ands x0, x19, x19` — the object arrives in xN and the result is left in x0.
 extern "C" { __thread unsigned long __arm2x86_rfall[31]; }
-// swift_retain/swift_release are the Swift-native refcount entry points and are not objc_retain: a native
-//    Swift object carries its own refcount word. Resolved once and loudly — substituting the ObjC entry point
+// swift_retain/swift_release are the Swift-native refcount entry points and are NOT objc_retain: a native
+//    Swift object carries its own refcount word. Resolved once and LOUDLY — substituting the ObjC helper
 //    would corrupt that refcount with no symptom until a much later use-after-free.
 static void *(*a2x_swift_retain)(void *);
 static void  (*a2x_swift_release)(void *);
@@ -169,8 +169,8 @@ extern "C" void __arm2x86_cxx_plus_cstr_string(void) {
     f((void *)RX(8), (const char *)RX(0), (const void *)RX(1)); RX(0) = RX(8);
 }
 
-// The throw happens natively; translated frames carry x86 LSDAs (eh.py → invoke/landingpad), so it unwinds to the
-//    arm64 catch. `dest` is the exception's arm64 destructor: libc++abi calls it natively when the catch ends, so it goes
+// the throw happens natively; translated frames carry x86 LSDAs (eh.py → invoke/landingpad), so it unwinds to the
+//    arm64 catch.  `dest` is the exception's arm64 DESTRUCTOR: libc++abi calls it natively when the catch ends, so it goes
 //    through a native trampoline (__arm2x86_cb) like every other arm64 function pointer handed to native code.
 #include <typeinfo>
 extern "C" unsigned long __arm2x86_cb(unsigned long fn);
@@ -178,18 +178,18 @@ extern "C" void __arm2x86_cxa_throw(void *obj, std::type_info *ti, void (*dest)(
     dest = (void (*)(void *))__arm2x86_cb((unsigned long)dest);
     static void (*real)(void *, std::type_info *, void (*)(void *));
     if (!real) real = (void (*)(void *, std::type_info *, void (*)(void *)))need("__cxa_throw");
-    // arm64 Apple RTTI sets bit 63 of a program-defined type's name pointer (non-unique RTTI: "compare by string");
-    //    x86 reads it as a plain pointer, and strlen on that non-canonical address would crash this log line.
+    // arm64 Apple RTTI sets BIT 63 of a program-defined type's name pointer (non-unique RTTI: "compare by string");
+    //    x86 reads it as a plain pointer, and strlen on that non-canonical address crashed this log line (ehmx case 3).
     fprintf(stderr, "[xlat2] C++ exception thrown from translated code: %s\n",
             ti ? (const char *)((uintptr_t)ti->name() & ~(1ULL << 63)) : "?");
     real(obj, ti, dest);
 }
 
-// std::string arguments into native C++. With the guest libc++ mapped, a guest-made std::string is in the arm64
+// std::string ARGUMENTS INTO NATIVE C++. With the guest libc++ mapped, a guest-made std::string is in the arm64
 //    layout ({data, size, cap|bit63} long / chars + size in byte 23 short) and a native x86 function reads the classic layout
 //    ({cap|1, size, data} / size*2 + chars). CoreLocationAgent's CLConnectionClient::setHandlerForMessage(std::string const&, ...)
 //    turned its message name into an NSString from those wrong bytes, got nil, and LocationSupport aborted with
-//    "-[__NSDictionaryM setObject:forKeyedSubscript:]: key cannot be nil" (4 per boot). The 298 routes import 7 such
+//    "-[__NSDictionaryM setObject:forKeyedSubscript:]: key cannot be nil" (4 per boot, r14r). The 298 routes import 7 such
 //    native functions (LocationSupport 4, ProtocolBuffer 3). Each binds to a slot here: every `std::string const&` and by-value
 //    std::string argument is handed over as a native copy built from the guest bytes, destroyed after the call (the caller owns a
 //    by-value argument on both ABIs). Refused, and bound as before, with a [strb] line: a non-const std::string& (would need the

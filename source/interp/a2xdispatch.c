@@ -1,9 +1,9 @@
 /* a2xdispatch — the single interpreter the kernel exec hook substitutes.
  *
- *  WHY THIS EXISTS AT ALL. The kernel redirect can name exactly ONE interpreter path, and the
+ * WHY THIS EXISTS AT ALL. The kernel redirect can name exactly ONE interpreter path, and the
  *    arm64 host's platform is a LINK-TIME property it cannot change at runtime: dyld refuses
  *    /System/iOSSupport frameworks to a process whose own LC_BUILD_VERSION platform is MACOS, so a
- *    Mac Catalyst guest needs a macabi-platform host. MEASURED, and the reverse is NOT
+ *    Mac Catalyst guest needs a macabi-platform host. MEASURED 2026-, and the reverse is NOT
  *    symmetric — the Catalyst host is not a superset:
  *
  *      app      macOS host   Catalyst host
@@ -12,12 +12,12 @@
  *
  *    So "just always use the Catalyst host" costs working apps. This picks per guest instead.
  *
- *  THE DISCRIMINATOR IS THE GUEST'S OWN BYTES, NEVER A LIST. A hard-coded list of "the Catalyst
- *    apps" poisoned two whole sweeps: it ran four plain-macOS apps on the Catalyst
+ * THE DISCRIMINATOR IS THE GUEST'S OWN BYTES, NEVER A LIST. A hard-coded list of "the Catalyst
+ *    apps" poisoned two whole sweeps on 2026-it ran four plain-macOS apps on the Catalyst
  *    host and missed nine real Catalyst apps. The test is the presence of the literal
  *    "/System/iOSSupport" in the Mach-O, which was validated in both directions across 11 apps.
  *
- *  IT ALSO SETS CFProcessPath. A hosted guest's process executable is the interpreter, which is
+ * IT ALSO SETS CFProcessPath. A hosted guest's process executable is the interpreter, which is
  *    not inside a bundle, so [[NSBundle mainBundle] bundleIdentifier] is nil and UIKit asserts
  *    'Invalid parameter not satisfying: bundleIdentifier' in
  *    -[UISApplicationState initForCurrentApplication]. CoreFoundation derives the main bundle from
@@ -25,14 +25,14 @@
  *    identifier and name. MEASURED: the assertion disappears in all five Catalyst apps and the
  *    process renames itself ("Maps application main() started").
  *
- *  One exec, not two chained interpreters: this dispatcher execs the host directly, so the kernel
+ * One exec, not two chained interpreters: this dispatcher execs the host directly, so the kernel
  *    sees a normal x86_64 exec of a thin binary and the activator iteration limit (3) is untouched.
  *
- *  IT MUST STAY THIN x86_64. The kernel reaches it on pass 3 of exec_activate_image (fat guest
+ * IT MUST STAY THIN x86_64. The kernel reaches it on pass 3 of exec_activate_image (fat guest
  *    header, our redirect, the host); a fat interpreter would need a fourth pass and the exec would
  *    fail with EBADEXEC on exactly the guests a fat file covers.
  *
- *  ON ANY FAILURE IT SAYS WHY ON stderr AND EXITS NON-ZERO. A dispatcher that silently falls back
+ * ON ANY FAILURE IT SAYS WHY ON stderr AND EXITS NON-ZERO. A dispatcher that silently falls back
  *    to the wrong host would show up as an app-specific bug days later.
  */
 #include <stdio.h>
@@ -50,10 +50,24 @@
 #define HOST_CAT  HOST_DIR "/a2xhost-cat"
 #define HOST_MAC  HOST_DIR "/a2xhost-mac"
 #define NEEDLE    "/System/iOSSupport"
+#if !A2X_SHIP
+#define LAB_DIR   "/Library/NullMoth/a2x/lab"
+/* a lab host is used only when it is a regular file owned by root and not writable by anyone else */
+static const char *lab_host(const char *ship) {
+    static char b[256];
+    const char *base = strrchr(ship, '/');
+    snprintf(b, sizeof b, "%s%s", LAB_DIR, base ? base : "/a2xhost-mac");
+    struct stat st;
+    if (stat(b, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == 0 && !(st.st_mode & 022)) return b;
+    return ship;
+}
+#endif
 
+#include "ent_key.h"
 /* Scan the whole file for the needle. memmem is in libSystem, and the guest is mapped read-only
  * and never executed here, so this cannot run guest code. Returns -1 when the file is unreadable,
  * which is reported rather than guessed around. */
+static char own_host[96];
 static int guest_is_catalyst(const char *path) {
     int fd = open(path, O_RDONLY);
     if (fd < 0) return -1;
@@ -64,6 +78,15 @@ static int guest_is_catalyst(const char *path) {
     close(fd);
     if (m == MAP_FAILED) return -1;
     int hit = memmem(m, len, NEEDLE, sizeof NEEDLE - 1) != 0;
+    /* A host copy signed with this program's own entitlements, when the installer made one: the kernel rebuilds a
+       host's whole entitlement list on every start, and the general host carries every program's. */
+    own_host[0] = 0;
+    { const unsigned char *xml; size_t xl; char key[17];
+      if (!hit && a2x_ent_blob(m, len, &xml, &xl)) {
+          a2x_ent_key(xml, xl, key);
+          snprintf(own_host, sizeof own_host, HOST_DIR "/hosts/%s/a2xhost-mac", key);
+          if (access(own_host, X_OK) != 0) own_host[0] = 0;
+      } }
     munmap(m, len);
     return hit;
 }
@@ -101,7 +124,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "a2xdispatch: %s -> %s (catalyst=%d)\n", guest, host, cat);
 
     /* The app's OWN argv goes to the host: [guest, original args...]. The guest path rides in A2X_GUEST.
-     *  WAS execv(host, [host, guest, args...]): Foundation snapshots argv before the host's main runs, so
+     * WAS execv(host, [host, guest, args...]): Foundation snapshots argv before the host's main runs, so
      *    the app saw [app, app] and AppKit opened its own executable as a document at finishLaunching —
      *    a SIGSEGV in LSCopyKindStringForTypeInfo for Stickies and System Information (2/2 each). */
     if (setenv("A2X_GUEST", guest, 1) != 0) {
@@ -109,6 +132,15 @@ int main(int argc, char **argv) {
         stop_line("FATAL: the environment could not be set up\n");
         return 4;
     }
+#if !A2X_SHIP
+    host = lab_host(host);
+#endif
+#if !A2X_SHIP
+    if (getppid() == 1) { mach_port_t tb = 0; task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &tb);
+      char lp[64]; snprintf(lp, sizeof lp, "/private/var/tmp/xplog-%d.txt", (int)getpid());
+      FILE *lf = fopen(lp, "a"); if (lf) { audit_token_t at; mach_msg_type_number_t ac = TASK_AUDIT_TOKEN_COUNT; task_info(mach_task_self(), TASK_AUDIT_TOKEN, (task_info_t)&at, &ac); fprintf(lf, "disp-bootstrap task %#x argv2 %s pidversion %u\n", tb, argv[2] ? argv[2] : "-", at.val[7]); fclose(lf); } }
+#endif
+    if (own_host[0] && host[0] == '/' && !strcmp(host, HOST_MAC)) execv(own_host, argv + 1);   /* else the general host */
     execv(host, argv + 1);
     fprintf(stderr, "a2xdispatch: execv %s failed: %s\n", host, strerror(errno));
     stop_line("FATAL: the interpreter could not be started\n");

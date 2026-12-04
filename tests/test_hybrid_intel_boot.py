@@ -122,5 +122,93 @@ class HybridIntelGuide(unittest.TestCase):
         self.assertIn("VT-d", self.settings("Intel(R) Core(TM) i7-9700K", "Coffee Lake", False))
 
 
+class HybridLaptopCtr(unittest.TestCase):
+    """PLT-C2: 12th/13th-gen laptops with more than six cores get an explicit CpuTopologyRebuild re-map and no ctrsmt."""
+    def laptop(self, name, code, cores, platform="Laptop", ctrsmt=False, spoof=True):
+        import plistlib as pl
+        t = tempfile.mkdtemp(); path = os.path.join(t, "config.plist")
+        cfg = {"NVRAM": {"Add": {"7C436110-AB2A-4BBB-A880-FE41995C9F82": {"boot-args": "-v ctrsmt=full" if ctrsmt else "-v"}}, "Delete": {}},
+               "Kernel": {"Add": [{"BundlePath": "CpuTopologyRebuild.kext", "Enabled": False}], "Patch": [], "Quirks": {},
+                          "Emulate": ({"Cpuid1Data": bytes.fromhex("55060A00") + bytes(12), "Cpuid1Mask": bytes.fromhex("FFFFFFFF") + bytes(12)}
+                                      if spoof else {})},
+               "Booter": {"Quirks": {}, "MmioWhitelist": []}, "Misc": {}, "ACPI": {"Add": [], "Delete": []},
+               "UEFI": {"Drivers": [], "Quirks": {}}, "PlatformInfo": {"Generic": {}}}
+        pl.dump(cfg, open(path, "wb"))
+        res = engine.BuildResult(ok=True, out_dir=t, macos_version="25.0.0", hardware={
+            "Motherboard": {"Name": "B", "Chipset": "", "Platform": platform},
+            "CPU": {"Manufacturer": "Intel", "Processor Name": name, "Codename": code, "Core Count": cores}, "GPU": {}})
+        ch = policy.apply(path, res, engine.Policy())
+        return pl.load(open(path, "rb")), rules(ch)
+
+    def test_i5_12500h_gets_the_remap_and_loses_ctrsmt(self):
+        cfg, r = self.laptop("12th Gen Intel(R) Core(TM) i5-12500H", "Alder Lake", "12", ctrsmt=True)
+        self.assertTrue(ctr_enabled(cfg))
+        self.assertTrue(cfg["Kernel"]["Quirks"]["ProvideCurrentCpuInfo"])
+        self.assertNotIn("ctrsmt", str(cfg["NVRAM"]["Add"]))
+        self.assertLessEqual({"hybrid-laptop-ctr", "hybrid-laptop-ctr-cpuinfo", "hybrid-laptop-ctrsmt"}, r)
+
+    def test_an_unspoofed_12th_gen_laptop_is_untouched(self):
+        cfg, r = self.laptop("12th Gen Intel(R) Core(TM) i5-12500H", "Alder Lake", "12", ctrsmt=True, spoof=False)
+        self.assertFalse(ctr_enabled(cfg))
+        self.assertIn("ctrsmt=full", str(cfg["NVRAM"]["Add"]))
+        self.assertFalse({"hybrid-laptop-ctr", "hybrid-laptop-ctr-cpuinfo", "hybrid-laptop-ctrsmt"} & r)
+
+    def test_negative_controls_leave_the_kext_off(self):
+        for args in (("12th Gen Intel(R) Core(TM) i5-12500H", "Alder Lake", "12", "Desktop"),   # desktop
+                     ("12th Gen Intel(R) Core(TM) i3-1215U", "Alder Lake", "6", "Laptop"),      # six cores or fewer
+                     ("Intel(R) Core(TM) i7-9750H", "Coffee Lake", "12", "Laptop")):            # not 12th/13th gen
+            cfg, r = self.laptop(*args)
+            self.assertFalse(ctr_enabled(cfg), args)
+            self.assertNotIn("hybrid-laptop-ctr", r, args)
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class PantherLake(unittest.TestCase):
+    """PLT-C4: Panther Lake (Core Ultra series 3) takes the Core Ultra branch: hybrid core rules and the VT-d guidance."""
+    def test_panther_lake_is_hybrid_and_gets_the_core_ultra_iomapper_rule(self):
+        self.assertTrue(policy.is_intel_hybrid({"Manufacturer": "Intel", "Codename": "Panther Lake", "Processor Name": "Intel(R) Core(TM) Ultra X9 388H"}))
+        _, changes = build("Intel", "Intel(R) Core(TM) Ultra X9 388H", "Panther Lake", platform="Laptop", devirt=True)
+        self.assertIn("hybrid-intel-bios", rules(changes))
+        self.assertIn("core-ultra-iomapper", rules(changes))
+
+    def test_a_non_hybrid_codename_is_not_swept_in(self):
+        self.assertFalse(policy.is_intel_hybrid({"Manufacturer": "Intel", "Codename": "Coffee Lake", "Processor Name": "Intel(R) Core(TM) i7-9700K"}))
+
+
+class PlatformNotes(unittest.TestCase):
+    """PLT-C4: notes for X79, HEDT and Thunderbolt; they never change the config."""
+    def notes(self, chipset, extra=None):
+        t = tempfile.mkdtemp(); path = os.path.join(t, "config.plist")
+        cfg = {"NVRAM": {"Add": {}, "Delete": {}}, "Kernel": {"Add": [], "Patch": [], "Quirks": {}}, "Booter": {"Quirks": {}, "MmioWhitelist": []},
+               "Misc": {}, "ACPI": {"Add": [], "Delete": []}, "UEFI": {"Drivers": [], "Quirks": {}}, "PlatformInfo": {"Generic": {}}}
+        plistlib.dump(cfg, open(path, "wb"))
+        hw = {"Motherboard": {"Name": "B", "Chipset": chipset, "Platform": "Desktop"},
+              "CPU": {"Manufacturer": "Intel", "Processor Name": "x", "Codename": "Haswell-E"}, "GPU": {}}
+        hw.update(extra or {})
+        res = engine.BuildResult(ok=True, out_dir=t, macos_version="24.6.0", hardware=hw)
+        return rules(policy.apply(path, res, engine.Policy()))
+
+    def test_x79_says_unsupported_hedt_says_untested_and_a_normal_board_says_nothing(self):
+        self.assertIn("x79-unsupported-note", self.notes("X79"))
+        self.assertIn("hedt-platform-note", self.notes("X299"))
+        r = self.notes("Z690")
+        self.assertFalse({"x79-unsupported-note", "hedt-platform-note", "thunderbolt-usbc-only"} & r)
+
+    def test_thunderbolt_note_only_when_a_thunderbolt_device_is_in_the_report(self):
+        self.assertIn("thunderbolt-usbc-only", self.notes("Z690", {"USB Controllers": {"USB4(TM) 主机路由器 (Microsoft)": {"Bus Type": "PCI", "Device ID": "1022-1668"}}}))
+        self.assertNotIn("thunderbolt-usbc-only", self.notes("Z690"))
+        # name variants seen across all 11,138 scans (1,562 have a USB4 host router): other locales, a space before (TM), a repeat suffix
+        for nm in ("Enrutador de host USB4 (TM) (Microsoft)", "USB4 (TM) Host-Router (Microsoft)_#1", "Routeur h\u00f4te USB4(TM) (Microsoft)"):
+            self.assertIn("thunderbolt-usbc-only", self.notes("Z690", {"USB Controllers": {nm: {"Device ID": "8086-463E"}}}), nm)
+        # the only two "Thunderbolt" names in those scans are docks' USB audio devices in the Sound section: not a host controller
+        self.assertNotIn("thunderbolt-usbc-only", self.notes("Z690", {"Sound": {"ThinkPad Thunderbolt 4 Dock USB Audio": {"Device ID": "17EF-30BB"}}}))
+        # a plain USB host controller and an unrelated ACPI path that contains "USB4" are not Thunderbolt
+        self.assertNotIn("thunderbolt-usbc-only", self.notes("Z690", {"USB Controllers": {"Intel(R) ICH9 Family USB Universal Host Controller - 2938": {"Device ID": "8086-2938"}}}))
+        self.assertNotIn("thunderbolt-usbc-only", self.notes("Z690", {"System Devices": {"x": {"ACPI Path": "\\_SB.PCI0.USB4"}}}))
+
+    def test_wrx_board_or_threadripper_pro_gets_the_untested_note_and_a_normal_amd_board_does_not(self):
+        self.assertIn("wrx-untested-note", self.notes("WRX80", {"CPU": {"Manufacturer": "AMD", "Processor Name": "AMD Ryzen Threadripper PRO 5995WX", "Codename": "Chagall"}}))
+        self.assertNotIn("wrx-untested-note", self.notes("X570", {"CPU": {"Manufacturer": "AMD", "Processor Name": "AMD Ryzen 9 5950X", "Codename": "Vermeer"}}))

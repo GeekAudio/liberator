@@ -64,7 +64,7 @@ collection); `kmutil load` of a third-party kext is not available on 27 on this 
 ### Graphics on the D300
 - Kernel: Tahoe's AMD drivers for this GPU - AMDSupport, AMD7000Controller, AMDFramebuffer, AMDRadeonX4000,
   AMDRadeonX4000HWServices (with its AMDRadeonX4030HWLibs plug-in), AMDRadeonServiceManager - linked into 27's
-  auxiliary kernel collection against 27's own kernel and boot/system collections (tools/link-aux-kc.sh).
+  auxiliary kernel collection against 27's own kernel and boot/system collections (tools/link-aux-kc.sh). tools/kc-link-check.sh is the link-only check of that (writes only under /var/tmp/nmx-kclink, installs nothing). Inside Liberator's 27 kmutil cannot build x86_64 collections (rc 31, reported as UNKNOWN), so run it from Tahoe on the same PC with `--from-tahoe`.
 - User space: Tahoe's AMD bundles copied into 27's /System/Library/Extensions (AMDMTLBronzeDriver, AMDShared,
   AMDRadeonX4000GLDriver, AMDRadeonVADriver, AMDRadeonVADriver2, AMDRawCounterPlugin; the X5000/X6000 bundles are
   present too but unused on this GPU).
@@ -133,5 +133,13 @@ ID "APPLE"; SMBIOS cannot be used, boot loaders show a Mac model on PCs), so PC 
 - NMXAudio: `XKPI=<FreeBSD-on-XNU tree> FREEBSD_SYS=<freebsd-src/sys with freebsd-hda/ applied> KPI=<kpi tree>
   bash audio/NMXAudio/build.sh <out dir>`. It links the layer objects built by audio/bsdcompat/ccsrc.sh and ccxx.sh.
 - amdil_rtfix: `clang -arch x86_64 -dynamiclib -O2 amdil_rtfix.c -o amdil_rtfix.dylib; codesign -s - amdil_rtfix.dylib`.
+- amd_onequeue and rbdest (both go in `payload/usr/local/lib/nullmoth/` of the driver_apple kit; install-apple.sh adds
+  the load command for amd_onequeue to the Tahoe AMDMTLBronzeDriver and amd_onequeue loads rbdest):
+  `clang -arch x86_64 -mmacosx-version-min=13.0 -O2 -dynamiclib -fno-objc-arc X.m -o X.dylib -framework Metal
+  -framework Foundation -install_name /usr/local/lib/nullmoth/X.dylib; codesign -f -s - X.dylib` (amd_onequeue also
+  needs `-framework IOSurface -framework CoreGraphics`). rbdest's shader table for a new OS build:
+  `python3 gpu/rbdest/mkfix.py <27's RenderBox default.metallib> <llvm-dis> gpu/rbdest/rbfix_table.h` (add the new
+  entry beside the old ones). Installer check: `BRONZE=<Tahoe driver> GGMACHO=<kit ggmacho> python3
+  mac/tools/test_install_apple_bronze.py`.
 - Tools: audsel/audvol `clang -arch x86_64 X.c -framework CoreAudio -framework CoreFoundation`; oracles
   `clang -arch x86_64 -fobjc-arc rt.m -framework Metal -framework Foundation` (ios.m also needs IOSurface).

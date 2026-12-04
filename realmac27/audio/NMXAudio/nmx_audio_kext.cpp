@@ -342,6 +342,7 @@ public:
     bool start(IOService *provider) override;
     void stop(IOService *provider) override;
     IOReturn setPowerState(unsigned long state, IOService *device) override;
+    void systemWillShutdown(IOOptionBits specifier) override;
 };
 OSDefineMetaClassAndStructors(NMXAudio, IOService)
 
@@ -360,10 +361,49 @@ static bool enabled()
     return version_major >= 25;        /* Darwin 25 = macOS 26, the first macOS without AppleHDA */
 }
 
+/*
+ * A controller in DSP mode presents PCI class 0x0401 instead of 0x0403 (the second personality in Info.plist, Intel
+ * only). Such a device is accepted only when its HD Audio register block answers like one: GCAP is not all ones and
+ * the version registers read 1.0. Anything else is left alone and the reason is logged.
+ */
+static bool hda_registers_sane(IOPCIDevice *pci)
+{
+    bool was = pci->setMemoryEnable(true);          /* returns the previous state */
+    IOMemoryMap *map = pci->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0);
+    bool ok = false;
+    if (map != nullptr) {
+        volatile uint8_t *r = (volatile uint8_t *)map->getVirtualAddress();
+        if (r != nullptr && map->getLength() >= 8) {
+            uint16_t gcap = (uint16_t)(r[0] | (r[1] << 8));
+            uint8_t vmin = r[2], vmaj = r[3];
+            ok = gcap != 0xFFFF && gcap != 0 && vmaj == 1 && vmin == 0;
+            if (!ok)
+                IOLog("NMXAudio: %04x:%04x is not an HD Audio register block (GCAP %04x VMAJ %u VMIN %u); left alone\n",
+                      pci->configRead16(kIOPCIConfigVendorID), pci->configRead16(kIOPCIConfigDeviceID), gcap, vmaj, vmin);
+        } else {
+            IOLog("NMXAudio: BAR0 of %04x:%04x is too small to be an HD Audio controller; left alone\n",
+                  pci->configRead16(kIOPCIConfigVendorID), pci->configRead16(kIOPCIConfigDeviceID));
+        }
+        map->release();
+    } else {
+        IOLog("NMXAudio: BAR0 of %04x:%04x could not be mapped; left alone\n",
+              pci->configRead16(kIOPCIConfigVendorID), pci->configRead16(kIOPCIConfigDeviceID));
+    }
+    if (!was)
+        pci->setMemoryEnable(false);
+    return ok;
+}
+
 IOService *NMXAudio::probe(IOService *provider, SInt32 *score)
 {
-    if (OSDynamicCast(IOPCIDevice, provider) == nullptr || !enabled())
+    IOPCIDevice *pci = OSDynamicCast(IOPCIDevice, provider);
+    if (pci == nullptr || !enabled())
         return nullptr;
+    uint32_t cls = pci->configRead32(kIOPCIConfigRevisionID) >> 16;     /* class and subclass */
+    if (cls == 0x0401) {
+        if (pci->configRead16(kIOPCIConfigVendorID) != 0x8086 || !hda_registers_sane(pci))
+            return nullptr;
+    }
     return IOService::probe(provider, score);
 }
 
@@ -587,6 +627,18 @@ IOReturn NMXAudio::setPowerState(unsigned long state, IOService *)
             IOLog("NMXAudio: %s returned %d\n", state ? "resume" : "suspend", err);
     }
     return kIOPMAckImplied;
+}
+
+/* A clean shutdown or restart is not a hang: take the boot guard off now instead of after the 120 s window, so a quick
+   power-off does not park audio on the next boot. A crash inside the window never reaches here and still parks. The
+   base class must run last or the shutdown stalls. */
+void NMXAudio::systemWillShutdown(IOOptionBits specifier)
+{
+    if (g_guard > 0) {
+        nmx_marker_write(false);
+        IOLog("NMXAudio: clean shutdown, boot guard cleared\n");
+    }
+    IOService::systemWillShutdown(specifier);
 }
 
 extern "C" {

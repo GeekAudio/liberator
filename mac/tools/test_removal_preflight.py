@@ -4,7 +4,9 @@ import hashlib, os, plistlib, subprocess, sys, tempfile, unittest
 from pathlib import Path
 import os as _os, pathlib as _pl
 # the NVIDIA driver checkout these app/driver contract tests read (NULLMOTH_DRIVER, else the sibling driver/)
-DRV = _pl.Path(_os.environ.get("NULLMOTH_DRIVER") or next((p for p in (_pl.Path(__file__).resolve().parents[3] / n for n in ("driver-29", "driver")) if p.is_dir()), _pl.Path("/nonexistent")))
+import sys as _sys; _sys.path[0:0] = [str(_pl.Path(__file__).resolve().parents[2] / "tools" / g) for g in ("build", "check", "corpus")]
+import driver_tree as _dt  # noqa: E402
+DRV = _dt.resolve(__file__)
 
 ROOT = Path(__file__).resolve().parents[1]
 BOOT = '7C436110-AB2A-4BBB-A880-FE41995C9F82'
@@ -23,6 +25,14 @@ elif n=='diskutil':
 elif n=='plutil':
  if a[0] in ['-replace','-remove'] and a[1]==os.environ.get('FAIL_EDIT'):sys.exit(9)
  os.execv('/usr/bin/plutil',['plutil']+a)
+elif n=='nvram':
+ f=r/'nvram-boot-args'
+ if a==['boot-args']:
+  if f.exists():print('boot-args\t'+f.read_text())
+  else:sys.exit(1)
+ elif a and a[0].startswith('boot-args='):f.write_text(a[0][len('boot-args='):])
+ elif a==['-d','boot-args']:f.unlink(missing_ok=True)
+ else:sys.exit(1)
 elif n=='mv':
  if os.environ.get('FAIL_PUBLISH') and a[-1]==str(r/'esp/EFI/OC/config.plist'):sys.exit(9)
  os.execv('/bin/mv',['mv']+a)
@@ -33,7 +43,7 @@ class RemovalPreflight(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.r=Path(self.temp.name)
         self.bin=self.r/'bin';self.bin.mkdir()
-        for n in ['id','diskutil','plutil','mv']:
+        for n in ['id','diskutil','plutil','mv','nvram']:
             p=self.bin/n;p.write_text('#!'+sys.executable+'\n'+MOCK);p.chmod(0o755)
         self.env=dict(os.environ,PATH=str(self.bin)+':/usr/bin:/bin:/usr/sbin:/sbin',FIXTURE_ROOT=str(self.r))
         self.st=self.r/'Library/NullMoth';self.st.mkdir(parents=True)
@@ -111,6 +121,15 @@ class RemovalPreflight(unittest.TestCase):
         self.assertTrue((self.r/'uninstall-calls').exists())
     def test_selected_replacement_partition_can_be_used(self):
         r=self.run_remove('--efi','replacement-esp');self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+    def test_the_live_nvram_boot_args_lose_the_drivers_words_and_keep_the_users(self):
+        # the boot picker's tool writes -nvoff into NVRAM; a config restored from the backup may not make OpenCore rewrite it
+        (self.r/'nvram-boot-args').write_text('-v nvfb=1 nvaccel=1 -nvoff custom=1 amfi=0x80')
+        r=self.run_remove();self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+        self.assertEqual((self.r/'nvram-boot-args').read_text(),'-v custom=1 amfi=0x80')
+    def test_nvram_boot_args_with_only_the_drivers_words_are_deleted(self):
+        (self.r/'nvram-boot-args').write_text('nvfb=1 -nvoff')
+        r=self.run_remove();self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+        self.assertFalse((self.r/'nvram-boot-args').exists())
     def test_success_preserves_unrelated_args_and_removes_driver_args(self):
         r=self.run_remove();self.assertEqual(r.returncode,0,r.stdout+r.stderr)
         c=plistlib.loads(self.cfg.read_bytes())

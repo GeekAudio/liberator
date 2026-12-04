@@ -1,6 +1,6 @@
 # Field machine census
 
-4611 distinct PCs (8097 reporting machines) from Check this PC receipts and build logs,. Device IDs only. Each device's resolution is measured by replaying a baseline PC with and without it through the real builder (tools/machine_census.py), for macOS 15; macOS 26 differs only where noted.
+4611 distinct PCs (8097 reporting machines) from Check this PC receipts and build logs,. Device IDs only. Each device's resolution is measured by replaying a baseline PC with and without it through the real builder (tools/corpus/machine_census.py), for macOS 15; macOS 26 differs only where noted.
 
 ## CPU
 

@@ -13,7 +13,8 @@ import os
 import plistlib
 import re
 
-from . import nullmoth
+from . import amd_gpu, audio_fallback, nullmoth
+from . import own_mce
 
 BOOT = "7C436110-AB2A-4BBB-A880-FE41995C9F82"
 SIP_ON = bytes(4)
@@ -37,6 +38,13 @@ WEG_ARGS = ("-radcodec", "agdpmod=", "-igfx", "igfx", "-wegnoegpu", "-wegnoigpu"
 
 def _darwin(v):
     return tuple(int(x) for x in (v.split(".") + ["0", "0"])[:3])
+
+
+def _int(v):
+    try:
+        return int(str(v).split()[0])
+    except (ValueError, IndexError):
+        return 0
 
 
 def _args(nv):
@@ -63,10 +71,10 @@ def is_zen4_or_later(cpu):
     return bool(_ZEN45_NAME.search(str(cpu.get("Processor Name") or "")))
 
 
-# Hybrid-core Intel: Core Ultra (Meteor, Arrow, Lunar Lake) and 12th/13th/14th-generation Core (Alder, Raptor Lake).
+# Hybrid-core Intel: Core Ultra (Meteor, Arrow, Lunar, Panther Lake) and 12th/13th/14th-generation Core (Alder, Raptor Lake).
 # They carry a mix of performance and efficiency cores and stop at the kernel hand-off (EXITBS:START) with a type-14
 # page fault far more often than earlier Intel; the levers below are keyed on this class.
-_INTEL_HYBRID_CODENAMES = ("meteor lake", "arrow lake", "lunar lake", "alder lake", "raptor lake")
+_INTEL_HYBRID_CODENAMES = ("meteor lake", "arrow lake", "lunar lake", "panther lake", "alder lake", "raptor lake")
 _INTEL_HYBRID_NAME = re.compile(r"Core\(TM\) Ultra|1[234]th Gen.*Core\(TM\)", re.I)
 
 
@@ -135,6 +143,53 @@ def _apply_recipe(cfg, recipe, change):
 
 # Kexts under the ChefKiss licence (GitHub reports a custom licence for all four), and SimpleBCM (all rights
 # reserved, no licence grant; it embeds Apple driver components, p1401/licenses.json). Never shipped by 1401: rule 0.
+# Apple binaries rehosted in someone else's patch package are never fetched (tier T4): Apple's own files come from the
+# user's own disk or from Apple's servers. A download address naming one of these packages is refused.
+T4_PACKAGES = ("PatcherSupportPkg", "MetallibSupportPkg")
+
+
+def t4_refusal(url):
+    """The reason this address must not be fetched, or None."""
+    low = str(url).lower()
+    for name in T4_PACKAGES:
+        if name.lower() in low:
+            return f"{name} rehosts Apple's own binaries; 1401 never downloads it. Apple's files are read from this Mac's own disk."
+    # OpenCore Legacy Patcher keeps Apple's own binaries under payloads/ in its source tree (raw files off its main branch,
+    # no release, no pin). Only that address shape is refused: Dortania's open-source releases (build-repo, Lilu) are not, and
+    # neither is the Acidanthera payload folder (open source, pinned by hash in nullmoth-setup.sh).
+    if "opencore-legacy-patcher" in low and "/payloads/" in low and "/payloads/kexts/acidanthera/" not in low:
+        if any(f"/{name.lower()}-" in low for name in OCLP_PAYLOAD_PENDING):
+            return None     # still fetched until the owner decides how the OCLP downgrade builds get Apple's files (see below)
+        return ("OpenCore Legacy Patcher's payloads folder holds Apple's own binaries; 1401 never downloads from it. "
+                "Apple's files are read from this Mac's own disk.")
+    return None
+
+
+# The three Wi-Fi kexts the upstream builder fetches from OCLP's payloads folder (Apple binaries, tier T4). The build
+# drops them and says so; see engine.py where the excluded kexts are switched off.
+OCLP_PAYLOAD_KEXTS = ("AirPortBrcmNIC-Tahoe", "AirPortAtheros40-Tahoe", "corecaptureElCap")
+# Apple binaries in the same OCLP folder that the downgrade builds still fetch: refusing them now would stop every Intel Wi-Fi
+# build on macOS 26 (IOSkywalkFamily) and every build that restores an older Apple driver. Open: needs the owner's decision.
+OCLP_PAYLOAD_PENDING = ("IOSkywalkFamily", "IO80211FamilyLegacy", "IO80211ElCap", "CatalinaBCM5701Ethernet", "ASPP-Override",
+                        "AppleIntelCPUPowerManagement", "AppleIntelCPUPowerManagementClient")
+OCLP_PAYLOAD_NOTICE = ("Wi-Fi: this PC's Broadcom or Atheros Wi-Fi card needs Apple's own Wi-Fi driver files, which 1401 does "
+                       "not download, so the card will not work in this build. Use Ethernet, or a supported USB or PCIe Wi-Fi "
+                       "adapter (an Intel AX2xx or BE200 card works).")
+
+
+def drop_oclp_payload_kexts(kexts, notices):
+    """Switches off the Wi-Fi kexts whose only source is OCLP's payloads folder (Apple binaries), so the build carries on
+    instead of stopping on the refused download. Adds the one notice. Returns the names dropped."""
+    gone = []
+    for k in kexts:
+        if getattr(k, "checked", False) and k.name in OCLP_PAYLOAD_KEXTS:
+            k.checked = False
+            gone.append(k.name)
+    if gone and OCLP_PAYLOAD_NOTICE not in notices:
+        notices.append(OCLP_PAYLOAD_NOTICE)
+    return gone
+
+
 EXCLUDED_KEXTS = ("NootedRed.kext", "NootRX.kext", "SMCRadeonSensors.kext", "ForgedInvariant.kext", "SimpleBCM.kext")
 
 # Emulated NVRAM is set up exactly as OpenCore's Configuration doc (section 11.11, "Managing macOS updates when using
@@ -265,6 +320,25 @@ def _mark_ethernet_built_in(cfg, network):
     return done
 
 
+def _apply_amd_spoof(cfg, gpus, darwin, disabled=()):
+    """Writes the device-id spoof Dortania prescribes for an AMD card Apple's driver does not match (amd_gpu.spoof_plan holds
+    every condition: macOS 15 only, no NVIDIA card in the scan, never next to a real card with the target id). A card
+    the user turned off (`disabled`, result.disabled_devices) is skipped.
+    Returns [(pci_path, old_id, new_id)] for the entries written; a second run writes nothing."""
+    plan = [row for row in amd_gpu.spoof_plan(gpus, darwin) if not nullmoth.gpu_disabled(row[0], row[1], disabled)]
+    if not plan:
+        return []                  # touch nothing: a config with no spoof must stay byte-identical to what it was
+    props = cfg.setdefault("DeviceProperties", {}).setdefault("Add", {})
+    done = []
+    for _name, g, old, new in plan:
+        entry = props.setdefault(g["PCI Path"], {})
+        want = new.to_bytes(2, "little") + b"\x00\x00"        # a 4-byte little-endian device-id, as WhateverGreen read it
+        if entry.get("device-id") != want:
+            entry["device-id"] = want
+            done.append((g["PCI Path"], "%04X" % old, "%04X" % new))
+    return done
+
+
 def apply(config_path, result, policy):
     """Mutates config.plist in place (atomic write). Returns the list of changes."""
     with open(config_path, "rb") as fh:
@@ -295,6 +369,17 @@ def apply(config_path, result, policy):
 
     def change(rule, before, after, why):
         changes.append({"rule": rule, "before": before, "after": after, "why": why})
+
+    # 0b. XhciPortLimit stays as the builder set it. OpenCore's own changelog: 0.9.3 "Improved XhciPortLimit quirk on macOS 11 to
+    # 14" and 1.0.7 "Improved XhciPortLimit compatibility with macOS Tahoe", so it works on 11 to 26 and is not touched there.
+    # On Darwin 27 nothing is known, so the quirk is left too and the report records it for a run to settle.
+    if _darwin(result.macos_version) >= (27, 0, 0):
+        usbc = (result.hardware or {}).get("USB Controllers") or {}
+        names = list(usbc) if isinstance(usbc, dict) else [(x or {}).get("name", "") for x in usbc]
+        xhci = sum(1 for n in names if re.search(r"xhci|USB 3|eXtensible", str(n), re.I))
+        on = bool(cfg["Kernel"]["Quirks"].get("XhciPortLimit"))
+        change("xhci-port-limit-27-record", f"XhciPortLimit={on}", f"XhciPortLimit={on}",
+               f"kept as built on Darwin 27; {xhci} xHCI controller(s) in the scan (port counts are not in the scan)")
 
     # 1. Tahoe + AMD dGPU: WhateverGreen out, pikera as a kernel patch.
     if tahoe and amd_dgpu and "WhateverGreen.kext" in enabled:
@@ -363,13 +448,13 @@ def apply(config_path, result, policy):
             nv["boot-args"] = " ".join(a for a in args if not a.startswith("ctrsmt"))
             change("arrow-lake-ctrsmt", "ctrsmt", "", "goes with CpuTopologyRebuild")
 
-    # 2b'. Intel Core Ultra (Meteor, Arrow, Lunar Lake): the kernel hangs at EXITBS:START with VT-d's DMAR table present,
+    # 2b'. Intel Core Ultra (Meteor, Arrow, Lunar, Panther Lake): the kernel hangs at EXITBS:START with VT-d's DMAR table present,
     # DisableIoMapper on or not (every Core Ultra stick config uploaded had it on; 1401 #10/#11 and chat, 245KF-290HX).
     # Every Core Ultra machine that reached the desktop had VT-d off: three users by turning it off in the BIOS (one
     # found it only on the overclocking page), and the 225F test machine, whose firmware gives macOS no DMAR. Dropping
     # DMAR in OpenCore is the same for macOS and works where the BIOS hides the switch. Linux and Windows keep it.
     name = str(cpu.get("Processor Name") or "")
-    if cpu.get("Manufacturer") == "Intel" and ("Core(TM) Ultra" in name or any(c in (cpu.get("Codename") or "") for c in ("Meteor Lake", "Arrow Lake", "Lunar Lake"))):
+    if cpu.get("Manufacturer") == "Intel" and ("Core(TM) Ultra" in name or any(c in (cpu.get("Codename") or "") for c in ("Meteor Lake", "Arrow Lake", "Lunar Lake", "Panther Lake"))):
         dele = cfg.setdefault("ACPI", {}).setdefault("Delete", [])
         if not any(isinstance(d, dict) and d.get("TableSignature") == b"DMAR" and d.get("Enabled") for d in dele):
             dele.append({"All": True, "Comment": "Drop VT-d DMAR (Core Ultra hangs at the kernel hand-off with it)", "Enabled": True,
@@ -410,7 +495,52 @@ def apply(config_path, result, policy):
                             if ctr_on else
                             "This build does not re-map the cores, so the BIOS setting is required."))
         change("hybrid-intel-bios", "", note, "hybrid-core Intel stops at the kernel hand-off (EXITBS:START)")
+        # 12th/13th-gen laptops (Alder, Raptor Lake) with more than six cores: 64 of 78 decoded Machine Check panics were
+        # i5-12500H-class laptops (cpuid spoofed as Comet Lake, 12 logical CPUs, IA32_MC3_STATUS 0xb20000000000040e). The
+        # cause is not established, so this is an experiment, not a fix: make the core re-map explicit (kext on, and the
+        # CPU-info property it needs) and leave ctrsmt unset, because the kext's default mode is the one its README
+        # supports without Hyper-Threading switches. The next field report carries both settings so the cases can be split.
+        cores = _int(cpu.get("Core Count"))
+        gen12_13 = ("alder lake" in str(cpu.get("Codename") or "").lower() or "raptor lake" in str(cpu.get("Codename") or "").lower()
+                    or re.search(r"1[23]th Gen", str(cpu.get("Processor Name") or "")))
+        # Only where the build applies the Comet Lake cpuid spoof (signature 0xA0655): that is what the 64 of 78 panics
+        # had. A laptop without it boots today and is left exactly as the engine built it.
+        emu = (cfg.get("Kernel") or {}).get("Emulate") or {}
+        spoofed = bytes(emu.get("Cpuid1Data") or b"")[:4] == bytes.fromhex("55060A00") and any(bytes(emu.get("Cpuid1Mask") or b"")[:4])
+        if is_laptop and gen12_13 and cores > 6 and spoofed:
+            for k in kexts:
+                if k["BundlePath"].split("/")[-1] == "CpuTopologyRebuild.kext" and not k.get("Enabled"):
+                    k["Enabled"] = True
+                    change("hybrid-laptop-ctr", "CpuTopologyRebuild=off", "on", "12th/13th-gen laptop: explicit core re-map")
+            if any(k["BundlePath"].split("/")[-1] == "CpuTopologyRebuild.kext" and k.get("Enabled") for k in kexts):
+                pci = cfg.setdefault("Kernel", {}).setdefault("Quirks", {})
+                if pci.get("ProvideCurrentCpuInfo") is not True:
+                    pci["ProvideCurrentCpuInfo"] = True
+                    change("hybrid-laptop-ctr-cpuinfo", "ProvideCurrentCpuInfo=False", "True",
+                           "CpuTopologyRebuild needs it on Alder and Raptor Lake")
+                args = _args(nv)
+                if any(a.startswith("ctrsmt") for a in args):
+                    nv["boot-args"] = " ".join(a for a in args if not a.startswith("ctrsmt"))
+                    change("hybrid-laptop-ctrsmt", "ctrsmt", "", "default re-map mode on 12th/13th-gen laptops (experiment)")
 
+    # 2b-notes. Platform notes (routes/ROUTE-TB-HEDT-NEWPLATFORMS.md): notes only, never a config change and never a block.
+    # A misclassified board must still build, so each says what is known and what is not.
+    chip = str(((result.hardware or {}).get("Motherboard") or {}).get("Chipset") or "").upper()
+    if re.search(r"\bX79\b|\bC600\b", chip):
+        change("x79-unsupported-note", "", "This X79/C600 board's processors (Sandy and Ivy Bridge-E) have no AVX2, which "
+               "macOS 13 and later require. This build is unlikely to start macOS 15 or later on it.", "no AVX2")
+    elif re.search(r"\bX99\b|\bC610\b|\bX299\b|\bC422\b|\bC62[01]\b|\bW790\b", chip):
+        change("hedt-platform-note", "", "High-end desktop and workstation platforms (X99, X299, C6xx, W790) are documented "
+               "by the OpenCore guide but have not been tested by NullMoth. Use the guide's HEDT page for this chipset if "
+               "the build stops early.", "untested platform")
+    # Threadripper PRO boards (WRX80 / WRX90): no config rule is changed. No real upload with one was found (UNVERIFIED shape),
+    # so the match is on the board's name and chipset text and on the CPU name.
+    mb = (result.hardware or {}).get("Motherboard") or {}
+    if re.search(r"WRX80|WRX90", f"{mb.get('Name', '')} {mb.get('Chipset', '')}", re.I) or re.search(
+            r"Threadripper\s+PRO", str(cpu.get("Processor Name") or ""), re.I):
+        change("wrx-untested-note", "", "Threadripper PRO workstation boards (WRX80, WRX90) are untested by NullMoth. The AMD "
+               "kernel patches are the Zen 3/4 ones, DevirtualiseMmio stays as built, and Above 4G Decoding must be on in the "
+               "BIOS. If the build stops early, use the OpenCore guide's AMD page for this platform.", "untested platform")
     # 2c. The stick listed boot-args in NVRAM->Delete, so booting it once replaced the boot flags of a machine that
     # already runs macOS (its -no_compat_check went with them and macOS refused to boot). Without Delete, OpenCore still
     # writes boot-args when none exist (a new machine), and never overwrites someone's existing ones.
@@ -584,6 +714,12 @@ def apply(config_path, result, policy):
         change("ethernet-built-in", ", ".join(eth_marked) + " not marked built-in", "built-in = 01",
                "macOS makes only a built-in Ethernet controller en0, which Apple ID sign-in counts accounts by")
 
+    # An AMD card Apple's driver does not match by id (Lexa RX 540/550) gets the sibling's id (GPU-G4).
+    for path, old, new in _apply_amd_spoof(cfg, (result.hardware or {}).get("GPU") or {}, _darwin(result.macos_version),
+                                            result.disabled_devices):
+        change("amd-device-id-spoof", f"{path} device-id {old}", f"device-id {new}",
+               "Dortania prescribes this id for the card so Apple's AMD driver attaches; macOS 15 only until a macOS 26 report shows Metal")
+
     # Coffee Lake-H laptops (i5-9300H, i7-9750H on HM370: two Legion Y7000 and an OMEN, GTX 1650 and 1660 Ti, no
     # Resizable BAR; driver issues #328, #451) panicked seven times with "vm_page_validate_no_references: page
     # 0x1000c8000 is referenced", always the same physical page, from different processes, on 2.4 to 2.6. No NVIDIA mapping
@@ -638,7 +774,7 @@ def apply(config_path, result, policy):
     for i, pt in enumerate(cfg.get("Kernel", {}).get("Patch", [])):
         rep, msk = pt.get("Replace"), pt.get("ReplaceMask")
         if isinstance(rep, bytes) and isinstance(msk, bytes) and msk and len(rep) == len(msk):
-            clean = bytes(r & m for r, m in zip(rep, msk))
+            clean = bytes(r & m for r, m in zip(rep, msk, strict=False))
             if clean != rep:
                 pt["Replace"] = clean
                 fixed.append(f"{i} ({pt.get('Comment') or pt.get('Identifier') or '?'})")
@@ -656,9 +792,23 @@ def apply(config_path, result, policy):
         cfg["UEFI"]["Quirks"]["ResizeGpuBars"] = -1
         change("nullmoth-installer-bar", "", "ResizeAppleGpuBars=0", "keeps the installer's screen alive on a Resizable BAR NVIDIA card")
 
+    # 3b. Intel BE200/BE201 Wi-Fi 7 (community.py AirportItlwm-*-BE200): its README says 802.11ax needs itlwm_he=1. Added only
+    # when that kext is in the build, so no other machine ever gets the flag.
+    be = [k for k in (cfg.get("Kernel", {}).get("Add") or []) if k.get("Enabled") and str(k.get("BundlePath", "")).startswith("AirportItlwm-") and str(k.get("BundlePath", "")).endswith("-BE200.kext")]
+    if be and "itlwm_he=1" not in _args(nv):
+        nv["boot-args"] = " ".join(_args(nv) + ["itlwm_he=1"])
+        change("itlwm-he-bootarg", "", "itlwm_he=1", "the Intel BE200 Wi-Fi driver needs it for 802.11ax (its README)")
+
+    # 3c. macOS 15 and a codec with no AppleALC layout: NMXAudio is the audio fallback (boot-arg only; see audio_fallback).
+    audio_fallback.apply(cfg, result.hardware, enabled, _darwin(result.macos_version)[0], change)
+
     # 4. SIP: the least that the chosen features need (the driver's tested value wins when it applies).
     voodoo = tahoe and policy.tahoe_audio == "voodoohda" and any(
         d.prompt.startswith("Select audio kext") for d in result.decisions)
+    if voodoo and "nmxaudio=0" not in _args(nv):
+        # one audio driver per controller: VoodooHDA outranks NMXAudio's probe, so NMXAudio is told to stay off
+        nv["boot-args"] = " ".join(_args(nv) + ["nmxaudio=0"])
+        change("audio-one-driver", "", "nmxaudio=0", "VoodooHDA was chosen for audio; NullMoth's NMXAudio stays off so only one driver binds the controller")
     if result.needs_oclp:
         want, why = nv.get("csr-active-config"), "OCLP root patches need SIP lowered (the user was told, and chose it)"
     elif voodoo:
@@ -802,6 +952,22 @@ def apply(config_path, result, policy):
     if sd_warning:
         change("storage-drive-warning", "", sd_warning,
                "the scan recorded an NVMe drive macOS is known to have trouble with")
+
+    # Thunderbolt/USB4: no macOS driver here. A note only, never a config change (nothing to switch on or off).
+    from . import thunderbolt  # noqa: PLC0415
+    tb_note = thunderbolt.note(raw)
+    if tb_note:
+        change("thunderbolt-usbc-only", "", tb_note, "the scan found a Thunderbolt/USB4 controller")
+
+    # X79/C600 have no AVX2; W790 and C620/C621 are untested: a sentence only, no config change.
+    from . import hedt_platform  # noqa: PLC0415
+    hedt_note = hedt_platform.note(raw)
+    if hedt_note:
+        change("hedt-platform-note", "", hedt_note, "the scan names an X79/C600, W790 or C620/C621 platform")
+
+    # The machine-check reporter switch is NullMoth's own kext: no download, and it takes the place of the upstream one.
+    own_mce.apply(cfg, os.path.dirname(config_path), (result.hardware or {}).get("CPU", {}) or {},
+                  " ".join(_args(nv)), change)
 
     tmp = config_path + ".tmp"
     with open(tmp, "wb") as fh:

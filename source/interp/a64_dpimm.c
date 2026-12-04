@@ -1,7 +1,7 @@
 // a64_dpimm.c — Data processing (immediate): Arm ARM C4.1.86, selected by bits 25:23.
 #include "a64_priv.h"
 
-/* The decoded forms of this group (see a64_priv.h): ADR/ADRP, ADD/SUB (immediate), logical (immediate),
+/* THE DECODED FORMS OF THIS GROUP (see a64_priv.h): ADR/ADRP, ADD/SUB (immediate), logical (immediate),
       move wide. This group is a switch on bits 25:23 with no earlier tests, so the spec's routing is that switch. */
 int a64_dp_imm_spec(uint32_t i, struct a64_dec *d) {
     memset(d, 0, sizeof *d);
@@ -16,7 +16,7 @@ int a64_dp_imm_spec(uint32_t i, struct a64_dec *d) {
         d->op = (uint8_t)BIT(i, 30); d->S = (uint8_t)BIT(i, 29);
         d->imm = (uint64_t)B(i, 21, 10) << (BIT(i, 22) ? 12 : 0);
         return A64X_ADDSUB_IMM;
-    case 4: {           /* Logical (immediate): the mask is decoded here, once, not on every execution */
+    case 4: {           /* Logical (immediate): the mask is decoded HERE, once, not on every execution */
         uint64_t m;
         if (!a64_bitmask(BIT(i, 22), B(i, 15, 10), B(i, 21, 16), d->sf, &m)) return A64X_NONE;
         d->op = (uint8_t)B(i, 30, 29); d->imm = m;
@@ -35,7 +35,7 @@ int a64_dp_imm_spec(uint32_t i, struct a64_dec *d) {
 }
 
 int a64x_adr(a64 *s, const struct a64_dec *d) {
-    /* ADRP's base is the pc with its low 12 bits cleared, and the immediate is pages. */
+    /* ADRP's base is the pc with its low 12 bits CLEARED, and the immediate is pages. */
     wz(s, d->rd, d->op ? ((s->pc & ~0xfffULL) + (d->imm << 12)) : (s->pc + d->imm), 1);
     return A64_NEXT;
 }
@@ -43,7 +43,7 @@ int a64x_adr(a64 *s, const struct a64_dec *d) {
 int a64x_addsub_imm(a64 *s, const struct a64_dec *d) {
     int sf = d->sf, S = d->S;
     uint64_t a = rsp(s, d->rn), r;
-    /* SUB is AddWithCarry(a, not imm, 1) at the operation's width — that is what makes borrow land in C. */
+    /* SUB is AddWithCarry(a, NOT imm, 1) at the operation's width — that is what makes borrow land in C. */
     if (d->op) r = a64_awc(s, a, trw(~d->imm, sf), 1, sf, S);
     else       r = a64_awc(s, a, trw(d->imm, sf), 0, sf, S);
     if (S) wz(s, d->rd, r, sf);         /* ADDS/SUBS: Rd is ZR when 31 */
@@ -64,7 +64,7 @@ int a64x_logic_imm(a64 *s, const struct a64_dec *d) {
         wz(s, d->rd, r, sf);
         return A64_NEXT;
     }
-    /* AND/ORR/EOR (immediate) write SP when Rd IS 31; only ands makes it ZR. */
+    /* AND/ORR/EOR (immediate) WRITE SP WHEN Rd IS 31; only ANDS makes it ZR. */
     wsp(s, d->rd, r, sf);
     return A64_NEXT;
 }
@@ -100,7 +100,7 @@ int a64_dp_imm(a64 *s, uint32_t i) {
         if (N != (unsigned)sf) return A64_UNDEF;
         if (immr >= d || imms >= d) return A64_UNDEF;
         uint64_t src = trw(rz(s, rn), sf);
-        /* Written as the two real cases rather than wmask/tmask: imms >= immr is a plain field extract,
+        /* WRITTEN AS THE TWO REAL CASES RATHER THAN wmask/tmask: imms >= immr is a plain field extract,
               imms < immr is a rotate-and-place. Both come straight from the Arm ARM's own description and
               each is one expression, where the mask form is four and hides which branch is wrong. */
         uint64_t bits, nbits;

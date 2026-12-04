@@ -3,11 +3,12 @@
 # data volume by the Golden Gate script, and taken back by a later "no". The function is run as it stands in the
 # script, against a made-up volume.
 import pathlib, re, subprocess, sys, tempfile
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[2] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 
 root = pathlib.Path(__file__).resolve().parents[2]
 gg = (root / "mac/Resources/nullmoth-golden-gate.sh").read_text()
 setup = (root / "mac/Resources/nullmoth-setup.sh").read_text()
-main = (root / "mac/Sources/main.swift").read_text()
+main = read_swift(root / "mac/Sources/main.swift")
 failed = 0
 
 def arm(name, ok, detail=""):

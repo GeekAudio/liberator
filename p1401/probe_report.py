@@ -117,7 +117,7 @@ def convert(probe_dir, out_dir):
     dmi, cpu, pci = rep.get("dmi") or {}, rep.get("cpu") or {}, rep.get("pci") or []
     amd = cpu.get("vendor") == "AuthenticAMD"
     board = " ".join(x for x in (dmi.get("board_vendor"), dmi.get("board_name")) if x)
-    m = (AMD_CHIPSET if amd else INTEL_CHIPSET).search(dmi.get("board_name") or "")
+    (AMD_CHIPSET if amd else INTEL_CHIPSET).search(dmi.get("board_name") or "")
     by_class = lambda pre: [d for d in pci if (d.get("class") or "").startswith(pre)]  # noqa: E731
 
     gpus = []
@@ -153,6 +153,10 @@ def convert(probe_dir, out_dir):
         "Sound": [{"name": a.get("codec", ""), "Bus Type": "HDAUDIO",
                    "Device ID": f"{a.get('vendor_id', '')[2:6].upper()}-{a.get('vendor_id', '')[6:10].upper()}"}
                   for a in rep.get("audio") or [] if isinstance(a, dict)],
+        # The PCI audio functions with their class (0401 = DSP mode, 0403 = HD Audio). A separate key, not "Sound":
+        # the upstream compatibility check reads every "Sound" entry as a codec and would misjudge a PCI function.
+        "Audio Functions": [dict(_pci_entry(d), **{"PCI Class": (d.get("class") or "")[2:6].upper()}) for d in pci
+                            if (d.get("class") or "")[:6] in ("0x0401", "0x0403")],
         "Input": [],
         "Monitor": [],
         "Bluetooth": [{"name": d.get("product") or "Bluetooth adapter", "Bus Type": "USB",

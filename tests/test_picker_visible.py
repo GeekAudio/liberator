@@ -37,7 +37,13 @@ class PickerVisible(unittest.TestCase):
             cls.validator = z.read('Utilities/ocvalidate/' + name)
         # the release-2.0 p1401 package, imported under its own name so it does not clash with the one under test
         cls.oldroot = tempfile.mkdtemp(prefix='p1401-old-')
-        tar = subprocess.run(['git', '-C', str(REPO), 'archive', OLD_REV, 'p1401'], capture_output=True, check=True)
+        try:
+            tar = subprocess.run(['git', '-C', str(REPO), 'archive', OLD_REV, 'p1401'], capture_output=True, check=True)
+        except subprocess.CalledProcessError as e:
+            msg = e.stderr.decode(errors='replace')
+            if any(w in msg for w in ('invalid object', 'bad object', 'unknown revision', 'not a valid object', 'not a tree')):
+                raise unittest.SkipTest('commit %s is not in this clone (a clone of this branch alone lacks it)' % OLD_REV)
+            raise
         subprocess.run(['tar', '-x', '-C', cls.oldroot], input=tar.stdout, check=True)
         os.rename(os.path.join(cls.oldroot, 'p1401'), os.path.join(cls.oldroot, 'p1401legacy'))
         sys.path.insert(0, cls.oldroot)

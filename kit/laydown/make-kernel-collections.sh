@@ -19,9 +19,15 @@
 #   --out DIR     where BootKernelExtensions.kc and SystemKernelExtensions.kc go (give it to lay-down-27.sh as
 #                 --kernel-collections). Must belong to root and not be writable by anyone else.
 #   --kdk PATH    a Kernel Debug Kit for 26B123 you already have: the downloaded image (.dmg), or the folder an
-#                 installed kit lives in (/Library/Developer/KDKs/KDK_27.2_26B123.kdk). Without it the image is
-#                 downloaded from KDK_URL below and checked against a pinned checksum.
+#                 installed kit lives in (/Library/Developer/KDKs/KDK_27.2_26B123.kdk). Without it the kit Apple's
+#                 installer put in /Library/Developer/KDKs is used when it is there. Only when neither exists is the
+#                 image downloaded from KDK_URL below (a third party's copy of Apple's file) and checked against a
+#                 pinned checksum.
 #   --work DIR    where the download and the opened package go (about 8 GB while it runs, removed afterwards)
+#
+# What it writes: only under --work (the download and the opened package, removed on exit) and --out (the two .kc files, each
+# written as <name>.new and moved into place, so a failed run leaves no half file). It changes nothing else on the Mac, so there
+# is nothing to roll back beyond removing those.
 #
 # It ends with code 0 (done, or a clean dry run), 1 (refused or failed), 2 (unknown option) or 3: the running macOS
 # lacks something this needs. Code 3 comes with one line starting "SYSTEM:" and only before anything is written.
@@ -35,18 +41,23 @@ KDK_SIZE=1251288981
 KDK_SHA256=c582c072188a15d8dbe0b878ab84563af8fb2baa25da2ea9565140de3df2228c
 KERNEL_SHA256=3c9317518535791503970fbec322b9bba70e91f3a233536205ccd77b047ffc83
 # kind, size and checksum of the laid-out source, size and checksum of the result, name of the result
-KINDS="boot 86975005 26ac46a8020dc0ada411430a6d822d09cbc93af1ddb5407b9d5adac3369e1f72 64995328 e8aadd4736a06f34b403ee256e419d673ba8d8b412e44c0fdb7df7f87acd55ca BootKernelExtensions.kc
+# The boot collection the delta makes (BOOT_BASE) is then given the Sandbox stand-in fix (boot-spotlight.delta: its bulk
+# check writes "allowed" for each item, so Spotlight returns results; 9 small records, same size), which gives the pin below.
+BOOT_BASE=e8aadd4736a06f34b403ee256e419d673ba8d8b412e44c0fdb7df7f87acd55ca
+KINDS="boot 86975005 26ac46a8020dc0ada411430a6d822d09cbc93af1ddb5407b9d5adac3369e1f72 64995328 46ec762055a482d6d3c8414a06e861deb1600211893576a8e09b8d69b2b11c3f BootKernelExtensions.kc
 sys 23591473 7186040efe7c320f86147562735d235f222764be9fd0cf98c1410dafebb672b3 15958016 262c64047e9058e923a2a62e9d2361667a310ad3d7ca220595ad76269ad76434 SystemKernelExtensions.kc"
 # the files kept beside this script, with their checksums
 PARTS="4c6acb446c0fcec6820019bd5ecd02882f9003fe05ffccec37e5d4d1d155e86a boot-26B123.src
 cc4c6d342ac105785c0b91320db5d7b701a23625184f2ffaafa6c3ba7cb1c319 sys-26B123.src
 eeece21c8ae55e005bcf56b2726c08415bc90e5d2b594eb051f0e65a5b1ff52a boot-26B123.delta
-8f275e337593905fba1d66425d39ce5f92d988042b4ffa20f8e74aa20f88074a sys-26B123.delta"
+8f275e337593905fba1d66425d39ce5f92d988042b4ffa20f8e74aa20f88074a sys-26B123.delta
+f1eea81845b8d3b90de862cbc1b04363a0e8e5ae8c3727b00020e6b3f74dc19e boot-spotlight.delta"
 NEED_GB_DOWNLOAD=8; NEED_GB_IMAGE=7; NEED_GB_FOLDER=1
 # for the progress lines: the size of the opened package, and how long each phase takes (seconds; the download at
 # 30 MB a second, the others as measured)
 KDK_TREE_BYTES=5537808384; T_UNPACK=30; T_COLLECTIONS=22
 
+KDK_DIR=/Library/Developer/KDKs
 MODE=dry; OUT=""; KDK=""; WORK="/Library/Application Support/1401/golden-gate/laydown"
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -59,15 +70,21 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+# >>> common.sh progress
 step() { echo "STEP $*"; }
 ok()   { echo "OK   $*"; }
 note() { echo "NOTE $*"; }
+# A refusal that is the running macOS's doing (a system tool is missing or cannot do what is needed) ends with code 3
+# and one line starting "SYSTEM:".
+system_stop() { echo "SYSTEM: $*"; echo "RESULT system"; exit 3; }
+# <<< common.sh progress
 # Progress for the program that shows this run, one line each, never in a dry run:
 #   PLAN <phase>:<weight> ...                          once, the phases this run will go through; weights sum to 100
 #   PROGRESS <phase> <percent> <done bytes> <total bytes>   percent 0-100 within the phase; bytes 0 when they say nothing
 # While a long step runs, a watcher looks every 2 seconds at what the step has produced so far and prints a line when
 # the percent has moved. It never says 100: pg_end does, when the step is over and was checked.
 PG_WATCH=""
+# >>> common.sh pgwatch
 pg() { echo "PROGRESS $1 $2 $3 $4"; }
 pg_now() {  # <kind> <what>: bytes so far. file: a growing file; tree: a folder; used: a mounted volume; dd: a dd's own count
   case "$1" in
@@ -92,6 +109,7 @@ pg_watch() {  # <phase> <total bytes> <kind> <what> [<bytes to take off> [<perce
 # the wait below would then wait for ever.
 pg_stop() { [ -z "$PG_WATCH" ] || { kill -KILL "$PG_WATCH" 2>/dev/null; wait "$PG_WATCH" 2>/dev/null; PG_WATCH=""; }; }
 pg_end() { pg_stop; pg "$1" 100 "$2" "$2"; }
+# <<< common.sh pgwatch
 plan() {  # <phase>:<seconds> ...: the PLAN line; each phase's share of the time, at least 1, summing to 100
   printf '%s\n' "$@" | awk -F: '{n[NR] = $1; s[NR] = $2; t += $2; if (!big || $2 > s[big]) big = NR}
     END { for (i = 1; i <= NR; i++) { w[i] = int(s[i] * 100 / t); if (w[i] < 1) w[i] = 1; sum += w[i] }
@@ -104,10 +122,14 @@ cleanup() {
   ATTACHED=""
   [ -n "$BUILD_DIR" ] && [ -d "$BUILD_DIR" ] && rm -rf "$BUILD_DIR"
 }
+# >>> common.sh stopclean
 stop() { echo "STOP $*"; cleanup; echo "RESULT stop"; exit 1; }
+# <<< common.sh stopclean
 trap cleanup EXIT
 sha() { shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'; }
+# >>> common.sh freegb
 free_gb() { df -g "$1" 2>/dev/null | awk 'NR==2 {print $4}'; }
+# <<< common.sh freegb
 # A folder a root script reads from or writes to: it and every folder above it belong to root, none is writable by
 # group or others (the sticky temporary folders are not accepted), and no part of the path is a symbolic link.
 safe_dir() {
@@ -127,9 +149,7 @@ safe_dir() {
 
 # ---------------------------------------------------------------------------------------------------------------
 step "this machine"
-# A refusal that is the running macOS's doing (a system tool is missing or cannot do what is needed) ends with code 3
-# and one line starting "SYSTEM:". Every such check runs here, before anything is downloaded or written.
-system_stop() { echo "SYSTEM: $*"; echo "RESULT system"; exit 3; }
+# Every system check runs here, before anything is downloaded or written; a refusal is system_stop (common.sh).
 for t in bspatch hdiutil pkgutil shasum curl tail head stat df awk; do command -v "$t" >/dev/null 2>&1 || system_stop "the system tool '$t' is missing"; done
 bspatch 2>&1 | grep -q 'oldfile newfile patchfile' || system_stop "bspatch on this macOS is not the one this script knows"
 pkgutil --expand-full /nonexistent-package /nonexistent-folder 2>&1 | grep -q 'unrecognized option' && system_stop "pkgutil on this macOS cannot open a package in full (--expand-full)"
@@ -141,7 +161,7 @@ echo "$PARTS" | while read -r want f; do
   [ -f "$HERE/$f" ] && [ ! -L "$HERE/$f" ] || { echo "missing $f"; exit 1; }
   [ "$(sha "$HERE/$f")" = "$want" ] || { echo "changed or incomplete $f"; exit 1; }
 done || stop "a file this script needs is missing or is not the one it was made for (line above). Nothing was downloaded or written"
-ok "4 files present and unchanged"
+ok "$(echo "$PARTS" | grep -c .) files present and unchanged"
 
 step "folders"
 [ -n "$OUT" ] || stop "give --out DIR"
@@ -160,12 +180,20 @@ if [ -n "$KDK" ]; then
   else stop "--kdk: $KDK is neither a file nor a folder"; fi
   note "using $KDK; its kernel and every part taken from it are checked"
 else
+  # Apple's own kit first: the one its installer put on this Mac (downloaded with the user's own Apple ID)
+  KDK_APPLE=""
+  for d in "$KDK_DIR/KDK_27.2_${BUILD}.kdk" "$KDK_DIR"/KDK_*_"${BUILD}".kdk; do
+    [ -f "$d/System/Library/Kernels/kernel" ] && { KDK_APPLE=$d; break; }
+  done
   KDK=$WORK/Kernel_Debug_Kit_27.2_build_${BUILD}.dmg
-  if [ -f "$KDK" ] && [ "$(stat -f %z "$KDK")" = "$KDK_SIZE" ]; then note "found $KDK"; NEED_GB=$NEED_GB_IMAGE
+  if [ -n "$KDK_APPLE" ]; then
+    KDK=$KDK_APPLE; SRC_KIND=folder; NEED_GB=$NEED_GB_FOLDER
+    note "using Apple's Kernel Debug Kit installed at $KDK; its kernel and every part taken from it are checked"
+  elif [ -f "$KDK" ] && [ "$(stat -f %z "$KDK")" = "$KDK_SIZE" ]; then note "found $KDK"; NEED_GB=$NEED_GB_IMAGE
   else
     len=$(curl -fsSIL --proto =https --proto-redir =https -m 60 "$KDK_URL" 2>/dev/null | tr -d '\r' | awk 'tolower($1)=="content-length:" {v=$2} END {print v}')
     [ "$len" = "$KDK_SIZE" ] || stop "the address for the Kernel Debug Kit does not offer the known file (answer: ${len:-none}). Download 'Kernel Debug Kit 27.2 build $BUILD' from Apple's developer downloads and give it with --kdk"
-    note "will download $KDK_URL (1.25 GB)"
+    note "No Kernel Debug Kit from Apple is installed for build $BUILD. Falling back to a third party's copy of Apple's file: $KDK_URL (1.25 GB), checked against a pinned checksum. Apple's own kit: download 'Kernel Debug Kit 27.2 build $BUILD' with your Apple ID from developer.apple.com/download/all, install it, and run this again (or give it with --kdk)"
   fi
 fi
 WP=$WORK; while [ ! -d "$WP" ]; do WP=$(dirname "$WP"); done
@@ -237,6 +265,8 @@ lay_out() {  # $1 list  $2 result
     tail -c +$((off + 1)) "$f" | head -c "$len" >> "$2" || return 1
   done < "$1"
 }
+
+main() {
 pg collections 0 0 0
 echo "$KINDS" | while read -r kind ssize ssha tsize tsha name; do
   step "the $kind collection"
@@ -245,6 +275,11 @@ echo "$KINDS" | while read -r kind ssize ssha tsize tsha name; do
     || { echo "STOP a file in this kit differs from the one the $kind collection is made from. Nothing was placed in $OUT"; exit 1; }
   [ "$kind" = boot ] && pg collections 35 0 0 || pg collections 85 0 0
   bspatch "$BUILD_DIR/$kind.source" "$BUILD_DIR/$name" "$HERE/$kind-$BUILD.delta" || { echo "STOP bspatch could not make the $kind collection"; exit 1; }
+  if [ "$kind" = boot ]; then
+    [ "$(sha "$BUILD_DIR/$name")" = "$BOOT_BASE" ] || { echo "STOP the boot collection before the Spotlight fix does not have the known checksum. Nothing was placed in $OUT"; exit 1; }
+    bspatch "$BUILD_DIR/$name" "$BUILD_DIR/$name.fixed" "$HERE/boot-spotlight.delta" && mv -f "$BUILD_DIR/$name.fixed" "$BUILD_DIR/$name" \
+      || { echo "STOP bspatch could not give the boot collection the Spotlight fix"; exit 1; }
+  fi
   [ "$(stat -f %z "$BUILD_DIR/$name")" = "$tsize" ] && [ "$(sha "$BUILD_DIR/$name")" = "$tsha" ] \
     || { echo "STOP the $kind collection does not have the known checksum. Nothing was placed in $OUT"; exit 1; }
   rm -f "$BUILD_DIR/$kind.source"
@@ -253,11 +288,21 @@ echo "$KINDS" | while read -r kind ssize ssha tsize tsha name; do
 done || { cleanup; echo "RESULT stop"; exit 1; }
 
 step "place"
-echo "$KINDS" | while read -r kind ssize ssha tsize tsha name; do
+# Both collections are replaced together or not at all: each one already in $OUT is kept as .before until both
+# read back with the known checksums, and put back if either fails.
+names=$(echo "$KINDS" | while read -r _ _ _ _ _ name; do echo "$name"; done)
+for name in $names; do [ ! -e "$OUT/$name" ] || cp -p "$OUT/$name" "$OUT/$name.before" || stop "could not keep a copy of $OUT/$name. Nothing was changed"; done
+if ! echo "$KINDS" | while read -r kind ssize ssha tsize tsha name; do
   cp "$BUILD_DIR/$name" "$OUT/$name.new" && chown root:wheel "$OUT/$name.new" && chmod 644 "$OUT/$name.new" && mv -f "$OUT/$name.new" "$OUT/$name" || exit 1
   [ "$(sha "$OUT/$name")" = "$tsha" ] || exit 1
-done || stop "could not place the collections, or they do not read back with the known checksums"
+done; then
+  for name in $names; do rm -f "$OUT/$name.new"; [ ! -e "$OUT/$name.before" ] || mv -f "$OUT/$name.before" "$OUT/$name"; done
+  stop "could not place the collections, or they do not read back with the known checksums. The collections that were there before are back in place"
+fi
+for name in $names; do rm -f "$OUT/$name.before"; done
 pg collections 100 0 0
 cleanup
 echo "OK   BootKernelExtensions.kc and SystemKernelExtensions.kc are in $OUT"
 echo "RESULT ok"
+}
+main "$@"

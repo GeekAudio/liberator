@@ -1,16 +1,16 @@
 /* objc_bridge.c — ladder rung 3: Objective-C message sends and blocks between translated arm64 code and the NATIVE runtime.
  *
- *  objc_msgSend has no fixed signature: its arguments are what the METHOD declares, and the method is only known at run
+ * objc_msgSend has no fixed signature: its arguments are what the METHOD declares, and the method is only known at run
  *    time. The lifter's full-register bind ('rf') hands us the whole arm64 argument state in the thread-local
  *    __arm2x86_rf (x0..x8 at +8*i, v0..v7 at +80+16*j) with the arm64 sp published in __arm_sp. We read the method's TYPE
  *    ENCODING from the native runtime, take every argument from where AAPCS64 (Apple) put it, call the NATIVE
  *    objc_msgSend through libffi with the SysV signature that encoding describes, and write the result back where an arm64
  *    caller reads it: x0 (+x1) for integers and small structs, v0..v3 for floating point and HFAs (CGRect), and the
  *    memory at x8 for a large struct.
- *  x86_64 returns a struct > 16 bytes through a hidden pointer, and the runtime has a separate entry for that:
+ * x86_64 returns a struct > 16 bytes through a hidden pointer, and the runtime has a separate entry for that:
  *    objc_msgSend_stret / objc_msgSendSuper2_stret. Using plain objc_msgSend there shifts every argument by one register.
- *  A method the runtime cannot describe (no Method, no NSMethodSignature) ABORTS BY NAME, never "best effort".
- *  Not yet: long double arguments (refused by name). Variadic methods go to their va_list twins (rung 3c), unions are
+ * A method the runtime cannot describe (no Method, no NSMethodSignature) ABORTS BY NAME, never "best effort".
+ * Not yet: long double arguments (refused by name). Variadic methods go to their va_list twins (rung 3c), unions are
  *    a struct with the union's size, alignment and per-eightbyte class (parse_union), and a native va_list parameter is
  *    rebuilt as an x86 va_list (msg_send).
  */
@@ -42,6 +42,9 @@ extern void a2x_stop_objc(const char *sel, const char *cls);
 static void die2(const char *m, const char *a) {
     char r[256]; snprintf(r, sizeof r, "objc_bridge: %s", m);
     a2x_stop(r, a ? a : "");
+#if !A2X_SHIP
+    a2x_dump_msgring();
+#endif
     abort(); }
 #define RX(i) (((uint64_t *)__arm2x86_rf)[i])
 #define RV(j) (__arm2x86_rf + 80 + 16 * (j))   /* 16-aligned: +72 faulted on vmovaps */
@@ -436,9 +439,9 @@ static const char *parse_type(const char *t, ffi_type **out) {
         return t; }
     /* AN EMPTY TYPE IS A VECTOR (a2x_lane has the measurements). Exactly two positions can hold an
           empty type and still be unambiguous:
- the element of an array, where the cursor sits on the `]` closing a count that MUST have an
+            · the element of an array, where the cursor sits on the `]` closing a count that MUST have an
               element — Chess's {?=[4]}16@0:8;
- a whole argument or return in a method encoding, where the cursor sits on the byte offset that
+            · a whole argument or return in a method encoding, where the cursor sits on the byte offset that
               follows every type — Chess's -[MBCBoardView lightPosition] is typed exactly "16@0:8", a frame
               size and two arguments with no return type in front of them.
         NOTHING IS CONSUMED HERE, deliberately. The `]` belongs to the array branch that called us and the
@@ -661,7 +664,7 @@ static int a2x_stubcat_poll(id rcv);
       the twin table far below. */
 static unsigned long a2x_twin_guest_addr(Class c);
 /* ---- the message send ------------------------------------------------------------------------------------------------------ */
-/* rung 3c VARIADIC METHODS. A type encoding never marks a method variadic, and Apple arm64 puts every variadic argument
+/* rung 3c · VARIADIC METHODS. A type encoding never marks a method variadic, and Apple arm64 puts every variadic argument
  *    on the STACK — so stringWithFormat: through the generic path passes nothing for its tail (measured: the l3c report
  *    printed "device 925 ... status 7"). Each variadic Foundation method goes to its va_list counterpart over a SysV
  *    va_list whose overflow area IS the arm64 stack (the printf bridge, R34); nil-terminated lists are read to the nil. */
@@ -785,16 +788,18 @@ __attribute__((noinline)) static int var_send(void) {
       top of a thread's stack can never read off its end. */
 static __thread uint64_t a2x_vt_lo, a2x_vt_hi;
 static uint64_t a2x_vtail_call(void (*f)(void), const uint64_t *a, int na, uint64_t sp) {
-    uint64_t t[12] = {0};
+    uint64_t t[40] = {0};
     if (sp < a2x_vt_lo || sp >= a2x_vt_hi) {
         uint64_t rm = a2x_region_room(sp);
         if (rm) { a2x_vt_lo = sp; a2x_vt_hi = sp + rm; } else { a2x_vt_lo = a2x_vt_hi = 0; }
     }
     uint64_t room = (sp >= a2x_vt_lo && sp < a2x_vt_hi) ? (a2x_vt_hi - sp) / 8 : 0;
-    memcpy(t, (const void *)(uintptr_t)sp, (room < 12 ? room : 12) * 8);
+    memcpy(t, (const void *)(uintptr_t)sp, (room < 40 ? room : 40) * 8);
     typedef uint64_t (*V)(uint64_t, uint64_t, ...);
     V g = (V)f;
-#define A2X_T12 t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], t[9], t[10], t[11]
+#define A2X_T12 t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], t[9], t[10], t[11], \
+    t[12], t[13], t[14], t[15], t[16], t[17], t[18], t[19], t[20], t[21], t[22], t[23], \
+    t[24], t[25], t[26], t[27], t[28], t[29], t[30], t[31], t[32], t[33], t[34], t[35], t[36], t[37], t[38], t[39]
     switch (na) {
     case 2: return g(a[0], a[1], A2X_T12);
     case 3: return g(a[0], a[1], a[2], A2X_T12);
@@ -815,7 +820,7 @@ static uint64_t a2x_vtail_call(void (*f)(void), const uint64_t *a, int na, uint6
 static int gpu_as_m4(SEL sel, uint64_t fam, uint64_t *out) {
     static int on = -1; static SEL sf;
     if (on < 0) { on = A2X_DBGENV("ARM2X86_GPU_AS_M4") != 0; sf = sel_registerName("supportsFamily:");
-                  if (on) fprintf(a2x_errf(), "[xlat2]  GPU families answered AS THE M4 (ARM2X86_GPU_AS_M4, bring-up only)\n"); }
+                  if (on) fprintf(a2x_errf(), "[xlat2] GPU families answered AS THE M4 (ARM2X86_GPU_AS_M4, bring-up only)\n"); }
     if (!on || sel != sf) return 0;
     *out = (fam >= 1001 && fam <= 1009) || fam == 2001 || fam == 2002 || (fam >= 3001 && fam <= 3003) || fam == 5001 || fam == 5002;
     return 1;
@@ -885,16 +890,16 @@ unsigned long __arm2x86_objc_imp_target(unsigned long t);
 extern void __arm2x86_call_rf(unsigned long imp);
 
 /* ==== THE PER-(CLASS, SELECTOR) CALL PLAN ==================================================================================
- *  MEASURED on Cyberpunk 2077, 1080p, ray tracing off (29.1 fps; `sample` of the game's busiest thread, 93%
+ * MEASURED on Cyberpunk 2077, 1080p, ray tracing off (29.1 fps; `sample` of the game's busiest thread, 93%
  *    running): msg_send's own work was 12.1% of that thread and libffi another 13%, because EVERY send re-derived what
  *    depends only on the receiver's class and the selector — class_getInstanceMethod, method_getTypeEncoding, a copy of
  *    the encoding, the argument parse, and a full ffi_prep_cif (examine_argument and classify_argument were leaves in the
  *    profile). A plan is built once per (class, selector) and read without a lock.
- *  ONLY a non-super send whose Method was found is cached. forwardingTargetForSelector: and methodSignatureForSelector:
+ * ONLY a non-super send whose Method was found is cached. forwardingTargetForSelector: and methodSignatureForSelector:
  *    answer PER CALL — caching a plan there would freeze one call's forwarding target for every later send.
- *  The IMP is NOT cached. The call still goes through objc_msgSend, so method_setImplementation, KVO and
+ * The IMP is NOT cached. The call still goes through objc_msgSend, so method_setImplementation, KVO and
  *    class_addMethod keep working; only the TYPE SIGNATURE is remembered, and that does not change for a (class, selector).
- *  Entries are never freed: a Class that is unloaded would leave a stale key, and objc class unloading does not happen
+ * Entries are never freed: a Class that is unloaded would leave a stale key, and objc class unloading does not happen
  *    in a translated process (no dlclose of an image whose classes we registered). */
 #define A2X_PLANS 4096                 /* a power of two: the index is a mask of the hash */
 #define A2X_PLAN_PROBE 8               /* linear probes before giving up and taking the uncached path */
@@ -903,7 +908,7 @@ struct a2x_plan {
     char *types;                       /* owned copy: aenc[] points into it */
     ffi_type *rt; int na; int simple;
     int vtail;                         /* the native IMP is variadic (vtail.h): pass the arm stack tail */
-/* HOW MANY ARGUMENTS ONE OBJC SEND CAN CARRY.  WAS A BARE 24 IN NINE PLACES, and macOS 27 apps
+/* HOW MANY ARGUMENTS ONE OBJC SEND CAN CARRY. WAS A BARE 24 IN NINE PLACES, and macOS 27 apps
       exceed it: Books aborts on -initWithItemType:identifier:... and Freeform on
       -initWithValueType:format:..., both "> 24 args", after their class graphs register cleanly.
     It stays a HARD REFUSAL rather than a truncation: silently dropping arguments past the limit
@@ -915,7 +920,7 @@ struct a2x_plan {
     /* per argument, for the simple path: its width in bytes, and WHICH transform the encoding asks for.
        Deriving these per call meant re-reading the encoding text on every send. */
     unsigned char abytes[A2X_MAXARG];
-    unsigned char xform[A2X_MAXARG];           /* 0 none 1 '@?' block 2 '@' i<2 3 '@' i>=2 4 '#' i>=2 */
+    unsigned char xform[A2X_MAXARG];           /* 0 none · 1 '@?' block · 2 '@' i<2 · 3 '@' i>=2 · 4 '#' i>=2 */
     ffi_cif cif;                       /* prepared on THIS plan's at[], which ffi keeps a pointer to */
 };
 static struct a2x_plan *g_plans[A2X_PLANS];
@@ -1042,6 +1047,15 @@ static void a2x_dump_words(const char *tag, const void *p) {
 static Class a2x_super_of(Class k) { return a2x_cls_registered(k) ? class_getSuperclass(k) : Nil; }
 static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long direct_target) {
     uint64_t x0 = RX(0); SEL sel = (SEL)RX(1); struct objc_super sup_copy;
+#if !A2X_SHIP
+    { static int tr = -1; if (tr < 0) tr = A2X_DBGENV("ARM2X86_TRACE_SENDS") ? 1 : 0;
+      if (tr && sel) { const char *cn = "?"; if (!super && x0 && !(x0 & 1) && !(x0 >> 47)) { Class c_ = object_getClass((id)x0); if (c_) cn = class_getName(c_); }
+          fprintf(a2x_errf(), "[send] %s%s %s\n", super ? "super " : "", cn, sel_getName(sel)); 
+          { const char *sn_ = sel_getName(sel); uint64_t a2 = RX(2);
+            if ((strstr(sn_, "Text:") || strstr(sn_, "Title:")) && a2 && !(a2 & 1) && !(a2 >> 47) &&
+                class_respondsToSelector(object_getClass((id)a2), sel_registerName("UTF8String")))
+                fprintf(a2x_errf(), "[send]   = \"%s\"\n", ((const char *(*)(id, SEL))objc_msgSend)((id)a2, sel_registerName("UTF8String"))); } } }
+#endif
     Class cls = Nil; Method m = NULL; struct a2x_plan *pl = direct_plan;
     if (!direct_plan) {
     { uint64_t r_; if (!super && RX(0) && gpu_as_m4((SEL)RX(1), RX(2), &r_)) { RX(0) = r_; return; } }
@@ -1161,7 +1175,7 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
                               method is executing: `[super init]` must start at the SENDING class's superclass,
                               and starting at the receiver's instead runs a different class's init, which lays
                               ivars out at different offsets. The fallback exists only for a slot that is not a
-                              class at all (the Dock's libswiftCore garbage) — so it is now limited to
+                              class at all (the Dock's libswiftCore garbage,) — so it is now limited to
                               that case and says so, instead of silently papering over a correct slot. */
                          if (a2x_twin_guest_addr(sup_copy.super_class)) {
                              fprintf(a2x_errf(), "  -> KEEPING the slot: it is our twin of guest class 0x%lx, so the "
@@ -1169,7 +1183,7 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
                                      a2x_twin_guest_addr(sup_copy.super_class));
                          } else if (rcls) {
                              fprintf(a2x_errf(), "  -> the slot is NOT a known class; falling back to %s's superclass %s. "
-                                     " If this receiver is a SUBCLASS of the sending class this runs the WRONG init.\n",
+                                     "If this receiver is a SUBCLASS of the sending class this runs the WRONG init.\n",
                                      a2x_cname(rcls),
                                      a2x_super_of(rcls) ? a2x_cname(a2x_super_of(rcls)) : "(nil)");
                              sup_copy.super_class = rcls; cls = class_getSuperclass(rcls);
@@ -1200,13 +1214,38 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
                      for (Class k = cls; k; k = class_getSuperclass(k))
                          if (k == ca || k == cu) { static const char c_ty[] = "c"; RX(2) = (uint64_t)c_ty; break; } } } }
            /* a plan hit skips the Method lookup, the encoding copy AND the parse below */
-           pl = a2x_plan_find(cls, sel); m = pl ? 0 : class_getInstanceMethod(cls, sel); }
+           pl = a2x_plan_find(cls, sel);
+           /* A send whose method is translated code needs no native call at all: the caller already laid out an
+              arm64 call, so it is run as that call (same registers, same stack). Through the native runtime and back
+              it cost about 4,300 ns a send against 3 ns native (tools/oracles/calls.m), and an app sends to its own
+              methods millions of times. Taken only once a plan exists, so the first send of a (class, selector)
+              still does the full lookup with its pending-category check. A2X_GSEND_OFF=1 keeps the old path. */
+           if (pl) {
+               static int off = -1; if (off < 0) off = getenv("A2X_GSEND_OFF") ? 1 : 0;
+               if (!off) {
+                   unsigned long g_ = __arm2x86_objc_imp_target((unsigned long)class_getMethodImplementation(cls, sel));
+                   if (g_) { __arm2x86_call_rf(g_); return; }
+               }
+           }
+           m = pl ? 0 : class_getInstanceMethod(cls, sel); }
     /* A category in __objc_catlist2 waits until its Swift class exists. The first send that is not served by a plan
        checks the receiver's class chain once; when a category was attached just now, the lookup is repeated. */
     if (gNSCopen && !pl) {
         id rcv_s = super ? sup_copy.receiver : (id)x0;
         if (rcv_s && a2x_stubcat_poll(rcv_s) && !m && cls) m = class_getInstanceMethod(cls, sel);
     }
+#if !A2X_SHIP
+    { unsigned k = g_msgring_n++ % A2X_MSGRING;      /* record AFTER the class is known, BEFORE the call is made */
+      /* for a super send `cls` is where the LOOKUP starts, not the receiver's class — reporting it as the class
+            read as "SystemAppearanceMonitor sent super to itself" when it may be a subclass sending super correctly. */
+      const void *rcv = super ? (const void *)sup_copy.receiver : (const void *)x0;
+      /* for a super send `cls` is the LOOKUP START, so the receiver's own class is asked for separately —
+            one extra call on super sends only, which are rare, and none at all on the hot path. */
+      g_msgring[k].sel = sel; g_msgring[k].super = super;
+      g_msgring[k].rcls = super ? object_getClass((id)sup_copy.receiver) : cls;
+      g_msgring[k].start = super ? cls : (Class)0;
+      g_msgring[k].rcv = rcv; }
+#endif
     } /* direct calls already carry the saved authoritative type plan */
     /* ONE thread-local resolve for the whole send. RX() and RV() each expand to __arm2x86_rf, and on
        Darwin every textual use of a __thread variable is a call to _tlv_get_addr — 4.7% of the game's busiest
@@ -1443,7 +1482,7 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
                   __CFStringAppendFormatCore under -[NSPlaceholderString initWithFormat:locale:arguments:]: the arm64
                   caller's va_list (Apple arm64: a char * to 8-byte stack slots) went in as if it were x86's 24-byte
                   {gp_offset, fp_offset, overflow_arg_area, reg_save_area}, so CF read the slots' contents as offsets and
-                  pointers.  Detected by the NATIVE encoding, which is the x86 one — measured on macOS 27:
+                  pointers. Detected by the NATIVE encoding, which is the x86 one — measured on macOS 27:
                   `[1{__va_list_tag=II^v^v}]` for initWithFormat:arguments:, initWithFormat:locale:arguments:,
                   raise:format:arguments:, predicateWithFormat:arguments:. No selector-name fallback is needed: a
                   native x86 method that takes a va_list always encodes the tag, and a TRANSLATED method's arm64
@@ -1539,15 +1578,15 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
 void __arm2x86_objc_msgSend(void) { msg_send(0, NULL, 0); }
 void __arm2x86_objc_msgSendSuper2(void) { msg_send(1, NULL, 0); }
 
-/* ==== rung 3b CLASSES THE PROGRAM DEFINES, REGISTERED WITH THE NATIVE RUNTIME ============================================
- *  dyld never saw this image, so its classes (an app delegate, an NSView subclass ...) exist only as arm64 metadata.
+/* ==== rung 3b · CLASSES THE PROGRAM DEFINES, REGISTERED WITH THE NATIVE RUNTIME ============================================
+ * dyld never saw this image, so its classes (an app delegate, an NSView subclass ...) exist only as arm64 metadata.
  *    Each is rebuilt natively: objc_allocateClassPair + ivars + methods + protocols, registered in superclass order. Every
  *    method's IMP is a libffi CLOSURE built from its own type encoding: native code calls it with the SysV signature, the
  *    closure places each argument where AAPCS64 (Apple) puts it (x0..x7, v0..v7, HFAs, small structs, the arm64 stack),
  *    runs the translated method through the IR door __arm2x86_call_rf and converts the result back.
- *  The lifter's internal ABI returns x0 and v0 only (abi_ret): a translated METHOD returning a 16-byte struct (x0+x1) or
+ * The lifter's internal ABI returns x0 and v0 only (abi_ret): a translated METHOD returning a 16-byte struct (x0+x1) or
  *    an HFA wider than one register (v0..v3) is refused by name at registration, never returned half-filled.
- *  The class's ivar OFFSET VARIABLES (what arm64 code reads) are rewritten to the native layout after registration. */
+ * The class's ivar OFFSET VARIABLES (what arm64 code reads) are rewritten to the native layout after registration. */
 /* THE FOUR NATIVE IMPORTS WHOSE C SIGNATURE THE TWO ABIs PASS DIFFERENTLY (measured over all 17 struct/enum-typed
       imports of Cyberpunk; the other 13 are register-identical). Full-register handlers: arm64 registers (and the arm64 stack
       at __arm_sp) in, the C call with real types (clang lays out x86), the result written back the arm64 way.
@@ -1793,7 +1832,7 @@ void __arm2x86_abi_CGGetDisplaysWithPoint(void) {
 
 /* the rest of the by-value struct class, GENERATED from sigdb by ops/abigen/abi_gen.py:
    116 such imports across the seven translated macOS 27 GUI binaries, of which these are the ones
-   whose C type is known.  Hand-written handlers above win — the generator never re-emits a name
+   whose C type is known. Hand-written handlers above win — the generator never re-emits a name
    that already has one. */
 #define A2X_XRX1(v) (__arm_xr[1] = (unsigned long)(v))
 /* swift_once IS NOT IN SIGDB, AND ITS SECOND ARGUMENT IS A FUNCTION POINTER INTO TRANSLATED CODE.
@@ -1816,6 +1855,8 @@ void __arm2x86_abi_swift_once(void) {
 #include "abi_sls.c"     /* transforms by value into SkyLight SPI (the window drag) */
 #include "abi_hfa_gen.c" /* results of three or four doubles, layouts measured on both architectures */
 #include "abi_sbx.c"    /* sandbox_check: a daemon asking whether it entered its own sandbox */
+#include "abi_vproc.c"  /* vproc_swap_integer: a launchd job asking whether it is one */
+#include "abi_dsquery.c" /* DesktopServices node queries: a 24-byte struct by value */
 #include "abi_rect2.c"  /* structure results of calls that take pointers or large structures, read from the x86 code */
 #include "abi_cfdate.c"  /* Gregorian dates: an integer and a floating half in one 16-byte value */
 #include "abi_swiftrepl.c" /* a function address compared by the Swift runtime must arrive unchanged */
@@ -1860,7 +1901,7 @@ void __arm2x86_abi_SSLGetNegotiatedCipher(void) {
 /* curl_easy_setopt / curl_easy_getinfo are VARIADIC, and Apple arm64 passes EVERY variadic argument on the STACK
    (measured: all 26 setopt sites in Cyberpunk do `str <value>, [sp]` and never set x2). sigdb has no curl, so both went
    through the untyped x0-x7 adapter and native libcurl took x2 — whatever the previous call left — as CURLOPT_URL,
-   CURLOPT_WRITEDATA and CURLOPT_WRITEFUNCTION (ops/boundary: the variadic-through-adapter census). Every option
+   CURLOPT_WRITEDATA and CURLOPT_WRITEFUNCTION (ops/boundary: the variadic-through-adapter census,). Every option
    value is one 8-byte slot (long, pointer, curl_off_t, function); function options are arm64 code and are adapted. */
 #include <curl/curl.h>
 void __arm2x86_abi_curl_easy_setopt(void) {
@@ -1874,7 +1915,7 @@ void __arm2x86_abi_curl_easy_getinfo(void) {
     A2X_RX(0) = (uint64_t)(uint32_t)f((CURL *)A2X_RX(0), (CURLINFO)(int32_t)A2X_RX(1), *(void **)__arm_sp);
 }
 /* _availability_version_check returns bool, and x86 libsystem leaves the VERSION in %eax's upper bytes
-   (`movl 12(%rsi),%eax; cmpl ..; setbe %al; retq`, disassembled on an M4). It reaches the untyped adapter (no sigdb
+   (`movl 12(%rsi),%eax; cmpl ..; setbe %al; retq`, disassembled on an arm64 Mac). It reaches the untyped adapter (no sigdb
    entry), and the arm64 caller tests the whole register (`cbz w0` after __isPlatformVersionAtLeast): every @available
    check read TRUE. The answer is narrowed to 0/1, the way an arm64 callee hands back a bool. */
 void __arm2x86_abi_availability_version_check(void) {
@@ -2018,12 +2059,12 @@ static void imp_handler(ffi_cif *cif, void *ret, void **args, void *ud) {
     No signature at the fault, so the IMP itself is the key: a table filled at registration from the guest class's
       own method lists (see below). info: [0] 1 memory / 2 HFA-in-memory,
       [1] size, [2] ffi_type*. Anything unproven returns 0 and the old register mapping stands. */
-/* 23:4x THE FIRST PROBE ASKED THE RUNTIME (object_getClass + class_getInstanceMethod) FROM INSIDE A
+/* THE FIRST PROBE ASKED THE RUNTIME (object_getClass + class_getInstanceMethod) FROM INSIDE A
       NATIVE->GUEST ENTRY, and a native caller can be libobjc itself mid-lookup: Terminal and Console died in
       objc_lookUpImpOrForward (A/B: without the probe ALIVE 2/2, with it rc=139 2/2). The answer is now read once,
       at registration, off the guest class's own method lists, and the probe is a table lookup that calls nothing.
     Only in-place classes keep raw guest IMPs (twins get make_imp wrappers), so they are the ones scanned. */
-/* r14i: A NATIVE CALLER PASSING A STRUCT WIDER THAN 16 BYTES BY VALUE TO A RAW GUEST IMP. x86-64 puts it in memory on the
+/* A NATIVE CALLER PASSING A STRUCT WIDER THAN 16 BYTES BY VALUE TO A RAW GUEST IMP. x86-64 puts it in memory on the
       stack; arm64 puts an all-float struct of up to 4 leaves in v registers and anything else behind a pointer. The trampoline
       copied xmm0-7 to v0-7, so the guest read stale registers. Measured: MenuBarCore.DisplayItemAppKitWindow
       -constrainFrameRect:toScreen: was asked for {0,1050,1920,30} and AppKit received {0,1920,0,0}, then {1920,nan}: uncaught
@@ -2188,15 +2229,106 @@ static void a2x_sret_put(unsigned long imp, const char *ty) {
     a2x_sret_n++;
     if (A2X_DBGENV("ARM2X86_TRACE_SRET")) fprintf(stderr, "[sret] imp %#lx size %zu %s %s\n", imp, rt->size, nh >= 1 && nh <= 4 ? "hfa" : "x8", ty);
 }
+/* Selectors whose guest methods return through memory, by name. A plain C function that only forwards to such a
+   method (Spotlight's mds hands SpotlightIndex a path filter: `cbz x0; mov x2, x1; b objc_msgSend$filterFullPath:`)
+   has no encoding of its own, yet its native caller passes the result buffer in rdi exactly as for the method. Entered
+   with the old mapping, the guest sent -filterFullPath: to that stack buffer and mds died in objc_msgSend (fault 0x18)
+   on every file-name query. A selector seen with two different memory-return shapes is marked unusable. */
+#define A2X_SELM_N 4096u
+struct a2x_selm_e { unsigned long h; const char *nm; unsigned long info[3]; };
+static struct a2x_selm_e a2x_selm_tab[A2X_SELM_N];
+static unsigned a2x_selm_n;
+int a2x_tramp_sret_probe(unsigned long rsi, unsigned long rdx, unsigned long imp, unsigned long *info);
+static unsigned long a2x_selm_hash(const char *nm) {
+    unsigned long h = 1469598103934665603UL;
+    for (int i = 0; nm[i] && i < 512; i++) { h ^= (unsigned char)nm[i]; h *= 1099511628211UL; }
+    return h | 1;
+}
+static int a2x_selm_ptr_ok(unsigned long a) { return is_arm(a) || (a >= 0x7ff000000000UL && a < 0x800000000000UL); }
+static void a2x_selm_put(const char *nm, unsigned long imp) {
+    unsigned long info[3];
+    if (!nm || !a2x_selm_ptr_ok((unsigned long)nm) || !a2x_tramp_sret_probe(0, 0, imp, info)) return;
+    if (a2x_selm_n >= A2X_SELM_N / 2) return;
+    unsigned long h = a2x_selm_hash(nm); unsigned i = (unsigned)h & (A2X_SELM_N - 1);
+    while (a2x_selm_tab[i].h && !(a2x_selm_tab[i].h == h && !strcmp(a2x_selm_tab[i].nm, nm))) i = (i + 1) & (A2X_SELM_N - 1);
+    if (a2x_selm_tab[i].h) {
+        if (a2x_selm_tab[i].info[0] != info[0] || a2x_selm_tab[i].info[1] != info[1]) a2x_selm_tab[i].info[0] = 0;
+        return;
+    }
+    a2x_selm_tab[i].nm = nm; memcpy(a2x_selm_tab[i].info, info, sizeof info);
+    __atomic_store_n(&a2x_selm_tab[i].h, h, __ATOMIC_RELEASE);
+    a2x_selm_n++;
+}
+/* A guest function that, within its first 8 instructions and without naming x8, tail-branches to an objc_msgSend
+   stub (`adrp x1, sel@PAGE; ldr x1, [x1, sel@PAGEOFF]`) whose selector is in the table above: it returns what that
+   method returns, through the same buffer. Any call, return or register branch first means no. */
+/* Guest code pages can be sealed against direct reads, and this runs inside the fault handler, where a
+   second fault is fatal: a function that tail-branches to an import stub on another, still sealed page
+   ended the program here. Read instruction words through the code view, which never faults. */
+#define A2X_FWD_CODE(a) (*(const uint32_t *)(a2x_block_probe_view ? a2x_block_probe_view((unsigned long)(a)) : (const void *)(uintptr_t)(a)))
+static int a2x_fwd_sret(unsigned long f, unsigned long *info) {
+    if (!a2x_selm_n || !is_arm(f)) return 0;
+    for (int k = 0; k < 8; k++) {
+        uint32_t w = A2X_FWD_CODE(f + 4 * (unsigned long)k);
+        if ((w & 0xFC000000u) == 0x14000000u) {
+            long off = (long)((int32_t)(w << 6) >> 6) * 4;
+            unsigned long st = f + 4 * (unsigned long)k + (unsigned long)off;
+            if (!is_arm(st)) return 0;
+            uint32_t ad = A2X_FWD_CODE(st), ld = A2X_FWD_CODE(st + 4);
+            if ((ad & 0x9F00001Fu) != 0x90000001u || (ld & 0xFFC003FFu) != 0xF9400021u) return 0;
+            long pg = (long)((((ad >> 5) & 0x7FFFFu) << 2) | ((ad >> 29) & 3u));
+            pg = (pg << 43) >> 43;
+            unsigned long ref = (st & ~0xFFFUL) + (unsigned long)(pg * 4096) + (unsigned long)(((ld >> 10) & 0xFFFu) << 3);
+            if (!is_arm(ref)) return 0;
+            const char *nm = *(const char *const *)ref;
+            if (!nm || !a2x_selm_ptr_ok((unsigned long)nm)) return 0;
+            unsigned long h = a2x_selm_hash(nm); unsigned i = (unsigned)h & (A2X_SELM_N - 1);
+            for (unsigned n = 0; n < A2X_SELM_N; n++, i = (i + 1) & (A2X_SELM_N - 1)) {
+                unsigned long v = __atomic_load_n(&a2x_selm_tab[i].h, __ATOMIC_ACQUIRE);
+                if (!v) return 0;
+                if (v == h && !strcmp(a2x_selm_tab[i].nm, nm)) {
+                    if (!a2x_selm_tab[i].info[0]) return 0;
+                    memcpy(info, a2x_selm_tab[i].info, 3 * sizeof *info);
+                    return 1;
+                }
+            }
+            return 0;
+        }
+        if ((w & 0xFE000000u) == 0xD6000000u || (w & 0xFC000000u) == 0x94000000u) return 0;
+        if ((w & 0x1Fu) == 8) return 0;
+    }
+    return 0;
+}
 /* same method_list_t reader as add_methods: relative lists (bit 31) hold int32 offsets {name, types, imp} */
+/* cache method lists: flag 0x40000000 = names, 0x20000000 = types, as offsets from the shared selector
+      base (the cache-set glue's __a2x_relsel). Without a glue loaded they read as before. */
+extern unsigned long *g_a2x_relsel_slot;
+static unsigned long a2x_relsel(void) { return g_a2x_relsel_slot ? *g_a2x_relsel_slot : 0; }
+static const char *a2x_ml_types(uint32_t ef, unsigned long e) {
+    int32_t to = *(int32_t *)(e + 4);
+    return ((ef & 0x20000000u) && a2x_relsel()) ? (const char *)(a2x_relsel() + to) : (const char *)(e + 4 + to);
+}
+static const char *a2x_ml_name(uint32_t ef, unsigned long e) {
+    int32_t no = *(int32_t *)e;
+    if ((ef & 0x40000000u) && a2x_relsel()) return (const char *)(a2x_relsel() + no);
+    unsigned long s = e + no;
+    return is_arm(s) ? *(const char *const *)s : 0;
+}
 static void a2x_sret_scan_list(unsigned long ml) {
     if (!ml || !is_arm(ml)) return;
     uint32_t ef = *(uint32_t *)ml, n = *(uint32_t *)(ml + 4), es = ef & 0xFFFC;
     if (!es || n > 65536) return;
     for (uint32_t i = 0; i < n; i++) {
         unsigned long e = ml + 8 + (unsigned long)i * es;
-        if (ef & 0x80000000u) a2x_sret_put(e + 8 + *(int32_t *)(e + 8), (const char *)(e + 4 + *(int32_t *)(e + 4)));
-        else a2x_sret_put(*(unsigned long *)(e + 16), *(const char **)(e + 8));
+        if (ef & 0x80000000u) {
+            unsigned long imp = e + 8 + *(int32_t *)(e + 8);
+            a2x_sret_put(imp, a2x_ml_types(ef, e));
+            const char *nm_ = a2x_ml_name(ef, e);
+            if (nm_) a2x_selm_put(nm_, imp);
+        } else {
+            a2x_sret_put(*(unsigned long *)(e + 16), *(const char **)(e + 8));
+            a2x_selm_put(*(const char *const *)e, *(unsigned long *)(e + 16));
+        }
     }
 }
 /* EVERY class_ro_t THE IMAGE OWNS, NOT ONLY THE CLASSES THE REGISTRATION PATHS HAPPEN TO TOUCH.
@@ -2257,10 +2389,10 @@ int a2x_tramp_sret_probe(unsigned long rsi, unsigned long rdx, unsigned long imp
     unsigned h = (unsigned)(imp >> 2) & (A2X_SRET_N - 1);
     for (unsigned k = 0; k < A2X_SRET_N; k++, h = (h + 1) & (A2X_SRET_N - 1)) {
         unsigned long v = __atomic_load_n(&a2x_sret_tab[h].imp, __ATOMIC_ACQUIRE);
-        if (!v) return 0;
+        if (!v) break;
         if (v == imp) { info[0] = a2x_sret_tab[h].kind; info[1] = a2x_sret_tab[h].size; info[2] = a2x_sret_tab[h].rt; return 1; }
     }
-    return 0;
+    return (rsi || rdx) ? a2x_fwd_sret(imp, info) : 0;
 }
 /* an HFA result goes from v0..v3 into the caller's buffer; a non-HFA one was written through x8 (= the buffer) already */
 void a2x_tramp_sret_store(const unsigned long *info, void *buf, const unsigned char *vs) {
@@ -2270,7 +2402,7 @@ void a2x_tramp_sret_store(const unsigned long *info, void *buf, const unsigned c
     for (int j = 0; j < nh && j < k; j++) memcpy(leaf[j], vs + 16 * j, isd ? 8 : 4);
 }
 
-/* rung 6 (review): __cxa_atexit WITHOUT the callback pool. Cyberpunk makes 109,941 static-destructor registrations
+/* rung 6 ( review): __cxa_atexit WITHOUT the callback pool. Cyberpunk makes 109,941 static-destructor registrations
  *    through at least 3,294 distinct functions (measured off its disassembly); the 2,048-slot trampoline pool would abort
  *    before the first frame. Each registration becomes a heap record {fn, obj} under ONE native handler, which runs the
  *    arm64 destructor through the register-file door. dso passes through untouched (libSystem groups by it, __cxa_finalize). */
@@ -2537,8 +2669,9 @@ static void add_methods(Class cls, unsigned long ml, int replace, IMP *cxx_ctor_
     for (uint32_t i = 0; i < n; i++) {
         unsigned long e = ml + 8 + (unsigned long)i * es; SEL sel; const char *types; unsigned long imp;
         if (ef & 0x80000000u) {
-            int32_t no = *(int32_t *)e, to = *(int32_t *)(e + 4), io = *(int32_t *)(e + 8);
-            sel = *(SEL *)(e + no); types = (const char *)(e + 4 + to); imp = e + 8 + io;
+            int32_t no = *(int32_t *)e, io = *(int32_t *)(e + 8);
+            sel = ((ef & 0x40000000u) && a2x_relsel()) ? sel_registerName(a2x_ml_name(ef, e)) : *(SEL *)(e + no);
+            types = a2x_ml_types(ef, e); imp = e + 8 + io;
         } else {
             sel = sel_registerName(*(const char **)e); types = *(const char **)(e + 8); imp = *(unsigned long *)(e + 16);
         }
@@ -2821,7 +2954,8 @@ static Class mapcls(unsigned long a) {
         if (gCls[i].a == a) { if (gCls[i].pending) a2x_realize_now(&gCls[i]); return gCls[i].n; }
     return (Class)a;
 }
-static int is_arm(unsigned long a) { return a >= __arm_text_base && a < __arm_text_base + (1UL << 32); }   /* inside the image's range */
+/* the whole guest reservation (0x100000000..0x360000000): cache-built sets sit at cache addresses */
+static int is_arm(unsigned long a) { return a >= __arm_text_base && a < 0x360000000UL; }
 unsigned long __arm2x86_mapcls(unsigned long a) { if (!is_arm(a)) return a; return (unsigned long)mapcls(a); }
 static unsigned long a2x_twin_guest_addr(Class c) {
     for (unsigned long i = 0; i < gNCls; i++) if (gCls[i].n == c) return gCls[i].a;
@@ -2979,8 +3113,9 @@ static void a2x_proto_methods(Protocol *pr, unsigned long ml, BOOL req, BOOL ins
     for (uint32_t i = 0; i < n; i++) {
         unsigned long e = ml + 8 + (unsigned long)i * es; const char *name, *types;
         if (ef & 0x80000000u) {
-            int32_t no = *(int32_t *)e, to = *(int32_t *)(e + 4);
-            name = sel_getName(*(SEL *)(e + no)); types = (const char *)(e + 4 + to);
+            int32_t no = *(int32_t *)e;
+            name = ((ef & 0x40000000u) && a2x_relsel()) ? a2x_ml_name(ef, e) : sel_getName(*(SEL *)(e + no));
+            types = a2x_ml_types(ef, e);
         } else { name = *(const char **)e; types = *(const char **)(e + 8); }
         if (name && types) protocol_addMethodDescription(pr, sel_registerName(name), types, req, inst);
     }
@@ -3144,7 +3279,7 @@ void __arm2x86_objc_register(unsigned long cl, unsigned long ncl, unsigned long 
                 Measured: swift::TargetMetadata::isCanonicalStaticallySpecializedGenericMetadata does
                      movq 0x40(%rdi), %rax ; testb $-0x80, (%rax)
                   with NO null check, so instantiating ANY generic over such a class faults at 0. A five-line repro
-                  (`struct Box<T> { var v: T?; let id: Int }`) died, and that is what kept the Dock — and with
+                  (`struct Box<T> { var v: T?; let id: Int }`) died 10/10, and that is what kept the Dock — and with
                   it every AppKit app, because they all register with the Dock — off the macOS 27 desktop.
                 So ask for the guest class's own tail as extraBytes and copy it below, after registration. */
             uint32_t gclsz = 0;

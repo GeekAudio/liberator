@@ -71,7 +71,7 @@ enum ReportQueue {
                 let sourceSHA = hash(raw)
                 if alreadySent(sourceSHA, besides: file) {
                     // an old pending copy of a file whose original is already confirmed is retired, not sent again
-                    if old { try? FileManager.default.moveItem(at: file, to: file.deletingLastPathComponent().appendingPathComponent("confirmed-" + file.lastPathComponent)) }
+                    if old { SoftFail.value("mark the report confirmed") { try FileManager.default.moveItem(at: file, to: file.deletingLastPathComponent().appendingPathComponent("confirmed-" + file.lastPathComponent)) } }
                     continue
                 }
                 let bytes = old ? raw : redact(raw)

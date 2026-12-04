@@ -89,7 +89,7 @@ asm += '''  movq 176(%rsp), %rax
   .cfi_endproc
 '''
 
-# Nothing may be written back over the saved arguments after cb_prepare. A stray `movq %rdi, 0(%rsp)`
+# NOTHING MAY BE WRITTEN BACK OVER THE SAVED ARGUMENTS after cb_prepare. A stray `movq %rdi, 0(%rsp)`
 #    here replaced the saved a0 with a register cb_prepare had already clobbered, so the guest callback got a
 #    garbage first argument — qsort's comparator then dereferenced it and the process took a bus error, with
 #    nothing to say the stub had corrupted its own frame. The block at 0(%rsp)..40(%rsp) is read-only from

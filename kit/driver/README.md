@@ -13,3 +13,9 @@ hands the collection to the kernel at start-up, and the Metal driver with its Vu
 Every file is checked against MANIFEST before anything is touched. A replaced file is kept first under
 `/Library/NullMoth/golden-gate/driver/orig`. It writes one log, `/Library/NullMoth/golden-gate/driver/install.log`.
 It refuses any macOS build but 26B123.
+
+The auxiliary-collection loader runs under the kit's own names: job `com.nullmoth.auxkcload`
+(`/System/Library/LaunchDaemons/com.nullmoth.auxkcload.plist`, which launchd starts early) and program
+`/Library/NullMoth/bringup/auxkcload`. An earlier kit put them on Apple's names (`com.apple.kernelmanagement.auxkcload`,
+`/usr/libexec/auxkcload`); an install removes those two files when, and only when, their content is the kit's own.
+`auxkcload-job.sh` holds the shared logic.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Intel Xe graphics through WhateverXe (setup --xe): runs the setup's real block on fake OpenCore configs with stubbed
-system tools. On adds WhateverXe after Lilu, the WhateverXe AMFIPass build, WhateverGreen off and SIP >= 0x803; off puts
+system tools. On adds WhateverXe after Lilu, AMFIAnchor and its injector, WhateverGreen off and SIP >= 0x803; off puts
 the config back exactly; an unsupported GPU, an old macOS, the NMX Intel test driver or a bad download change nothing."""
 import base64
 import hashlib
@@ -13,13 +13,15 @@ import unittest
 import zipfile
 
 SETUP = pathlib.Path(__file__).resolve().parents[1] / "Resources/nullmoth-setup.sh"
-START, END = 'if [ -n "${XE:-}" ]; then', 'if [ -n "${GPUTEST:-}" ]; then'
+START, END = 'if [ -n "${XE:-}" ]; then', '\n}\n\nmain() {'
 HS, HE = "# Kexts the driver's OpenCore setup needs", "booted_part() {"
 GUID = "7C436110-AB2A-4BBB-A880-FE41995C9F82"
-PINS = {"WhateverXe.kext": "81a1adff562bd7928cbfa6501a3ca625285474421b36ef2051fee56c63a80457",
-        "AMFIPass-Mod.zip": "71f41de42e355d2a83e6f093ef34a5b24d0a9c9a9085830b2317f1b874f56250",
-        "WhateverXe-Graphics.pkg": "f6ec2bdcc4d826d9b5be4858da5f4c1b79cc5872ee93ab0ba9abfc3609e9aa37"}
+PINS = {"WhateverXe.kext": "0d4de812b16fd5cce661383a40db1c064d31fcd612858a04536bd29d9d3773b9",
+        "AMFIAnchor.zip": "7c4f416bf97e599cf9fe85347ad55a3c454e0eb9944a439a1b04ad16e8beb8bd",
+        "AMFIAnchorInjector.plist": "787000ebd869d2654d169098daa6e8dac646caf29b842695833f9d5847e2ec68",
+        "WhateverXe-Graphics.pkg": "70d5045937c3d34dabf6c5b7faf001bec904f6c64b6c1d4d0d350bea62200933"}
 PKG = b"pkg\n"
+INJ = b"<plist>injector</plist>"
 
 
 def kext(name, enabled=True):
@@ -43,7 +45,7 @@ def stub(b, name, body):
 
 
 def run(mode, kexts, folders=("Lilu.kext",), dev="9A49", ver="15.8.1", bootargs="", csr=0x0,
-        loaded="", good=True, t=None, cfg_extra=None):
+        loaded="", good=True, t=None, cfg_extra=None, bad=()):
     s = SETUP.read_text()
     for a in (START, END, HS, HE):
         assert s.count(a) == 1, f"anchor moved in nullmoth-setup.sh: {a}"
@@ -64,10 +66,13 @@ def run(mode, kexts, folders=("Lilu.kext",), dev="9A49", ver="15.8.1", bootargs=
         with open(cfg, "wb") as fh:
             plistlib.dump(c, fh)
     wz, wsha = zipped(t, "wex.zip", "WhateverXe.kext")
-    az, asha = zipped(t, "amfi.zip", "AMFIPass.kext")
+    az, asha = zipped(t, "anchor.zip", "AMFIAnchor-0.1.2-Release/AMFIAnchor.kext")
+    ip = os.path.join(t, "injector.plist")
+    with open(ip, "wb") as fh:
+        fh.write(INJ)
     b = os.path.join(t, "bin"); os.makedirs(b, exist_ok=True)
     stub(b, "curl", f'out=""; url=""; while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift;; http*) url=$1;; esac; shift; done\n'
-                    f'case "$url" in *WhateverXe-0.8.6*) cp "{wz}" "$out";; *AMFIPass*) cp "{az}" "$out";; '
+                    f'case "$url" in *WhateverXe-0.8.7*) cp "{wz}" "$out";; *AMFIAnchor-0.1.2*) cp "{az}" "$out";; *AMFIAnchorInjector*) cp "{ip}" "$out";; '
                     f'*.pkg) echo pkg > "$out";; *) exit 22;; esac')
     stub(b, "sysctl", 'echo GenuineIntel')
     d = dev.lower()
@@ -79,9 +84,10 @@ def run(mode, kexts, folders=("Lilu.kext",), dev="9A49", ver="15.8.1", bootargs=
     stub(b, "installer", f'echo installed > "{t}/installed"')
     stub(b, "pkgutil", f'[ -f "{t}/installed" ] && echo org.b00t0x.WhateverXe.Common; true')
     block = 'KT=""\n' + s[s.index(HS):s.index(HE)] + s[s.index(START):s.index(END)]
-    fake = {"WhateverXe.kext": wsha, "AMFIPass-Mod.zip": asha, "WhateverXe-Graphics.pkg": hashlib.sha256(PKG).hexdigest()}
+    fake = {"WhateverXe.kext": wsha, "AMFIAnchor.zip": asha, "AMFIAnchorInjector.plist": hashlib.sha256(INJ).hexdigest(),
+            "WhateverXe-Graphics.pkg": hashlib.sha256(PKG).hexdigest()}
     for k, real in PINS.items():
-        block = block.replace(real, fake[k] if good else "0" * 64)
+        block = block.replace(real, fake[k] if good and k not in bad else "0" * 64)
     st = os.path.join(t, "state"); os.makedirs(st, exist_ok=True)
     script = (f'C="{cfg}"; B={GUID}; ST="{st}"; XE={mode}\n'
               'has() { plutil -extract "$1" raw -o - "$C" >/dev/null 2>&1; }\n'
@@ -112,8 +118,13 @@ class Xe(unittest.TestCase):
     def test_on_adds_whateverxe_after_lilu_and_turns_whatevergreen_off(self):
         rc, out, c, _ = run("on", list(BASE), folders=("Lilu.kext", "VirtualSMC.kext", "WhateverGreen.kext"), csr=0x0)
         self.assertEqual(rc, 0, out)
-        self.assertEqual(names(c), [("Lilu.kext", True), ("WhateverXe.kext", True), ("AMFIPass.kext", True),
-                                    ("VirtualSMC.kext", True), ("WhateverGreen.kext", False)], out)
+        self.assertEqual(names(c), [("Lilu.kext", True), ("WhateverXe.kext", True), ("AMFIAnchor.kext", True),
+                                    ("AMFIAnchorInjector.kext", True), ("VirtualSMC.kext", True), ("WhateverGreen.kext", False)], out)
+        add = {k["BundlePath"]: k for k in c["Kernel"]["Add"]}
+        self.assertEqual((add["AMFIAnchor.kext"]["ExecutablePath"], add["AMFIAnchor.kext"]["MinKernel"], add["AMFIAnchor.kext"]["MaxKernel"]),
+                         ("Contents/MacOS/AMFIAnchor", "20.0.0", "25.99.99"), out)
+        self.assertEqual((add["AMFIAnchorInjector.kext"]["ExecutablePath"], add["AMFIAnchorInjector.kext"]["MaxKernel"]), ("", "25.99.99"), out)
+        self.assertNotIn("AMFIPass", out, "the AMFIPass modification is gone: AMFI stays on and AMFIAnchor trusts the CA")
         self.assertEqual(csr(c) & 0x803, 0x803, out)
         self.assertEqual(c["NVRAM"]["Add"][GUID]["boot-args"].split(), ["-allow3d", "-disablegfxfirmware"], out)
         self.assertIn("restart", out)
@@ -135,19 +146,44 @@ class Xe(unittest.TestCase):
         self.assertEqual(names(c), [(k["BundlePath"], k["Enabled"]) for k in before], out)
         self.assertEqual(csr(c), 0x0A43, out)
         self.assertFalse(os.path.exists(os.path.join(t, "EFI/OC/Kexts/WhateverXe.kext")), out)
-        self.assertFalse(os.path.exists(os.path.join(t, "EFI/OC/Kexts/AMFIPass.kext")), out)
+        for gone in ("AMFIAnchor.kext", "AMFIAnchorInjector.kext", "AMFIPass.kext"):
+            self.assertFalse(os.path.exists(os.path.join(t, "EFI/OC/Kexts", gone)), gone + "\n" + out)
 
-    def test_an_existing_amfipass_is_kept_aside_and_comes_back(self):
+    def test_an_existing_amfipass_is_left_alone_after_on_and_off(self):
         start = [kext("Lilu.kext"), kext("AMFIPass.kext")]
         rc, out, c, t = run("on", start, folders=("Lilu.kext", "AMFIPass.kext"), csr=0x0A43)
         self.assertEqual(rc, 0, out)
-        self.assertIn("AMFIPass.kext.nullmoth-xe", out)
+        self.assertEqual([n for n, _ in names(c)], ["Lilu.kext", "WhateverXe.kext", "AMFIAnchor.kext", "AMFIAnchorInjector.kext", "AMFIPass.kext"], out)
+        self.assertNotIn("AMFIPass.kext.nullmoth-xe", out)
         rc, out, c, _ = run("off", None, t=t)
         self.assertEqual(rc, 0, out)
         self.assertEqual(names(c), [("Lilu.kext", True), ("AMFIPass.kext", True)], out)
         with open(os.path.join(t, "EFI/OC/Kexts/AMFIPass.kext/Contents/Info.plist")) as fh:
-            info = fh.read()
-        self.assertIn("AMFIPass.kext", info, "the user's own AMFIPass must be the one back in place")
+            self.assertIn("AMFIPass.kext", fh.read(), "the user's own AMFIPass is untouched")
+
+    def test_an_anchor_entry_the_user_already_has_is_enabled_then_switched_back_off(self):
+        start = [kext("Lilu.kext"), kext("AMFIAnchor.kext", False), kext("AMFIAnchorInjector.kext", False)]
+        rc, out, c, t = run("on", start, folders=("Lilu.kext", "AMFIAnchor.kext", "AMFIAnchorInjector.kext"), csr=0x0A43)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(names(c), [("Lilu.kext", True), ("WhateverXe.kext", True), ("AMFIAnchor.kext", True), ("AMFIAnchorInjector.kext", True)], out)
+        rc, out, c, _ = run("off", None, t=t)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(names(c), [("Lilu.kext", True), ("AMFIAnchor.kext", False), ("AMFIAnchorInjector.kext", False)], out)
+        self.assertTrue(os.path.isdir(os.path.join(t, "EFI/OC/Kexts/AMFIAnchor.kext")), "a kext the user put there stays")
+
+    def test_a_wrong_anchor_or_injector_hash_changes_nothing(self):
+        for bad, what in (("AMFIAnchor.zip", "AMFIAnchor.zip"), ("AMFIAnchorInjector.plist", "AMFIAnchorInjector.plist")):
+            rc, out, c, t = run("on", list(BASE), folders=("Lilu.kext",), bad=(bad,))
+            self.assertEqual(rc, 3, out)
+            self.assertIn("SHA-256", out)
+            self.assertIn(what, out)
+            self.assertEqual(names(c), [(k["BundlePath"], k["Enabled"]) for k in BASE], out)
+            self.assertFalse(os.path.exists(os.path.join(t, "EFI/OC/Kexts/AMFIAnchor.kext")), "nothing was copied before the check")
+
+    def test_the_old_modified_amfipass_is_not_fetched_any_more(self):
+        block = SETUP.read_text().split(START)[1].split(END)[0]
+        self.assertNotIn("AMFIPass-v1.4.1-Mod", block)
+        self.assertIn("AMFIAnchor-0.1.2-Release.zip", block)
 
     def test_sip_set_higher_by_the_nvidia_driver_is_left_alone(self):
         rc, out, c, _ = run("on", list(BASE), folders=("Lilu.kext",), csr=0x0A43)
@@ -156,7 +192,7 @@ class Xe(unittest.TestCase):
         self.assertNotIn("csr-active-config", out)
 
     def test_second_run_with_whateverxe_loaded_installs_the_graphics_package(self):
-        rc, out, c, t = run("on", list(BASE), folders=("Lilu.kext",), loaded="org.b00t0x.WhateverXe (0.8.6) X")
+        rc, out, c, t = run("on", list(BASE), folders=("Lilu.kext",), loaded="org.b00t0x.WhateverXe (0.8.7) X")
         self.assertEqual(rc, 0, out)
         self.assertTrue(os.path.exists(os.path.join(t, "installed")), out)
         self.assertNotIn(("WhateverXe.kext", True), names(c), "the package step does not touch the config")

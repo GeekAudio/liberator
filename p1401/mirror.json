@@ -540,19 +540,15 @@
    "sha256": "36e333826c550147bebb23673e6abd1a16eb37c9e7a66b608fa7b348ce8d9f55",
    "size": 8732
   },
-  "https://github.com/watchthelight-labs/LegionCbmrFix/releases/download/1.0.0/LegionCbmrFix-1.0.0.zip": {
+  "https://github.com/watchthelight-labs/WTLLegionCbmrFix/releases/download/1.0.0/LegionCbmrFix-1.0.0.zip": {
    "sha256": "52f7217896ca72c74a2527f5e5943939dda99a3b46bba4651bc05cd135255ec9",
    "size": 961
   },
-  "https://github.com/watchthelight-labs/LegionCpuPower/releases/download/0.3.3/LegionCpuPower-0.3.3.zip": {
+  "https://github.com/watchthelight-labs/WTLLegionCpuPower/releases/download/0.3.3/LegionCpuPower-0.3.3.zip": {
    "sha256": "441a25bd349395954208c60e6577494987f5f4f4aede4a8a20681d28302bc813",
    "size": 75086
   },
-  "https://github.com/watchthelight-labs/LegionI2CArrowLake/releases/download/1.1.0/LegionI2CArrowLake-1.1.0.zip": {
-   "sha256": "41cae11bbd5e12a6a9949bb5a3320fca6ee74b3fceaa2ae728a28070b55ef6ea",
-   "size": 2341
-  },
-  "https://github.com/watchthelight-labs/LegionITEKbdFix/releases/download/1.0.0/LegionITEKbdFix-1.0.0.zip": {
+  "https://github.com/watchthelight-labs/WTLLegionITEKbdFix/releases/download/1.0.0/LegionITEKbdFix-1.0.0.zip": {
    "sha256": "3624df9a1b5da807213761cbc5cb9b5b54398bd7c12adf2116f2a73911af8645",
    "size": 2147
   },

@@ -43,8 +43,49 @@ while [ $# -gt 0 ]; do case "$1" in
   --kmutil) KMUTIL=${2:-}; shift;; --vendors) VENDORS=${2:-}; shift;; --fw-from) FWFROM=${2:-}; shift;; --no-fetch) NOFETCH=1;;
   # test-hook-end
   *) echo "STOP unknown option $1"; exit 2;; esac; shift; done
+# >>> common.sh kitsay
 say() { echo "  $*"; }
 die() { echo "STOP $*"; exit 1; }
+# <<< common.sh kitsay
+# >>> common.sh kcset
+# The auxiliary kernel collection is ONE file shared by every NullMoth package (driver, igpu, apple). A package that links
+# it from only its own extensions drops the ones an earlier package placed there, so each links the union. Before it
+# writes anything it also refuses a union in which two different bundles define the same OSMetaClass: kmutil links such a
+# collection without complaint and the kernel refuses it at start.
+KC_NM=${KC_NM:-/usr/bin/nm}
+KC_PB=/usr/libexec/PlistBuddy
+kc_bundle_id() { "$KC_PB" -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist" 2>/dev/null; }
+# kc_installed_kexts <data volume, or empty for the running system> <this package: driver|igpu|apple>: the extensions the
+# OTHER packages placed in /Library/Extensions and that are still there, one folder per line
+kc_installed_kexts() {
+  local d=${1%/} me=$2 n st k
+  for n in driver igpu apple; do
+    [ "$n" = "$me" ] && continue
+    st="$d/Library/NullMoth/golden-gate/$n/added.list"; [ -f "$st" ] || continue
+    sed -E -n 's#^(D:)?(/Library/Extensions/[^/]+\.kext)(/.*)?$#\2#p' "$st"
+  done | sort -u | while IFS= read -r k; do [ -d "$d$k" ] && printf '%s\n' "$d$k"; done
+  return 0
+}
+# kc_classes <extension folder>: the OSMetaClass names its executable defines (the __ZN<n><Name>10gMetaClassE symbols)
+kc_classes() {
+  local exe
+  exe=$("$KC_PB" -c 'Print :CFBundleExecutable' "$1/Contents/Info.plist" 2>/dev/null) || return 0
+  [ -f "$1/Contents/MacOS/$exe" ] || return 0
+  { "$KC_NM" -gU -arch x86_64 "$1/Contents/MacOS/$exe" 2>/dev/null || "$KC_NM" -gU "$1/Contents/MacOS/$exe" 2>/dev/null; } \
+    | sed -E -n 's/^.* [A-Za-z] __ZN[0-9]+(.*)10gMetaClassE$/\1/p' | sort -u
+}
+# kc_clash_gate: extension folders on stdin, one per line. Prints one line per class that two different bundle ids define
+# and returns 1; the same bundle id twice (one extension in two places) is not a clash.
+kc_clash_gate() {
+  local k id c
+  while IFS= read -r k; do
+    [ -d "$k" ] || continue; id=$(kc_bundle_id "$k"); [ -n "$id" ] || continue
+    kc_classes "$k" | while IFS= read -r c; do printf '%s\t%s\t%s\n' "$c" "$id" "${k##*/}"; done
+  done | sort -u | awk -F'\t' '{ if (($1 in id) && id[$1] != $2) { print nm[$1] " (" id[$1] ") and " $3 " (" $2 ") both define the class " $1; bad = 1 } else { id[$1] = $2; nm[$1] = $3 } } END { exit bad }'
+}
+# <<< common.sh kcset
+# The AuxKC loader and its job under the kit's own names; the earlier Apple-named ones are removed by content.
+. "$HERE/../driver/auxkcload-job.sh" || die "driver/auxkcload-job.sh is missing next to this folder"
 
 [ -n "$SYS" ] && [ -d "$SYS/System/Library" ] || die "--system must name the mounted macOS 27 system volume"
 [ -n "$DATA" ] && [ -d "$DATA" ] || die "--data must name the mounted macOS 27 data volume"
@@ -72,12 +113,29 @@ if [ "$MODE" = "--uninstall" ]; then
     case "$r" in S:*) k="$KEPT/S${r#S:}";; *) k="$KEPT/D${r#D:}";; esac
     if [ -e "$k" ]; then mkdir -p "${f%/*}" && mv "$k" "$f" && say "put back $f"; fi
   done < "$ADDED"
-  rm -f "$ADDED"; echo "RESULT ok"; exit 0
+  rm -f "$ADDED"
+  # The collection is one file for every package: with another package's extensions still installed it is linked again
+  # from them, and not left as the copy that was in place before this package.
+  OTHERS=$(kc_installed_kexts "$DATA" igpu)
+  if [ -n "$OTHERS" ]; then
+    RW=$(mktemp -d -t gg-igpu-rm) && mkdir "$RW/repo" && rids=""
+    while IFS= read -r k; do cp -RX "$k" "$RW/repo/" && rids="$rids -b $(kc_bundle_id "$k")"; done <<< "$OTHERS"
+    # shellcheck disable=SC2086
+    if "$KMUTIL" create -n aux --allow-missing-kdk --kernel "$KERNEL" -B "$BOOTKC" -S "$SYSKC" --repository "$RW/repo" --explicit-only $rids -A "$RW/aux.kc" > "$RW/kmutil.log" 2>&1 \
+       && [ -f "$RW/aux.kc" ] && cp -X "$RW/aux.kc" "$AUX.gg-new" && chmod 744 "$AUX.gg-new" && mv -f "$AUX.gg-new" "$AUX"; then
+      say "relinked the collection for the extensions of the other packages"
+    else
+      echo "NOTE could not relink the collection for the other packages' extensions ($(printf '%s' "$OTHERS" | tr '\n' ' ')); the one in place is from before this package. Install one of those packages again to rebuild it"
+    fi
+    rm -rf "$RW"
+  fi
+  echo "RESULT ok"; exit 0
 fi
 
 echo "STEP the payload"
 [ -f "$MAN" ] && [ -d "$P" ] && [ -f "$FWMAN" ] || die "the payload is incomplete (MANIFEST, payload/, gpu-firmware.txt)"
 bad=0; n=0
+# shellcheck disable=SC2034 # assigned on purpose (a read field that is skipped, or a value kept for the log)
 while read -r kind mode sum path; do
   case "$kind" in F) ;; *) continue;; esac
   n=$((n + 1))
@@ -126,6 +184,14 @@ NL='
 KEXTS="$P/Library/Extensions/NMXGPU.kext$NL"; IDS="com.nullmoth.NMXGPU"
 [ "$ACCEL" = 1 ] && { KEXTS="$KEXTS$P/Library/Extensions/NMXAccel.kext$NL"; IDS="$IDS com.nullmoth.NMXAccel"; }
 [ -d "$AUDIO" ] && { KEXTS="$KEXTS$AUDIO$NL"; IDS="$IDS com.nullmoth.NMXAudio"; }
+# The collection is one file for every NullMoth package: the extensions an earlier package placed stay in it, and the
+# union is refused before anything is written when two bundles define the same OSMetaClass.
+while IFS= read -r k; do [ -n "$k" ] || continue
+  case "$KEXTS" in *"/${k##*/}$NL"*) continue;; esac
+  id=$(kc_bundle_id "$k"); [ -n "$id" ] || continue
+  KEXTS="$KEXTS$k$NL"; IDS="$IDS $id"; say "kept in the collection from an earlier package: ${k##*/}"
+done <<< "$(kc_installed_kexts "$DATA" igpu)"
+clash=$(printf '%s' "$KEXTS" | kc_clash_gate) || die "two extensions in the collection define the same class, and the kernel would refuse it at start: $clash. Nothing was changed"
 
 if [ "$MODE" != "--apply" ]; then
   say "dry run: would place the firmware, $(echo $IDS | wc -w | tr -d ' ') extensions ($IDS) linked into $AUX$([ "$ACCEL" = 1 ] && echo ", the Vulkan drivers"), and the graphics path (test)"
@@ -138,6 +204,27 @@ trap 'rm -rf "$WORK"' EXIT
 echo "STEP the GPU firmware"
 printf '%s\n' "$FWLIST" > "$WORK/fw.list"
 mkdir "$WORK/fw"
+# >>> common.sh fetch
+# fetch URL DEST [SHA256] [MAX_SECONDS]: download to DEST.part with a connect timeout and an overall time limit
+# (default 300 s), check the SHA-256 when one is given, then move it to DEST. A failed or mismatching download leaves
+# no DEST and no DEST.part. Returns 0 only for a complete, verified file.
+fetch() {
+  local url=$1 dest=$2 want=${3:-} max=${4:-300} got
+  rm -f "$dest.part"
+  curl -fsSL --retry 4 --retry-delay 3 --connect-timeout 15 --max-time "$max" -o "$dest.part" "$url" || { rm -f "$dest.part"; return 1; }
+  if [ -n "$want" ]; then
+    got=$(shasum -a 256 "$dest.part" | cut -d' ' -f1)
+    [ "$got" = "$want" ] || { rm -f "$dest.part"; return 1; }
+  fi
+  mv -f "$dest.part" "$dest"
+}
+# fetch_any DEST SHA256 URL...: the first URL that gives a complete, verified file wins (a mirror fallback).
+fetch_any() {
+  local dest=$1 want=$2 u; shift 2
+  for u in "$@"; do fetch "$u" "$dest" "$want" && return 0; done
+  return 1
+}
+# <<< common.sh fetch
 fill_from() {   # $1 = a folder laid out like linux-firmware: copy the listed files that are there
   awk '{print $2}' "$WORK/fw.list" | while IFS= read -r p; do
     [ -f "$1/$p" ] && [ ! -f "$WORK/fw/$p" ] && mkdir -p "$(dirname "$WORK/fw/$p")" && cp -X "$1/$p" "$WORK/fw/$p"; done; return 0; }
@@ -149,8 +236,9 @@ if [ "$NOFETCH" = 0 ]; then
   if [ -s "$WORK/fw.need" ]; then
     say "fetching $(wc -l < "$WORK/fw.need" | tr -d ' ') files"
     while IFS= read -r p; do mkdir -p "$(dirname "$WORK/fw/$p")"
-      curl -fsL --retry 5 --retry-delay 2 -o "$WORK/fw/$p" "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$COMMIT/$p" ||
-        curl -fsSL --retry 5 --retry-delay 2 -o "$WORK/fw/$p" "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/$p?id=$COMMIT" ||
+      fetch_any "$WORK/fw/$p" "$(awk -v f="$p" '$2==f{print $1; exit}' "$WORK/fw.list")" \
+        "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$COMMIT/$p" \
+        "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/$p?id=$COMMIT" ||
         { rm -f "$WORK/fw/$p"; echo "  could not fetch $p"; }
     done < "$WORK/fw.need"
   fi
@@ -198,11 +286,16 @@ put() {   # $1 = source (file or folder), $2 = destination, $3 = mode for a file
   rm -rf "$2" && mv -f "$2.gg-new" "$2" || die "could not place $2"
   rec "$2"
 }
+
+main() {
 put "$WORK/fw" "$FW" 755
 while IFS= read -r k; do [ -n "$k" ] || continue; case "$k" in "$P"/*) put "$k" "$DATA/Library/Extensions/${k##*/}" 755;; esac; done <<< "$KEXTS"
 put "$WORK/aux.kc" "$AUX" 744
-put "$LOADER" "$SYS/usr/libexec/auxkcload" 755
-put "$LJOB" "$SYS/System/Library/LaunchDaemons/com.apple.kernelmanagement.auxkcload.plist" 644
+# $LJOB (the package's Apple-labelled job file) is not used: the job is written here under the kit's own label.
+put "$LOADER" "$DATA$(aux_bin_path)" 755
+/usr/bin/codesign --force --sign - --identifier "$(aux_label)" "$DATA$(aux_bin_path)" >/dev/null 2>&1 || say "note: the loader could not be re-signed under its own name"
+aux_job_text > "$WORK/auxkcload.plist" && put "$WORK/auxkcload.plist" "$SYS$(aux_job_path)" 644
+aux_retire_old "$SYS" 1
 if [ "$ACCEL" = 1 ]; then
   for f in "$P"/Library/GPUBundles/nvmtl/*; do put "$f" "$DATA/Library/GPUBundles/nvmtl/${f##*/}" 755; done
   DB="$PAYLOAD/../driver/payload/Library/GPUBundles/NVMTLDriver.bundle"
@@ -213,3 +306,5 @@ SKIP="$DATA/Library/NullMoth/bringup/explicit-load.skip"
 printf 'test\n' > "$WORK/gp" && put "$WORK/gp" "$PATHFILE" 644
 say "placed: firmware, $(printf '%s' "$KEXTS" | grep -c .) extensions, the collection, its loader and launch job$([ "$ACCEL" = 1 ] && echo ", the Vulkan drivers and the Metal plugin"), and the graphics path (test)"
 echo "RESULT ok"
+}
+main "$@"

@@ -1,5 +1,24 @@
 # Changelog
 
+## Liberator Beta 8
+- Version 0.8.0, built for its own kit (release tag v3.0.0-beta.8).
+- The kit carries no file of Apple's. The DriverKit cache is fetched from Apple's own macOS 27 restore image on your Mac and rebuilt there, and PCs use NullMoth's own real-time clock driver (NMXRTC) in place of AppleRTC. A macOS 27 setup that already starts with AppleRTC keeps it.
+- PCs no longer sit at a blank screen for about four minutes at start-up while VirtualSMC waits for a clock driver (NMXRTC now presents itself the way VirtualSMC expects).
+- Older Broadcom Wi-Fi on macOS 27 (BCM4360, BCM43602 and BCM4350, the cards OpenCore Legacy Patcher drives on macOS 26): Liberator makes renamed copies of your Mac's own macOS 26 Wi-Fi drivers so they load beside macOS 27's own. Their machine code is not changed.
+- Intel Macs on macOS 27 get a CPU speed driver of their own (A2XCPUPM): the cores step down when idle and rest in deep C-states. It stands aside on AMD processors, on processors with Hardware P-states, and wherever XCPM or Apple's own CPU driver runs.
+- Spotlight finds apps and files on macOS 27. Its permission check answered "allowed", but the answer was misread and every result was dropped.
+- Find My's agents no longer crash and restart every few seconds, and their memory settles after start-up.
+- Freeform opens and stays open.
+- Weather, and other apps that use compressed ASTC textures, draw on graphics cards that have no ASTC support.
+- Mac Pro (2013) graphics on macOS 27: glass effects no longer flicker, on the desktop or the lock screen, icon and widget edges draw cleanly, and the desktop is drawn on the GPU everywhere.
+- Wi-Fi on Macs: the network list fills in and the saved network joins at start-up, even when the Wi-Fi driver comes up after the system first asks for it.
+- About This Mac names your Mac, and the push-notification service starts.
+- Generative search is turned off on Intel processors, where Apple's framework refuses to run and kept crashing.
+- A macOS 27 start that never reaches the login window now restarts on its own after 5 minutes and keeps the name of the driver it was waiting on, so the next report says what hung. `a2x_hangwd=0` turns this off; `a2x_hangwd=<seconds>` changes the wait.
+- PCs without an NVIDIA card are no longer held at a black screen and restarted twice at their first start.
+- Start reports: a start where the window server came up is counted as healthy; log files are no longer counted as stops; reports name the display adapters' PCI ids and carry the kernel's messages when the system log has none.
+- The audio driver (NMXAudio) and the GPU driver load together: each has its own interrupt class.
+
 ## Liberator Beta 7
 - Version 0.7.0, built for its own kit (release tag v3.0.0-beta.7).
 - Setup from Recovery no longer turns on automatic login: the login window appears as on any Mac. `--autologin` turns it on for those who want it.

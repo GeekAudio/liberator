@@ -16,6 +16,7 @@
 #include <sys/sysctl.h>
 #include <sys/errno.h>
 #include <i386/cpuid.h>
+#include "a2x_product.h"
 
 extern "C" int a2x_ident_start(void);
 
@@ -327,6 +328,43 @@ static bool a2x_hex(const char *t, uint64_t *out)
 	*out = v; return true;
 }
 
+/* IODeviceTree:/product: fills it for daemons that read ProductType ("sub-product-type") and for About This Mac
+ * ("product-name"). An outside tester saw apsd abort without it on their route; on a real PC on 27.2 apsd ran fine
+ * without it, so this is a precaution, not a measured fix. Filled from the identity just set
+ * (a2x_product.h); an existing node gets the properties, a missing one is made, as /chosen/iBoot is. */
+static void
+a2x_publish_product(const char *model, const char *soc)
+{
+	struct a2x_product_kv kv[A2X_PRODUCT_MAX];
+	char nm[A2X_PRODUCT_VAL];
+	memset(nm, 0, sizeof nm);
+	if (!PE_parse_boot_argn("a2xproductname", nm, sizeof nm)) nm[0] = 0;
+	int n = a2x_product_props(model, a2x_target_name, soc, nm[0] ? nm : NULL, kv, A2X_PRODUCT_MAX);
+	if (n <= 0) { IOLog("a2x-ident: /product not published (no usable model)\n"); return; }
+	IORegistryEntry *root = IORegistryEntry::fromPath("/", gIODTPlane);
+	if (!root) { IOLog("a2x-ident: no device tree root, /product not published\n"); return; }
+	IORegistryEntry *node = IORegistryEntry::fromPath("/product", gIODTPlane);
+	if (node) {
+		for (int i = 0; i < n; i++)
+			node->setProperty(kv[i].key, (void *)kv[i].val, (unsigned int)(strlen(kv[i].val) + 1));
+		IOLog("a2x-ident: /product filled (%d properties)\n", n);
+		node->release();
+	} else if ((node = new IORegistryEntry) != NULL) {
+		OSDictionary *d = OSDictionary::withCapacity((unsigned int)n);
+		if (d) {
+			for (int i = 0; i < n; i++)
+				if (OSData *v = OSData::withBytes(kv[i].val, (unsigned int)(strlen(kv[i].val) + 1))) { d->setObject(kv[i].key, v); v->release(); }
+			if (node->init(d)) {
+				node->setName("product");
+				IOLog("a2x-ident: /product created (%d properties) attach=%d\n", n, node->attachToParent(root, gIODTPlane));
+			}
+			d->release();
+		}
+		node->release();
+	}
+	root->release();
+}
+
 static int
 a2x_identity(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
 {
@@ -360,6 +398,7 @@ a2x_identity(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int
 	pe->setProperty("model", (void *)f[0], (unsigned int)(lm + 1));
 	if (OSString *sn = OSString::withCString(f[1])) { pe->setProperty("IOPlatformSerialNumber", sn); sn->release(); }
 	dt->setProperty("model", (void *)f[0], (unsigned int)(lm + 1));
+	a2x_publish_product(f[0], f[4]);
 	uint32_t chip32 = (uint32_t)chip;
 	ch->setProperty("chip-id", &chip32, sizeof chip32);
 	ch->setProperty("unique-chip-id", &ecid, sizeof ecid);

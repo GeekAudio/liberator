@@ -3,6 +3,8 @@
 A user report: the user turned Intel VMD off in the firmware and the next Build still stopped on "the reported Intel VMD
 controller" - the report it read was the one from before the restart. A firmware change needs a restart, so a report
 older than the boot is the signal: the engine refuses it with the two times, and the app re-runs Check this PC."""
+import sys as _sys, os as _os
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import os
 import tempfile
 import time
@@ -52,11 +54,12 @@ class StaleReport(unittest.TestCase):
 
     def test_the_build_checks_before_reading_the_report(self):
         source = (ROOT / 'p1401/engine.py').read_text()
-        build = source[source.index('def build('):]
-        self.assertLess(build.index('stale_scan_message(report_path)'), build.index('open(report_path, "rb")'))
+        read = source[source.index('def _read_report('):source.index('def _finish_efi(')]  # build() calls it first inside `with h:`
+        self.assertLess(read.index('stale_scan_message(report_path)'), read.index('open(report_path, "rb")'))
+        self.assertIn('_read_report(report_path, acpi_dir, res)', source[source.index('def build('):])
 
     def test_the_app_rechecks_a_pc_that_restarted_since_its_scan(self):
-        form = (ROOT / 'windows/App/MainForm.cs').read_text()
+        form = __import__("winsrc").main_form()
         step = form[form.index('bool rechecking = page == 1 && scanned && ScanEvidence.OlderThanThisBoot(scanDir)'):form.index('"p1401.scan "')]
         self.assertIn('if (rechecking) scanned = built = false;', step)
         self.assertIn('restarted since it was checked; checking it again', step)

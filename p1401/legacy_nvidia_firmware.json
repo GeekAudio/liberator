@@ -1,0 +1,695 @@
+{
+ "chips": {
+  "gk20a": [
+   {
+    "bytes": 1920,
+    "path": "nvidia/gk20a/fecs_data.bin",
+    "sha256": "a1a383cf91b5893328d99fff7b5a6dbf2d55763c002824d0990d611503276c5e"
+   },
+   {
+    "bytes": 15356,
+    "path": "nvidia/gk20a/fecs_inst.bin",
+    "sha256": "5f75f4cf6f806e280678a6a1abdb511cf91064ed31a018b15d0c9ef104328f8f"
+   },
+   {
+    "bytes": 1800,
+    "path": "nvidia/gk20a/gpccs_data.bin",
+    "sha256": "2b38205c1b188454028cdf5dbb0d4dd08e53cc47fa40e93223fb86f99c3d4918"
+   },
+   {
+    "bytes": 8171,
+    "path": "nvidia/gk20a/gpccs_inst.bin",
+    "sha256": "69e88f65d33c34db0f5b0f6b9edd3e2d666be8a9a7fc059751d7a7d1a9ccff56"
+   },
+   {
+    "bytes": 6696,
+    "path": "nvidia/gk20a/sw_bundle_init.bin",
+    "sha256": "0403f73727b523bbbfe9cda9349ebfccfa8089e2975e3092c0263227565d055f"
+   },
+   {
+    "bytes": 4464,
+    "path": "nvidia/gk20a/sw_ctx.bin",
+    "sha256": "7c8fc16631fe2ecde8aa5e09e1c9d4fcd78628a771f0520c592469d9690798a9"
+   },
+   {
+    "bytes": 10304,
+    "path": "nvidia/gk20a/sw_method_init.bin",
+    "sha256": "f7d2f2e92055c56a0a6b582de727562eb43d512ebf2d95d4ac374676dacd3259"
+   },
+   {
+    "bytes": 1360,
+    "path": "nvidia/gk20a/sw_nonctx.bin",
+    "sha256": "8d190e7c8ddbd3e756ad6ef6014b86d65070b9930eaa8de8249d154d1b893f40"
+   }
+  ],
+  "gm200": [
+   {
+    "bytes": 832,
+    "path": "nvidia/gm200/acr/bl.bin",
+    "sha256": "5b6abc625aefb3cd2a8617d87f1a8308e98fcfc1dfffe0857d77a5185dd45965"
+   },
+   {
+    "bytes": 10144,
+    "path": "nvidia/gm200/acr/ucode_load.bin",
+    "sha256": "c8259b7db94acf8c01df1a282fd73d9bdfadce70ae9e27c9b17d5d1ddb901a64"
+   },
+   {
+    "bytes": 1440,
+    "path": "nvidia/gm200/acr/ucode_unload.bin",
+    "sha256": "5109fe637e33e8c6d76a5f4bf93ef4f73e7ea5ba942ee15a934773b8d073576f"
+   },
+   {
+    "bytes": 576,
+    "path": "nvidia/gm200/gr/fecs_bl.bin",
+    "sha256": "58a14906a9ad69a141ea417481a9464928aa0e56cff98a35753d712a91029ac7"
+   },
+   {
+    "bytes": 1968,
+    "path": "nvidia/gm200/gr/fecs_data.bin",
+    "sha256": "f0119aa688bff0a64334e34d015bea9ddd3a5a5cabd6877c9596ef74dd15d777"
+   },
+   {
+    "bytes": 16271,
+    "path": "nvidia/gm200/gr/fecs_inst.bin",
+    "sha256": "674bdbcf56f011820838ff334688fb8a027aef6ca18371ac382d205491954ef8"
+   },
+   {
+    "bytes": 76,
+    "path": "nvidia/gm200/gr/fecs_sig.bin",
+    "sha256": "fbb04dc17a67cfaee440130105fcabd3983e3f8562e8064155577f36d22c325b"
+   },
+   {
+    "bytes": 576,
+    "path": "nvidia/gm200/gr/gpccs_bl.bin",
+    "sha256": "af1d42219e8184c10ab89fcd93607b36b2240c9c56e239ec797946890c8064c2"
+   },
+   {
+    "bytes": 2056,
+    "path": "nvidia/gm200/gr/gpccs_data.bin",
+    "sha256": "08fa664897c6615f504905613b4797d3a22372ce668587cdccbb7ee947c6a64b"
+   },
+   {
+    "bytes": 9768,
+    "path": "nvidia/gm200/gr/gpccs_inst.bin",
+    "sha256": "2dc59a73d9e5551c69b9c1e6e305de3e6fc701f2d9b92a710be416a54da591b7"
+   },
+   {
+    "bytes": 76,
+    "path": "nvidia/gm200/gr/gpccs_sig.bin",
+    "sha256": "5565560b0729dd3b4af0dbd03b85394ae2836e91fc87120deed278e49e4cb572"
+   },
+   {
+    "bytes": 7616,
+    "path": "nvidia/gm200/gr/sw_bundle_init.bin",
+    "sha256": "b5732f4e412384f411d3d7e5ec1fcbcc95b93b68957cecf6e351bb6a62675df0"
+   },
+   {
+    "bytes": 5592,
+    "path": "nvidia/gm200/gr/sw_ctx.bin",
+    "sha256": "bf11e39dfc6b516319bf8834ae74619b89f86993b629b32e372f2d37101fa3a1"
+   },
+   {
+    "bytes": 10800,
+    "path": "nvidia/gm200/gr/sw_method_init.bin",
+    "sha256": "6372e2f6f547d7bd086beb066ce46ac379795f95c38eeeedd9e13c7b32515b24"
+   },
+   {
+    "bytes": 1440,
+    "path": "nvidia/gm200/gr/sw_nonctx.bin",
+    "sha256": "bd9bd74512a6e4e6c255575c059b85e09635f6a4e9033458d5515899fb63b277"
+   }
+  ],
+  "gm204": [
+   {
+    "bytes": 1968,
+    "path": "nvidia/gm204/gr/fecs_data.bin",
+    "sha256": "b5794424052f550b701f583c5ac346989eb08359fc17d27169f58203122f44ce"
+   },
+   {
+    "bytes": 76,
+    "path": "nvidia/gm204/gr/fecs_sig.bin",
+    "sha256": "1a0b352932e485f6feff6b78a2bda44a35e13163c260d1ac52f74ec427cd294b"
+   },
+   {
+    "bytes": 2056,
+    "path": "nvidia/gm204/gr/gpccs_data.bin",
+    "sha256": "33f944b5f2d190ea86f9974fd248328608bb12e981c5844ea909c4cfecbea954"
+   },
+   {
+    "bytes": 76,
+    "path": "nvidia/gm204/gr/gpccs_sig.bin",
+    "sha256": "4317101b143f147d431b5267039dd47b72523db21d35d699cc32810e5b156fae"
+   }
+  ],
+  "gm206": [
+   {
+    "bytes": 10144,
+    "path": "nvidia/gm206/acr/ucode_load.bin",
+    "sha256": "2621ad9ea92995814e0327365b3ffeb367433da4c9b1fc0c4c14f93e58915792"
+   },
+   {
+    "bytes": 1440,
+    "path": "nvidia/gm206/acr/ucode_unload.bin",
+    "sha256": "e716e6479860a94e746420b26c26eb7486c87898d36a1c882211191e116315a7"
+   },
+   {
+    "bytes": 1968,
+    "path": "nvidia/gm206/gr/fecs_data.bin",
+    "sha256": "47d32161bd243261be59a7ebbe184681f6d0f7d43b62fba60559d90dc83c4061"
+   },
+   {
+    "bytes": 76,
+    "path": "nvidia/gm206/gr/fecs_sig.bin",
+    "sha256": "2845a954e261632b1b1593263e7ce44ed3bd3404dbe12a6043dec8930135c28f"
+   },
+   {
+    "bytes": 2056,
+    "path": "nvidia/gm206/gr/gpccs_data.bin",
+    "sha256": "e665c3469164e179ea791bfb5e25261830054ccd12616481b627e731045088ca"
+   },
+   {
+    "bytes": 76,
+    "path": "nvidia/gm206/gr/gpccs_sig.bin",
+    "sha256": "07f6fe18cf0313ec6064e3f1712fc180a208c5f1712fc754c9b5635340aee9f2"
+   }
+  ],
+  "gm20b": [
+   {
+    "bytes": 832,
+    "path": "nvidia/gm20b/acr/bl.bin",
+    "sha256": "a7d1cfe19e108ffc54c3d4e69242b64a1e2211112b8fac660feb2c400a72a56e"
+   },
+   {
+    "bytes": 18592,
+    "path": "nvidia/gm20b/acr/ucode_load.bin",
+    "sha256": "b3e365b0deddaf81bd8a8ad446f0dac2a74de61c786c8170d2959568fe9fc292"
+   },
+   {
+    "bytes": 576,
+    "path": "nvidia/gm20b/gr/fecs_bl.bin",
+    "sha256": "75a1f6ee5a3fd9c19d2d6d9d992af7926c2569a35edc963f0188b2b633a5b823"
+   },
+   {
+    "bytes": 1964,
+    "path": "nvidia/gm20b/gr/fecs_data.bin",
+    "sha256": "5a9f9181df2babacad69cebf25db84b826862fc756b9086615994e4f1cbca473"
+   },
+   {
+    "bytes": 17021,
+    "path": "nvidia/gm20b/gr/fecs_inst.bin",
+    "sha256": "6add9631ba952a9127b05c467bca57b27b1e43ac8c8b3f038c07b8c83db37f61"
+   },
+   {
+    "bytes": 76,
+    "path": "nvidia/gm20b/gr/fecs_sig.bin",
+    "sha256": "f93a11e8a43cef8445b0c2a7a96d659831c0a293dc40ed9db34e30fa86bd934c"
+   },
+   {
+    "bytes": 2068,
+    "path": "nvidia/gm20b/gr/gpccs_data.bin",
+    "sha256": "ff552f59151de5ab9a65ffa7b5c0d661dfd25f2b60c04640e5b0895fca53456f"
+   },
+   {
+    "bytes": 9964,
+    "path": "nvidia/gm20b/gr/gpccs_inst.bin",
+    "sha256": "3906a04c60a0d7b1b1483344318f3c5e1482acc284360a333b42240114dfb182"
+   },
+   {
+    "bytes": 7616,
+    "path": "nvidia/gm20b/gr/sw_bundle_init.bin",
+    "sha256": "b287695bc7ab91fb03b738172d56b8df738cb7903852d425b88bfc66585db98d"
+   },
+   {
+    "bytes": 5448,
+    "path": "nvidia/gm20b/gr/sw_ctx.bin",
+    "sha256": "c2134c3c6ba5d0c83cd6f2a84da25239fc9586b009d3ba9acfba44e15a5a583f"
+   },
+   {
+    "bytes": 1432,
+    "path": "nvidia/gm20b/gr/sw_nonctx.bin",
+    "sha256": "060d8c8eaf1bd8736849913cc035b15d08f33287ae3b1e83097c83531b010984"
+   },
+   {
+    "bytes": 652,
+    "path": "nvidia/gm20b/pmu/desc.bin",
+    "sha256": "70b0ea947d5b8d7457de99543bf140e6f077a7499ba1215f8bd2db1cb62ef92d"
+   },
+   {
+    "bytes": 47872,
+    "path": "nvidia/gm20b/pmu/image.bin",
+    "sha256": "d1106d2e3f1daa864be00449093378febf79921e047abd52b50c2c2d99f6c310"
+   },
+   {
+    "bytes": 76,
+    "path": "nvidia/gm20b/pmu/sig.bin",
+    "sha256": "7d780addbf88d67aeeac939bea27b0238a0da2d8b23aab93e862127f8ff371d8"
+   }
+  ],
+  "gp100": [
+   {
+    "bytes": 832,
+    "path": "nvidia/gp100/acr/bl.bin",
+    "sha256": "6b7b484b343a3a1ed58072893cb491bd97b5fd5e380acbfc50a1970cba77d766"
+   },
+   {
+    "bytes": 9632,
+    "path": "nvidia/gp100/acr/ucode_load.bin",
+    "sha256": "81f3f97490ee8b9b725169d9e9c85ebea782f30c0481064a39d50addf164da73"
+   },
+   {
+    "bytes": 1440,
+    "path": "nvidia/gp100/acr/ucode_unload.bin",
+    "sha256": "9f98f87c143f174f6fc5076b867fd263cf9c8771aff850f3271489cb623b0a2e"
+   },
+   {
+    "bytes": 2028,
+    "path": "nvidia/gp100/gr/fecs_data.bin",
+    "sha256": "3e01234a632f258c75f49587c3eab2897d1f5bce58b1b8c336b753868e8ab930"
+   },
+   {
+    "bytes": 20955,
+    "path": "nvidia/gp100/gr/fecs_inst.bin",
+    "sha256": "811c6d723111e4338b126741113ad4e86173b26a00697d06885b08acdc1cd84b"
+   },
+   {
+    "bytes": 76,
+    "path": "nvidia/gp100/gr/fecs_sig.bin",
+    "sha256": "842d623c9a62992652e911d45402f489033a4b67ccf08caab5adeffed6e022ac"
+   },
+   {
+    "bytes": 2080,
+    "path": "nvidia/gp100/gr/gpccs_data.bin",
+    "sha256": "a2b7809a88c9e1b9120b9855a0887517d0813783b151b5b0d3de513ce0b1cd0a"
+   },
+   {
+    "bytes": 12458,
+    "path": "nvidia/gp100/gr/gpccs_inst.bin",
+    "sha256": "c9043b58d26e85ac2e9d23286c27b55f234f16d73b385c7eb8c7b7472d8a7957"
+   },
+   {
+    "bytes": 76,
+    "path": "nvidia/gp100/gr/gpccs_sig.bin",
+    "sha256": "bcf9d59222233b08981340ed80f437dacc60aee9bafc7646c9a6f425c720dc56"
+   },
+   {
+    "bytes": 7664,
+    "path": "nvidia/gp100/gr/sw_bundle_init.bin",
+    "sha256": "ef9cb02e54454b762ddb815794a109862c8faae472eea4d2e27ac294f903f332"
+   },
+   {
+    "bytes": 6240,
+    "path": "nvidia/gp100/gr/sw_ctx.bin",
+    "sha256": "94d39da176efec257025bf0497facd155b7ad31986858ea51de48916c4c7e4e0"
+   },
+   {
+    "bytes": 11928,
+    "path": "nvidia/gp100/gr/sw_method_init.bin",
+    "sha256": "c0849843dc4732c11c219ed565a65a9c2261bf8a06d388080ccb19b3f609840c"
+   },
+   {
+    "bytes": 2248,
+    "path": "nvidia/gp100/gr/sw_nonctx.bin",
+    "sha256": "d8c04ec1ac6c8ab2d077aa941534605bfbb351276e3b566260db61f7e1971593"
+   }
+  ],
+  "gp102": [
+   {
+    "bytes": 1280,
+    "path": "nvidia/gp102/acr/bl.bin",
+    "sha256": "01326cc997716bebb0eab9fe1f463fffa0ee586079e4ca0e5bb096ab6fcfedab"
+   },
+   {
+    "bytes": 17152,
+    "path": "nvidia/gp102/acr/ucode_load.bin",
+    "sha256": "5d2ce92a781c6c42a781a50badfbfc7db9267945996ee46aaa15429facdf2920"
+   },
+   {
+    "bytes": 3328,
+    "path": "nvidia/gp102/acr/ucode_unload.bin",
+    "sha256": "1f139e5ada193fc191ed9a235a53901076d0008f3ea15ab7ca66d33748ea6a03"
+   },
+   {
+    "bytes": 1280,
+    "path": "nvidia/gp102/acr/unload_bl.bin",
+    "sha256": "dcee20bfa564da6a8fadc21dd9e0087d45f630b8b18f8e296954a3b8f0e28173"
+   },
+   {
+    "bytes": 2256,
+    "path": "nvidia/gp102/gr/fecs_data.bin",
+    "sha256": "041dfad51dc4964b99a1aa90b9ed1526195fbc66b969b5b6ad9b86b9cb3952c2"
+   },
+   {
+    "bytes": 20927,
+    "path": "nvidia/gp102/gr/fecs_inst.bin",
+    "sha256": "5112f12dbfdc5eb9fb5b00b443039e0d40c2be4d2a9fba2ccb2706c0000f947f"
+   },
+   {
+    "bytes": 192,
+    "path": "nvidia/gp102/gr/fecs_sig.bin",
+    "sha256": "05bcaff805826200be9a1f80a96387918132d0a26068689318af80bd24c502a9"
+   },
+   {
+    "bytes": 1832,
+    "path": "nvidia/gp102/gr/gpccs_data.bin",
+    "sha256": "b91be1dffbc24afade1045ec2c3eeff2437f667a0f2eb5c462d2338fbd7beb2d"
+   },
+   {
+    "bytes": 13307,
+    "path": "nvidia/gp102/gr/gpccs_inst.bin",
+    "sha256": "36ad0ee74de6b79a4101cc6c4d4aa7618c49a967571c044b37f51d0f536cd52c"
+   },
+   {
+    "bytes": 192,
+    "path": "nvidia/gp102/gr/gpccs_sig.bin",
+    "sha256": "722e4b6b95964783c036c4fc60c958cdbac305b2202d1f9734a38c96cbd45e64"
+   },
+   {
+    "bytes": 7680,
+    "path": "nvidia/gp102/gr/sw_bundle_init.bin",
+    "sha256": "5f543872e72731f164e9e9f1fc19fc30e73a508629d2c6d0724fe6247c976c50"
+   },
+   {
+    "bytes": 6216,
+    "path": "nvidia/gp102/gr/sw_ctx.bin",
+    "sha256": "eec97c35ccf2c66125c490c12a33f73d8a44fd6826d083100c6ef7f11f0ed0e6"
+   },
+   {
+    "bytes": 12288,
+    "path": "nvidia/gp102/gr/sw_method_init.bin",
+    "sha256": "1123176ec93df9046b3fb5071141235424c101e405294f505494e00ba925a719"
+   },
+   {
+    "bytes": 2496,
+    "path": "nvidia/gp102/gr/sw_nonctx.bin",
+    "sha256": "29b22445ed536a852908ec6f1600fe757951de7dd7eff73c627f614639543172"
+   },
+   {
+    "bytes": 3840,
+    "path": "nvidia/gp102/nvdec/scrubber.bin",
+    "sha256": "0f70a43c184d6db4c4c4f1821bc51576decc9e3d61f45349ed113621df1e06e7"
+   },
+   {
+    "bytes": 656,
+    "path": "nvidia/gp102/sec2/desc-1.bin",
+    "sha256": "0d0ce7988281fc9115d3c6320e7b904d530719ddeacdd85ea29f744ba7b039ee"
+   },
+   {
+    "bytes": 656,
+    "path": "nvidia/gp102/sec2/desc.bin",
+    "sha256": "33116677910e9cc9ea047e420a40bd308dd6597503126feecd9827e056668a11"
+   },
+   {
+    "bytes": 109568,
+    "path": "nvidia/gp102/sec2/image-1.bin",
+    "sha256": "90404a9c365eb9b2d3f692c255bc3b50af9313ccae73306df369ec712c4b511e"
+   },
+   {
+    "bytes": 99072,
+    "path": "nvidia/gp102/sec2/image.bin",
+    "sha256": "9ca3293e0d11dcf08570ebe226f4d9889128238f8c5d5b5e3ea7999bb4880e3d"
+   },
+   {
+    "bytes": 192,
+    "path": "nvidia/gp102/sec2/sig-1.bin",
+    "sha256": "14c3524427b08a6dca1fc846f3830387ee835c3257792860783e5e4148833ebb"
+   },
+   {
+    "bytes": 192,
+    "path": "nvidia/gp102/sec2/sig.bin",
+    "sha256": "6611a8ff65b34aadfab9db2c072205df30174c18d62cb2acb1a6ad7ac5eb1dd9"
+   }
+  ],
+  "gp104": [
+   {
+    "bytes": 2576,
+    "path": "nvidia/gp104/gr/fecs_data.bin",
+    "sha256": "5dc0528718dcff24a292fb4a92bd1d73967eeb11e2e838852853496ede46dea0"
+   },
+   {
+    "bytes": 22760,
+    "path": "nvidia/gp104/gr/fecs_inst.bin",
+    "sha256": "d4f0706e226fd447899fa05bdc94a6ed3f71c67e3ebdb881f47ecd0c7d294e63"
+   },
+   {
+    "bytes": 192,
+    "path": "nvidia/gp104/gr/fecs_sig.bin",
+    "sha256": "9a47560b4a60c6c203fed3e4dbbf5db5da481400ee13b94c921ff9f703609b9f"
+   },
+   {
+    "bytes": 1832,
+    "path": "nvidia/gp104/gr/gpccs_data.bin",
+    "sha256": "6db54b7a0b75ac9fbb8feb64488c36c843eec47bf4dccd72b29b7f4c55bdee5e"
+   },
+   {
+    "bytes": 13307,
+    "path": "nvidia/gp104/gr/gpccs_inst.bin",
+    "sha256": "36ad0ee74de6b79a4101cc6c4d4aa7618c49a967571c044b37f51d0f536cd52c"
+   },
+   {
+    "bytes": 192,
+    "path": "nvidia/gp104/gr/gpccs_sig.bin",
+    "sha256": "3468062a8f2e02b47a00993e6190fbd2569747b4304fe9eb06f93fdacb626299"
+   }
+  ],
+  "gp106": [
+   {
+    "bytes": 2256,
+    "path": "nvidia/gp106/gr/fecs_data.bin",
+    "sha256": "49288ac6c6e48f2e329d7c92a99cfcb259ab479f45744feb21b55e78c75a54a9"
+   },
+   {
+    "bytes": 192,
+    "path": "nvidia/gp106/gr/fecs_sig.bin",
+    "sha256": "1bcf5680d39eac6f0b641867836729c39f560de6d209c260583e6b080a75d996"
+   },
+   {
+    "bytes": 1832,
+    "path": "nvidia/gp106/gr/gpccs_data.bin",
+    "sha256": "4f468ae62a5abbb158ce6303962755ca3f77df4ea697b7aadc6a970a5920ee27"
+   },
+   {
+    "bytes": 192,
+    "path": "nvidia/gp106/gr/gpccs_sig.bin",
+    "sha256": "b9681338ccbc9d367fcc76c0e2dfae935dc9c8b932c2a2b218e6a81450438b1f"
+   }
+  ],
+  "gp107": [
+   {
+    "bytes": 576,
+    "path": "nvidia/gp107/gr/fecs_bl.bin",
+    "sha256": "e683be6f7b2012f4e5e6f4995086a5f0ef5bc4fd687f24dcedc5df7070f3a43d"
+   },
+   {
+    "bytes": 2756,
+    "path": "nvidia/gp107/gr/fecs_data.bin",
+    "sha256": "e61962ec88d1cc0c38f2397c6a5e8f3521d9299472e586700011fe621ee85999"
+   },
+   {
+    "bytes": 22879,
+    "path": "nvidia/gp107/gr/fecs_inst.bin",
+    "sha256": "e68760571d3da8734485e819d79202f7ead21797ee8b4b67eb579aab1489f02a"
+   },
+   {
+    "bytes": 192,
+    "path": "nvidia/gp107/gr/fecs_sig.bin",
+    "sha256": "6682d9eb17e81108484dc84c73f1e765ea7d8607ca3a96834ec1682f8e014856"
+   },
+   {
+    "bytes": 576,
+    "path": "nvidia/gp107/gr/gpccs_bl.bin",
+    "sha256": "302d719d56b68b5641d659b05a84dde870072c31ecf931491f5303ebce1d62c5"
+   },
+   {
+    "bytes": 2100,
+    "path": "nvidia/gp107/gr/gpccs_data.bin",
+    "sha256": "bc16310ec9c2128e7c8c51e23152b29f0f1ee7088494f11cf852e98afe19992c"
+   },
+   {
+    "bytes": 12587,
+    "path": "nvidia/gp107/gr/gpccs_inst.bin",
+    "sha256": "1ef4cc6d4798577850102dcddc300fe905e091dc7ddc9d6289360f6ef1291f76"
+   },
+   {
+    "bytes": 192,
+    "path": "nvidia/gp107/gr/gpccs_sig.bin",
+    "sha256": "7eab77572dce601d91055d3efe5e8d4bfc1350367af324204bfd76282eebd9ef"
+   },
+   {
+    "bytes": 6000,
+    "path": "nvidia/gp107/gr/sw_ctx.bin",
+    "sha256": "c60f4e9ea298af2ebfb466accacae95e4a1baa7138971b280a97c4131ff29121"
+   },
+   {
+    "bytes": 2496,
+    "path": "nvidia/gp107/gr/sw_nonctx.bin",
+    "sha256": "4890912b427bde77e4998a601ef8b282eae1ae5ce4dc20e5de2d7b50917f4ac0"
+   }
+  ],
+  "gp108": [
+   {
+    "bytes": 576,
+    "path": "nvidia/gp108/gr/fecs_bl.bin",
+    "sha256": "e683be6f7b2012f4e5e6f4995086a5f0ef5bc4fd687f24dcedc5df7070f3a43d"
+   },
+   {
+    "bytes": 2248,
+    "path": "nvidia/gp108/gr/fecs_data.bin",
+    "sha256": "a6655aadb7c6b4bcc55dc26221587634433ea2c87f332d95096bae40492e0130"
+   },
+   {
+    "bytes": 21161,
+    "path": "nvidia/gp108/gr/fecs_inst.bin",
+    "sha256": "52516f129a4e646cc5be8ae9998add9e83c7232555f8566007980b63792405e7"
+   },
+   {
+    "bytes": 192,
+    "path": "nvidia/gp108/gr/fecs_sig.bin",
+    "sha256": "d020cc1812c2c3fe4495c47cdac62db658aa596a1cd5a898a8e17a8c86982eca"
+   },
+   {
+    "bytes": 576,
+    "path": "nvidia/gp108/gr/gpccs_bl.bin",
+    "sha256": "302d719d56b68b5641d659b05a84dde870072c31ecf931491f5303ebce1d62c5"
+   },
+   {
+    "bytes": 2092,
+    "path": "nvidia/gp108/gr/gpccs_data.bin",
+    "sha256": "0a9da8135cfed3810e9715c50c1853f395b1b08a9833d35d2a14f644136900e7"
+   },
+   {
+    "bytes": 13095,
+    "path": "nvidia/gp108/gr/gpccs_inst.bin",
+    "sha256": "f76c317f4a4f9b4b1b542ed7fa41fec76339e84aed52b21e4cea6b330525db56"
+   },
+   {
+    "bytes": 192,
+    "path": "nvidia/gp108/gr/gpccs_sig.bin",
+    "sha256": "3d612479349b75f56ed5986781e2ce2b0b5a26cdbc5601a17d2bcdca42fba8a2"
+   },
+   {
+    "bytes": 7680,
+    "path": "nvidia/gp108/gr/sw_bundle_init.bin",
+    "sha256": "5f543872e72731f164e9e9f1fc19fc30e73a508629d2c6d0724fe6247c976c50"
+   },
+   {
+    "bytes": 6000,
+    "path": "nvidia/gp108/gr/sw_ctx.bin",
+    "sha256": "c60f4e9ea298af2ebfb466accacae95e4a1baa7138971b280a97c4131ff29121"
+   },
+   {
+    "bytes": 12288,
+    "path": "nvidia/gp108/gr/sw_method_init.bin",
+    "sha256": "1123176ec93df9046b3fb5071141235424c101e405294f505494e00ba925a719"
+   },
+   {
+    "bytes": 2496,
+    "path": "nvidia/gp108/gr/sw_nonctx.bin",
+    "sha256": "4890912b427bde77e4998a601ef8b282eae1ae5ce4dc20e5de2d7b50917f4ac0"
+   }
+  ],
+  "gv100": [
+   {
+    "bytes": 1280,
+    "path": "nvidia/gv100/acr/bl.bin",
+    "sha256": "01326cc997716bebb0eab9fe1f463fffa0ee586079e4ca0e5bb096ab6fcfedab"
+   },
+   {
+    "bytes": 18688,
+    "path": "nvidia/gv100/acr/ucode_load.bin",
+    "sha256": "b349f0355548716770531eb9082544bb84de059f17bbf3952fb09dd27d8673d4"
+   },
+   {
+    "bytes": 6400,
+    "path": "nvidia/gv100/acr/ucode_unload.bin",
+    "sha256": "6df87cfa73816b01711b6debd64fb0af9973e28ebe101f45e2da798ab8b5970b"
+   },
+   {
+    "bytes": 1280,
+    "path": "nvidia/gv100/acr/unload_bl.bin",
+    "sha256": "dcee20bfa564da6a8fadc21dd9e0087d45f630b8b18f8e296954a3b8f0e28173"
+   },
+   {
+    "bytes": 576,
+    "path": "nvidia/gv100/gr/fecs_bl.bin",
+    "sha256": "4f073068949007e5e65a64c25ac60e1a60910fbb2e33c02cd4f4ce7379ac5825"
+   },
+   {
+    "bytes": 4788,
+    "path": "nvidia/gv100/gr/fecs_data.bin",
+    "sha256": "8912bf456eb0ca5e3026ab900003fe45a0795eaea29e7f26216dfc0ae1747431"
+   },
+   {
+    "bytes": 25632,
+    "path": "nvidia/gv100/gr/fecs_inst.bin",
+    "sha256": "00db0996214aa8f54450e4052af32c98b4c0fe29c0c6c4983d234025ddc1dab5"
+   },
+   {
+    "bytes": 192,
+    "path": "nvidia/gv100/gr/fecs_sig.bin",
+    "sha256": "8b636da582662995aa5ed3b8f530299a8aca801934657c85e6a031fb8fd1eab1"
+   },
+   {
+    "bytes": 576,
+    "path": "nvidia/gv100/gr/gpccs_bl.bin",
+    "sha256": "302d719d56b68b5641d659b05a84dde870072c31ecf931491f5303ebce1d62c5"
+   },
+   {
+    "bytes": 2128,
+    "path": "nvidia/gv100/gr/gpccs_data.bin",
+    "sha256": "a2d5a7589728dd26feb213412bf99c4487b20e7f2a44cb1aefe1c50b3e893c4f"
+   },
+   {
+    "bytes": 12643,
+    "path": "nvidia/gv100/gr/gpccs_inst.bin",
+    "sha256": "81ca0d73b1d5212cec30522a848326928f0c039d7b5b5caf44a423a42de6cecb"
+   },
+   {
+    "bytes": 192,
+    "path": "nvidia/gv100/gr/gpccs_sig.bin",
+    "sha256": "b445350b653bc25a038aa27eeeb884052f038b289769489485ef03dcab4f1f96"
+   },
+   {
+    "bytes": 7664,
+    "path": "nvidia/gv100/gr/sw_bundle_init.bin",
+    "sha256": "70c048d1b8dff4d2ba0266eed440359e5b85d7802786b922772faad1286015cf"
+   },
+   {
+    "bytes": 9756,
+    "path": "nvidia/gv100/gr/sw_ctx.bin",
+    "sha256": "6dd5b1716f1c8ae1dae07508edbf3c06dfb845e7869e202307d64b20d422e6c0"
+   },
+   {
+    "bytes": 12296,
+    "path": "nvidia/gv100/gr/sw_method_init.bin",
+    "sha256": "891b0b9444432e20705b20fe9a7037c51ba13fdb522fc1a1b69657deed933f0d"
+   },
+   {
+    "bytes": 2728,
+    "path": "nvidia/gv100/gr/sw_nonctx.bin",
+    "sha256": "005b247fe5b7316996cdc0ac5db7df7104f599056f72da90858dfd495ffb9115"
+   },
+   {
+    "bytes": 4352,
+    "path": "nvidia/gv100/nvdec/scrubber.bin",
+    "sha256": "64d157831ed50641ab05dff38afaa5950dd12a3d82ef80ad0aac9237451ec219"
+   },
+   {
+    "bytes": 656,
+    "path": "nvidia/gv100/sec2/desc.bin",
+    "sha256": "e342eaf5673e41f5979d6062c89c8d36c7bec3b5be1af0c43f87ce575a8fec70"
+   },
+   {
+    "bytes": 91136,
+    "path": "nvidia/gv100/sec2/image.bin",
+    "sha256": "1ff237d56dd51aa2577261f324ae680b2e5f973d8217595a3a8929e4bea3a718"
+   },
+   {
+    "bytes": 192,
+    "path": "nvidia/gv100/sec2/sig.bin",
+    "sha256": "d7cf400a4fff6cb25896b713e6774488b5a7c8b77fa4b64abd2b31c8485ac4c9"
+   }
+  ]
+ },
+ "commit": "c46910a4cbd8332ac45205424c5383dfbcb99ac5",
+ "tag": "20261124"
+}

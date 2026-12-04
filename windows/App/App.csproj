@@ -18,6 +18,9 @@
     <PathMap>$(MSBuildProjectDirectory)=C:\NullMoth\1401</PathMap>
     <Deterministic>true</Deterministic>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <!-- Locked only once a lock file is committed, so a first restore can still write it -->
+    <RestoreLockedMode Condition="'$(CI)'=='true' And Exists('$(MSBuildProjectDirectory)/packages.lock.json')">true</RestoreLockedMode>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />

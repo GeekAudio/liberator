@@ -14,7 +14,7 @@ Other boards, AMD processors and laptops are untried.
 
 - A PC that already runs macOS 15 or macOS 26 through OpenCore, with the NullMoth NVIDIA driver working.
 - About 92 GB free on the macOS disk for a first run. About 27 GB of that is downloads, most of it macOS 27 from Apple.
-- A wired network connection. Wi-Fi and Bluetooth do not work on macOS 27 yet.
+- A wired network connection is the safe choice. On macOS 27, Wi-Fi works only with Realtek RTL8922AE (Wi-Fi 7) cards, and Bluetooth only through a USB Bluetooth adapter; other Wi-Fi and Bluetooth chips are not supported yet.
 - About 30 minutes, plus the download.
 - A backup of anything you cannot lose.
 
@@ -38,7 +38,7 @@ macOS 27 volumes Liberator made.
 
 ## Known limits of this beta
 
-- No Wi-Fi and no Bluetooth on macOS 27.
+- Wi-Fi on macOS 27 needs a Realtek RTL8922AE card (an M.2 Wi-Fi 7 card); a PC with another Wi-Fi chip stays on Ethernet. Bluetooth needs a USB Bluetooth adapter (Realtek or Broadcom chip); a built-in Intel Bluetooth chip is not proven there.
 - Books, Journal, Maps, Reminders and Voice Memos do not work yet.
 - Spotlight search does not work.
 - The login window can show a message that the System keychain cannot be found. Press Cancel.

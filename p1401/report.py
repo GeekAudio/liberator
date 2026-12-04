@@ -262,10 +262,17 @@ def _field_gaps(report, notes):
             notes.append(f"SD Controller: {name!r} has no device ID in this report - left out (macOS has no driver for a "
                          "generic card reader; a USB card reader works)")
     # The USB controller's bus is PCI whenever it has a PCI path; a missing Bus Type is a gap in the scan, not a different bus.
-    for name, props in (report.get("USB Controllers") or {}).items():
+    for _name, props in (report.get("USB Controllers") or {}).items():
         if isinstance(props, dict) and not props.get("Bus Type"):
             props["Bus Type"] = "PCI"
     board = report.get("Motherboard")
+    measured = report.get("Chassis") if isinstance(report.get("Chassis"), dict) else {}
+    chassis_kind = {"laptop": "Laptop", "desktop": "Desktop"}.get(measured.get("Type")) if measured.get("status") == "measured" else None
+    if isinstance(board, dict) and chassis_kind and board.get("Platform") not in ("Desktop", "Laptop"):
+        # Win32_SystemEnclosure's chassis type (chassis.py) is a reading, the board name below is a guess: use the reading first.
+        notes.append(f"Motherboard: the chassis type was read as {board.get('Platform')!r}; taken as {chassis_kind} from the "
+                     f"enclosure's chassis types {measured.get('Chassis Types')}.")
+        board["Platform"] = chassis_kind
     kind = cpu_class((report.get("CPU") or {}).get("Processor Name", "")) if isinstance(report.get("CPU"), dict) else None
     if isinstance(board, dict) and kind and board.get("Platform") in ("Desktop", "Laptop") and board["Platform"] != kind:
         # Machines with this processor reached the macOS desktop as the other kind (Mac model from the reached-desktop reports):

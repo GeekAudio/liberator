@@ -1,0 +1,111 @@
+GHD-2	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-3	closed: not a bug, reply drafted, docs docs/TROUBLESHOOTING.md	body read and confirms config or hardware; section 6 (5c959ac)
+GHD-7	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-11	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-21	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-22	needs-user-data: reply drafted (retest only)	body read; reporter already gave the data
+GHD-25	needs-user-data: reply drafted; FLAG real bug UNVERIFIED (auto-go thread stalls under -v, reporter's update), no fix, not host-testable	TRIAL-3.1.md T13 (patches/, untracked); needs a mini or hardware trial with -v on and off
+GHD-29	done-in-main 6e0a3233 (addKmsRefreshModes offers DisplayID-only rasters); reply drafted	nvrm-fb.cpp:3763-3836 cites #29; tools/test_boot_raster_modes.py, not run by me
+GHD-32	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-33	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-34	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-44	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-45	needs-user-data: reply drafted (retest only)	body read; reporter already gave the data
+GHD-46	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-47	needs-user-data: reply drafted (retest only)	body read; reporter already gave the data
+GHD-48	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-52	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-53	needs-user-data: reply drafted (retest only)	body read; reporter already gave the data
+GHD-54	done-in-main 5469ddeb (nvrmAutoGoSettleMs honours nvrmsettle); reply drafted	nvrm_startup_policy.h:34, kexts/NVRM/NVRM.cpp:794; tools/test_turing_default_settle.py override arm, not run by me
+GHD-55	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-57	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-69	needs-user-data: reply drafted	body read; reply names what is missing; docs row 0f11332 cites the AMD_Vanilla Fix PAT note (verified in their README)
+GHD-70	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-71	closed: not a bug, reply drafted, docs docs/TROUBLESHOOTING.md	body read and confirms config or hardware; section 6 (5c959ac)
+GHD-75	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-77	needs-user-data: reply drafted	body read; reply names what is missing; thread has a community DSC fix under review
+GHD-80	needs-user-data: reply drafted (retest only)	body read; reporter already gave the data
+GHD-81	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-83	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-86	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-88	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-89	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-90	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-92	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-93	needs-user-data: reply drafted	body read; reply names what is missing; gh-93 branch: 9e673a4f HOW-IT-WORKS 13/-1 fix + tools/test_docs_bar_advice.py; 6ca7371d nvfbhz port + tools/test_start_rate.py (x-ready-offline, py_compile only); patch 0003 superseded (auto-go flips right after release, NVRM.cpp:1198); patch 0002 (plugin live buffer textures) NOT ported, needs plugin build
+GHD-97	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-99	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-100	needs-user-data: reply drafted	body read; reply names what is missing; AM5 commenter reports no POST after shutdown (BIOS flashback); check power-off path
+GHD-103	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-109	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-116	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-117	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-120	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-135	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-140	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-141	done-in-main 0fd98a22 (WindowServer restart job removed, install/uninstall clean leftovers); reply drafted	git show 0fd98a22; script absent at 45040e97
+GHD-145	done-in-main 70ad567d (boot raster gets a desktop timing, 0x10100); reply drafted	tools/test_boot_raster_modes.py:76, not run by me
+GHD-148	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-152	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-153	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-156	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-158	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-159	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-160	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-161	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-163	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-166	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-167	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-169	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-176	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-183	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-185	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-190	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-193	done-3.1 344e7aa8 + cargo test stencil_export (mini 3 ok, 0 failed, 12-02); reply drafted	BATCH-3.1.md item 16, b8/n12b
+GHD-205	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-211	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-215	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-218	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-219	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-220	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-225	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-226	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-231	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-235	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-237	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-239	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-241	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-243	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-244	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-252	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-254	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-256	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-257	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-260	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-265	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-272	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-277	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-278	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-279	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-286	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-297	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-298	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-301	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-306	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-308	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-331	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-378	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-402	closed: not a bug, reply drafted, docs docs/TROUBLESHOOTING.md	body read and confirms config or hardware; section 6 (5c959ac)
+GHD-494	closed: not a bug, reply drafted, docs docs/TROUBLESHOOTING.md	body read and confirms config or hardware; section 6 (5c959ac)
+GHD-507	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-534	closed: not a bug, reply drafted, docs docs/TROUBLESHOOTING.md	body read and confirms config or hardware; section 6 (5c959ac)
+GHD-548	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-552	closed: not a bug, reply drafted, docs docs/TROUBLESHOOTING.md	body read and confirms config or hardware; section 6 (5c959ac)
+GHD-553	closed: not a bug, reply drafted, docs docs/TROUBLESHOOTING.md	body read and confirms config or hardware; section 6 (5c959ac)
+GHD-559	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-560	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-611	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-623	needs-user-data: reply drafted	body read; reply names what is missing
+GHD-636	closed: not a bug, reply drafted, docs docs/TROUBLESHOOTING.md	body read and confirms config or hardware; section 6 (5c959ac)
+GHD-639	closed: not a bug, reply drafted, docs docs/TROUBLESHOOTING.md	body read and confirms config or hardware; section 6 (5c959ac)
+GHD-640	closed: not a bug, reply drafted, docs docs/TROUBLESHOOTING.md	body read and confirms config or hardware; section 6 (5c959ac)

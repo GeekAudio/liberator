@@ -1,12 +1,12 @@
 // host_doors.c — the doors the ObjC bridge expects, implemented for the interpreter.
 //
-// objc_bridge.c is reused unchanged. It compiles clean for x86_64 and needs only four things of ours, and
+// objc_bridge.c is reused UNCHANGED. It compiles clean for x86_64 and needs only four things of ours, and
 //    each has a natural interpreter answer: a register-file call is simply "interpret at this address", and a
 //    thread without an arm64 stack gets one. That is why the bridge is ported rather than rewritten — it
-//    carries many ObjC/Swift ABI corrections that would be costly to redo.
-// One door is not done and says so: __arm2x86_cb hands native code a callable stub for a guest function,
+//    carries a year of measured ObjC/Swift ABI corrections that would be madness to redo.
+// ONE DOOR IS NOT DONE AND SAYS SO: __arm2x86_cb hands native code a callable stub for a guest function,
 //    which needs the trampoline pool (131,072 generated slots in the per-app runtime). Until that is ported
-//    it aborts by name rather than returning the arm64 address — native code calling an arm64 address
+//    it aborts BY NAME rather than returning the arm64 address — native code calling an arm64 address
 //    executes nonsense, and a loud stop names the symbol that wanted it.
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,12 +19,12 @@
 extern __thread unsigned long __arm_sp;
 extern int __arm2x86_interp_run(unsigned long target, unsigned long *xs, unsigned char *vs);
 
-/* The register file the bridge marshals through: x0..x8 at 0, v0..v7 at 80 + 16j. objc_bridge.c owns it —
+/* THE REGISTER FILE the bridge marshals through: x0..x8 at 0, v0..v7 at 80 + 16j. objc_bridge.c OWNS it —
       it reads and writes the layout directly — so this only borrows it. (Defining it here too is a duplicate
       symbol, which is how I learned the bridge already carries it.) */
 extern __thread unsigned char __arm2x86_rf[208];
 
-/* give this thread an arm64 stack if it has none — a pthread or GCD worker is a thread the guest has never
+/* give THIS thread an arm64 stack if it has none — a pthread or GCD worker is a thread the guest has never
    run on, and the interpreter needs somewhere to build frames */
 void __arm2x86_ensure_stack(void) {
     if (__arm_sp) return;
@@ -50,7 +50,7 @@ void __arm2x86_call_rf(unsigned long imp) {
     for (int j = 0; j < 8; j++) memcpy(vs + 16 * j, __arm2x86_rf + 80 + 16 * j, 16);
     xs[31] = __arm_sp;
 
-    unsigned long a2x_sp0 = __arm_sp;   /* restored below: see cb_host.c */
+    unsigned long a2x_sp0 = __arm_sp;   /* restored below: see cb_host.c, */
     int rc = __arm2x86_interp_run(imp, xs, vs);
     __arm_sp = a2x_sp0;
     if (rc) {
@@ -66,13 +66,13 @@ void __arm2x86_call_rf(unsigned long imp) {
 
 /* __arm2x86_cb and the trampoline pool now live in cb_host.c with the generated stubs (cb_slots.s). */
 
-/* The guest's swift METADATA is invisible to libswiftCore unless we hand it over. The Swift runtime learns
+/* THE GUEST'S SWIFT METADATA IS INVISIBLE TO libswiftCore unless we hand it over. The Swift runtime learns
       a program's conformances, type records and protocols from dyld's add-image callback over every loaded
       Mach-O — and a guest image is mapped by this host, not by dyld. Without this, a Swift type simply "does
       not conform" to a protocol it plainly conforms to, and the next metadata read is nil.
-   The records are 32-bit relative pointers, so they are valid wherever the image sits; these three entry
+    The records are 32-bit RELATIVE pointers, so they are valid wherever the image sits; these three entry
       points are the ones dyld's own callback feeds. Arguments are section addresses and BYTE sizes.
-   A Swift guest with no Swift runtime loaded is said out loud, never skipped: the program would run and
+    A Swift guest with no Swift runtime loaded is SAID OUT LOUD, never skipped: the program would run and
       then fail somewhere unrelated. */
 void __arm2x86_swift_register(unsigned long proto, unsigned long nproto, unsigned long types,
                               unsigned long ntypes, unsigned long protos, unsigned long nprotos) {

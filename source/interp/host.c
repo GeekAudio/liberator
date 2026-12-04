@@ -1,12 +1,13 @@
 // host.c — run an arm64 Mach-O on x86_64 with NO build step for it.
-// // THIS IS THE SHAPE THE GOAL NEEDS. The per-app pipeline translates one binary on a build machine and
-// bakes its import bindings into a host built for it alone — which is why every app cost its own build.
-// Here nothing is generated: the app is mapped at its own addresses, its fixups are read at load time
-// (machofix.c, validated against dyld on 75 real binaries), imports are dlsym'd straight to the real x86
-// frameworks, and execution is the certified interpreter (all 2,224 instruction forms identical to an M4).
-// One fixed binary, any arm64 program.
+//
+// THIS IS THE SHAPE THE GOAL NEEDS. The per-app pipeline translates one binary on a build machine and
+//    bakes its import bindings into a host built for it alone — which is why every app cost its own build.
+//    Here nothing is generated: the app is mapped at its own addresses, its fixups are read at load time
+//    (machofix.c, validated against dyld on 75 real binaries), imports are dlsym'd straight to the real x86
+//    frameworks, and execution is the certified interpreter (all 2,224 instruction forms identical to an M4).
+//    One fixed binary, any arm64 program.
 // It refuses loudly rather than half-running: a segment that will not map where it must, a missing import,
-// an unimplemented instruction and a branch to nowhere each stop with the address and the reason.
+//    an unimplemented instruction and a branch to nowhere each stop with the address and the reason.
 #include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +17,8 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <dlfcn.h>
+#include <spawn.h>
+#include <sys/wait.h>
 extern int *_NSGetArgc(void);
 extern char ***_NSGetArgv(void);
 #include <sys/mman.h>
@@ -51,7 +54,7 @@ unsigned long __arm_tsd_off;
 
 FILE *a2x_errf(void) { return stderr; }
 
-/* ──  THE LOAD STAGE, PUBLISHED FOR THE FAULT HANDLER ───────────────────────────────────────────────────
+/* ── THE LOAD STAGE, PUBLISHED FOR THE FAULT HANDLER ───────────────────────────────────────────────────
        FIVE macOS 27 APPS DIE WITH `guest pc 0x0 (insn 0x00000000), faulting address 0x20` (FindMy, Maps,
          Reminders, Shortcuts, and Notes before the universal trampoline). A zero guest pc means the
          interpreter's per-step publish never happened on that thread, so the fault is in the host's own load
@@ -110,7 +113,9 @@ static char g_stage_path[1024];
       host has carried exactly this reservation. 2 GB is address space, not memory: it costs
       nothing until touched, and no single app image comes near it. */
 #define A2X_GUEST_BASE 0x100000000UL
-#define A2X_GUEST_LEN  0x80000000UL
+/* was 0x80000000. Cache-built guest sets (mkguestset.py) sit at their arm64e shared-cache addresses,
+      0x180000000..0x34c000000, so the reservation now runs to 0x360000000 (the host itself is at 0x400000000). */
+#define A2X_GUEST_LEN  0x260000000UL
 __attribute__((section("__ARMRSV,__rsv,zerofill"), used)) static char a2x_rsv[A2X_GUEST_LEN];
 
 /* Guest code pages are sealed PROT_NONE after load, and the interpreter fetches from a read-only alias.
@@ -122,11 +127,11 @@ __attribute__((section("__ARMRSV,__rsv,zerofill"), used)) static char a2x_rsv[A2
    page + a2x_alias_delta. Anything that touches a sealed page by data access (a literal pool in __text, a
    host peek, a store) takes a fault that unseals just that page and retries, so correctness never depends on
    the seal; only the speed of native->guest calls into that one page does. */
-#define A2X_ALIAS_BASE 0x200000000UL
+#define A2X_ALIAS_BASE 0x1000000000UL   /* was 0x200000000, inside the larger reservation */
 #define A2X_PG_SHIFT   12
 unsigned char *a2x_pg_sealed;
 unsigned long a2x_alias_delta;
-/* r13m 1 = this sealed page's original was RELEASED at seal time (it reads as zeros); its only bytes are
+/* 1 = this sealed page's original was RELEASED at seal time (it reads as zeros); its only bytes are
       in the alias, which shares the original's physical pages. The first unseal copies them back. */
 static unsigned char *a2x_pg_disc;
 static inline const void *a2x_code_view(unsigned long a) {
@@ -416,13 +421,18 @@ struct section64 {
     uint32_t offset, align, reloff, nreloc, flags, r1, r2, r3;
 };
 
+#define A2X_NCODE 64   /* was 16; a cache set's glue carries one code segment per stub island */
 struct image {
     const uint8_t *file;        /* the arm64 slice */
     size_t flen;
     uint64_t slide;             /* where it actually went; 0 for the executable */
     uint64_t text_vmaddr, vmend;
-    uint64_t code_a[16], code_e[16];   /* __TEXT sections holding instructions (S_ATTR_PURE|SOME_INSTRUCTIONS) */
+    uint64_t code_a[A2X_NCODE], code_e[A2X_NCODE];   /* __TEXT* sections holding instructions */
     unsigned ncode;
+    /* each mapped segment. A cache-built image's segments are spread over up to 1.5 GB and the
+          images of one set interleave, so "between vmlo and vmend" is not "inside this image". */
+    uint64_t (*segr)[2];
+    unsigned nsegr;
     /* vmlo/vmend bracket what this host ACTUALLY mapped for the image. guest_mapped() below is
           the only honest answer to "is this pointer one of ours", and every list the ObjC and Swift
           registration dereferences is checked against it before the runtime ever sees it. */
@@ -438,10 +448,33 @@ struct image {
 };
 static struct image g_img[IMAGES_MAX];
 static unsigned g_nimg;
+static int img_has(unsigned i, uint64_t a) {
+    const struct image *im = &g_img[i];
+    if (im->vmlo > im->vmend || a < im->vmlo || a >= im->vmend) return 0;
+    if (!im->nsegr) return 1;
+    for (unsigned k = 0; k < im->nsegr; k++) if (a >= im->segr[k][0] && a < im->segr[k][1]) return 1;
+    return 0;
+}
+static int img_overlaps(unsigned i, uint64_t lo, uint64_t hi) {
+    const struct image *im = &g_img[i];
+    if (im->vmlo > im->vmend || hi <= im->vmlo || lo >= im->vmend) return 0;
+    if (!im->nsegr) return 1;
+    for (unsigned k = 0; k < im->nsegr; k++) if (lo < im->segr[k][1] && hi > im->segr[k][0]) return 1;
+    return 0;
+}
+/* is any byte of the page [p, p+ps) already some mapped segment's (earlier images, or this one's own) */
+static int a2x_page_taken(const struct image *self, uint64_t p, uint64_t ps) {
+    for (unsigned j = 0; j < g_nimg; j++) if (img_overlaps(j, p, p + ps)) return 1;
+    for (unsigned k = 0; k < self->nsegr; k++) if (p < self->segr[k][1] && p + ps > self->segr[k][0]) return 1;
+    return 0;
+}
+/* the glue's __a2x_relsel word: the shared selector base that cache method lists with flag
+      0x40000000 (names) and 0x20000000 (types) are offsets from. objc_bridge.c reads it. */
+unsigned long *g_a2x_relsel_slot;
 /* the exception walker (a64_eh.c) reads a guest image's __unwind_info and LSDAs from its file bytes */
 int a2x_guest_image_at(uint64_t pc, const uint8_t **file, uint64_t *flen, uint64_t *slide) {
     for (unsigned i = 0; i < g_nimg; i++)
-        if (pc >= g_img[i].vmlo && pc < g_img[i].vmend) {
+        if (img_has(i, pc)) {
             *file = g_img[i].file; *flen = g_img[i].flen; *slide = g_img[i].slide; return 1;
         }
     return 0;
@@ -453,7 +486,7 @@ int a2x_guest_image_at(uint64_t pc, const uint8_t **file, uint64_t *flen, uint64
 static int guest_mapped(uint64_t a, uint64_t len) {
     if (!a || !len) return 0;
     for (unsigned i = 0; i < g_nimg; i++)
-        if (a >= g_img[i].vmlo && a + len <= g_img[i].vmend) return 1;
+        if (img_has(i, a) && img_has(i, a + len - 1)) return 1;
     return 0;
 }
 
@@ -805,6 +838,12 @@ static void apply(const struct a64_fixup *f, void *vc) {
     }
     for (unsigned k = 0; k < A64_RF_TABLE_N; k++) {
         if (strcmp(A64_RF_TABLE[k].sym, f->symbol)) continue;
+        /* A route exists for when the function is native. Where this system has no native copy and the program
+           brings its own (for example a framework inside the app that exists only as arm64 code), the program's
+           own definition is the one to call; the route would stop with "native function not found". */
+        {   const char *cn = (f->symbol[0] == '_') ? f->symbol + 1 : f->symbol;
+            uint64_t g0;
+            if (!dlsym(RTLD_DEFAULT, cn) && (g0 = guest_lookup(f->symbol)) != 0) { *slot = g0 + f->target; c->nbind++; return; } }
         *slot = (uint64_t)(uintptr_t)A64_RF_TABLE[k].fn;
         rf_mark((unsigned long)(uintptr_t)A64_RF_TABLE[k].fn);
         remember((unsigned long)(uintptr_t)A64_RF_TABLE[k].fn, f->symbol);
@@ -818,7 +857,7 @@ static void apply(const struct a64_fixup *f, void *vc) {
     if (g) { *slot = g + f->target; c->nbind++; return; }
     const char *nm = f->symbol;
     if (nm && nm[0] == '_') nm++;                       /* dlsym takes the C name */
-    /* r14s a native C++ function taking std::string gets the guest's arm64-layout strings converted (cxx_bridge.cpp) */
+    /* a native C++ function taking std::string gets the guest's arm64-layout strings converted (cxx_bridge.cpp) */
     if (g_libcxx_guest && f->symbol && !strncmp(f->symbol, "__Z", 3) && strstr(f->symbol, "basic_string")) {
         extern void (*a2x_strb_bind(const char *, void *))(void);
         void *nat_ = dlsym(RTLD_DEFAULT, nm);
@@ -928,7 +967,7 @@ static void apply(const struct a64_fixup *f, void *vc) {
            straight to a symbol. */
         if (A2X_DBGENV("ARM2X86_TRACE_BINDS"))
             fprintf(stderr, "[bind-missing] slot 0x%lx  %s\n", (unsigned long)(uintptr_t)slot, f->symbol ? f->symbol : "(null)");
-        { extern void a2x_missing_slot_note(unsigned long, const char *);      /* C1: a call through it is named */
+        { extern void a2x_missing_slot_note(unsigned long, const char *);      /* C1 a call through it is named */
           a2x_missing_slot_note((unsigned long)(uintptr_t)slot, f->symbol); }
         *slot = 0;
         return;
@@ -970,7 +1009,7 @@ static const uint8_t *slice_arm64(const uint8_t *f, size_t flen, size_t *out) {
         memcpy(&ct, fa, 4); memcpy(&off, fa + 8, 4); memcpy(&sz, fa + 12, 4);
         ct = __builtin_bswap32(ct); off = __builtin_bswap32(off); sz = __builtin_bswap32(sz);
         /* a slice header can name an extent past the end of the file it sits in */
-        /* r13v: Apple ships arm64 AND arm64e in one fat (same cputype). An arm64e process on Apple silicon
+        /* r13v Apple ships arm64 AND arm64e in one fat (same cputype). An arm64e process on Apple silicon
               runs the arm64e slice; the first arm64-type entry may be the non-PAC arm64 one. Prefer subtype 2. */
         uint32_t cs; memcpy(&cs, fa + 4, 4); cs = __builtin_bswap32(cs);
         if (ct == CPU_TYPE_ARM64_ && sz >= sizeof(struct mh64) && (size_t)off + sz <= flen) {
@@ -1020,7 +1059,7 @@ static int load_guest(const char *path, uint64_t slide, int trace, uint64_t *ent
           for that vnode (an earlier adopt, an exec of the fat file), and under the union-entitled host an
           invalid page is fatal: a never-adopted copy lived, the same bytes on an adopted vnode died in 1 s.
           Anonymous memory has no signature to fail. Lifetime is unchanged: im->file is never unmapped. */
-    /* r13m READ ONLY THE arm64 SLICE, INTO PAGE-ALIGNED MEMORY. Every installed route is a fat file whose
+    /* READ ONLY THE arm64 SLICE, INTO PAGE-ALIGNED MEMORY. Every installed route is a fat file whose
           x86_64 slice is this host (3.5 MB, already mapped as the executable), and the whole file was read into malloc,
           so every interpreted process paid it again as dirty memory.
         R12, 63 min: 738 jetsam high-watermark kills (findmylocateagent 354, wifip2pd 341, both at 15 MB).
@@ -1138,15 +1177,17 @@ static int load_guest(const char *path, uint64_t slide, int trace, uint64_t *ent
                   dependency's slide is the fixed 0x140000000 whatever the executable's extent was.
                   An overlap would leave the earlier image's fixups applied to bytes that no longer
                   exist, which is a crash with a plausible address far from its cause. */
+            /* compared by the BYTES each segment holds: a cache image's segments are packed, so two
+                  images (or two segments of one) can share a page without sharing a byte. */
             for (unsigned j = 0; j < g_nimg; j++)
-                if (lo < g_img[j].vmend && lo + len > g_img[j].vmlo) {
+                if (img_overlaps(j, want, want + sg->vmsize)) {
                     fprintf(stderr, "[host] %s %s at 0x%llx + %zu would overlap %s "
                                     "(0x%llx..0x%llx) — refusing to map over it\n",
                             path, sg->segname, (unsigned long long)lo, len, g_img[j].path,
                             (unsigned long long)g_img[j].vmlo, (unsigned long long)g_img[j].vmend);
                     return 1;
                 }
-            /* r13m __TEXT SHARES THE SLICE BUFFER'S PAGES instead of a copy: code is never fixed up, so the
+            /* __TEXT SHARES THE SLICE BUFFER'S PAGES instead of a copy: code is never fixed up, so the
                   two copies were byte-identical and both dirty (wifip2pd: 7.5 MB twice). Only a segment of whole pages,
                   at a page-aligned file offset, fully backed by the file; anything else keeps the copy below. */
             int shared_ = 0;
@@ -1161,9 +1202,13 @@ static int load_guest(const char *path, uint64_t slide, int trace, uint64_t *ent
                 else fprintf(stderr, "[host] %s __TEXT page share failed (kr %d): copying it\n", path, (int)kr_);
             }
             if (!shared_) {
-            void *p = mmap((void *)(uintptr_t)lo, len, PROT_READ | PROT_WRITE,
-                           MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
-            if (p == MAP_FAILED || (uint64_t)(uintptr_t)p != lo) {
+            /* an end page that already holds another segment's bytes is kept, not mapped over */
+            uint64_t mlo = lo, mhi = lo + len;
+            while (mlo < mhi && a2x_page_taken(im, mlo, ps)) mlo += ps;
+            while (mhi > mlo && a2x_page_taken(im, mhi - ps, ps)) mhi -= ps;
+            void *p = mhi > mlo ? mmap((void *)(uintptr_t)mlo, mhi - mlo, PROT_READ | PROT_WRITE,
+                                       MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) : (void *)(uintptr_t)mlo;
+            if (p == MAP_FAILED || (uint64_t)(uintptr_t)p != mlo) {
                 fprintf(stderr, "[host] cannot map %s %s at 0x%llx\n", path, sg->segname,
                         (unsigned long long)lo);
                 return 1;
@@ -1171,10 +1216,13 @@ static int load_guest(const char *path, uint64_t slide, int trace, uint64_t *ent
             if (sg->filesize) memcpy((void *)(uintptr_t)want, file + sg->fileoff, (size_t)sg->filesize);
             }
             if (lo < im->vmlo) im->vmlo = lo;
+            {   uint64_t (*nr)[2] = realloc(im->segr, (im->nsegr + 1) * sizeof *nr);
+                if (nr) { im->segr = nr; im->segr[im->nsegr][0] = want; im->segr[im->nsegr][1] = want + sg->vmsize; im->nsegr++; }
+                else fprintf(stderr, "[host] %s: no memory for the segment list\n", path); }
             if (want + sg->vmsize > im->vmend) im->vmend = want + sg->vmsize;
             /* the arm text range spans EVERY guest image: the interpreter asks "is this arm64 code?" and a
                   framework's function is just as much arm64 as the executable's. */
-            if (!strcmp(sg->segname, "__TEXT")) {
+            if (!strncmp(sg->segname, "__TEXT", 6)) {   /* __TEXT_Cn: a cache set glue's stub islands */
                 unsigned long tlo = (unsigned long)want, thi = tlo + (unsigned long)sg->vmsize;
                 /* where this image's code section lies, for an image that turns out to have no function-start list */
                 if ((uint64_t)sg->cmdsize >= sizeof *sg + (uint64_t)sg->nsects * sizeof(struct section64)) {
@@ -1210,7 +1258,7 @@ static int load_guest(const char *path, uint64_t slide, int trace, uint64_t *ent
                 const struct section64 *sc = (const struct section64 *)((const uint8_t *)sg + sizeof *sg);
                 for (uint32_t t = 0; t < sg->nsects; t++, sc++) {
                     uint64_t a_ = sc->addr + slide, n_ = sc->size / 8;
-                    if (!strcmp(sg->segname, "__TEXT") && (sc->flags & 0x80000400u) && im->ncode < 16 && sc->size) {
+                    if (!strncmp(sg->segname, "__TEXT", 6) && (sc->flags & 0x80000400u) && im->ncode < A2X_NCODE && sc->size) {
                         im->code_a[im->ncode] = a_; im->code_e[im->ncode] = a_ + sc->size; im->ncode++;
                     }
                     if (!memcmp(sc->sectname, "__objc_classlist", 16)) { if (sect_ok(path, sc, sg, 8)) { im->objc.classlist = a_; im->objc.nclass = n_; } }
@@ -1225,6 +1273,7 @@ static int load_guest(const char *path, uint64_t slide, int trace, uint64_t *ent
                     else if (!memcmp(sc->sectname, "__objc_classrefs", 16)) { if (sect_ok(path, sc, sg, 8)) { im->objc.classrefs = a_; im->objc.nclassref = n_; } }
                     else if (!memcmp(sc->sectname, "__objc_superrefs", 16)) { if (sect_ok(path, sc, sg, 8)) { im->objc.superrefs = a_; im->objc.nsuperref = n_; } }
                     else if (!memcmp(sc->sectname, "__objc_selrefs\0\0", 16)) { if (sect_ok(path, sc, sg, 8)) { im->objc.selrefs = a_; im->objc.nselref = n_; } }
+                    else if (!memcmp(sc->sectname, "__a2x_relsel\0\0\0\0", 16)) { if (sect_ok(path, sc, sg, 8)) g_a2x_relsel_slot = (unsigned long *)(uintptr_t)a_; }
                     /* Swift and TLV sizes are BYTE sizes, not element counts, unlike the lists above */
                     /* 4-BYTE RELATIVE POINTERS, AND THE RUNTIME IS HANDED A BYTE RANGE IT WALKS TO
                           THE END (host_doors.c) — so a size that is not a multiple of 4 makes
@@ -1673,6 +1722,222 @@ static int a2x_ret_is_task_resume(unsigned long ret) {
     Dl_info di;
     return dladdr((const void *)(uintptr_t)ret, &di) && di.dli_fname && strstr(di.dli_fname, "libswift_Concurrency");
 }
+/* Native code that reaches a guest function through a 32-bit relative pointer faults into recover_guest_call on
+   every call. Swift layout strings do this: libswiftCore's singlePayloadEnumFN / multiPayloadEnumFN load an enum's
+   tag function as `cell + *(int32_t *)cell` and `call *%rax`, about 43,000 faults in one Control Center start
+   (79,000 in all). When a register at the fault holds a cell that resolves exactly to the target and lies in a
+   guest image's data, the cell is pointed once at an in-range callback stub, so later calls enter the
+   interpreter through the callback door without a fault.
+   Only return sites inside those libswiftCore functions are trusted: their callee takes pointer arguments and
+   returns one integer, which the callback door carries exactly. Code pages are never written (their bytes are
+   read through the alias), cells that straddle a cache line are left alone (a torn read would be a wild call),
+   and the number of cells is capped well under the in-range pool (4,096 stubs, full = abort). */
+extern unsigned long __arm2x86_cb_near(unsigned long fn, unsigned long want_base, unsigned long want_len);
+#define A2X_RELCELL_SITES 64
+#define A2X_RELCELL_MAX   2048
+#define A2X_NEAR_AT       (A2X_GUEST_BASE + 0x20000000UL)    /* where __arm2x86_cb_near places its pool */
+#define A2X_NEAR_LEN      (4096UL * 32UL)
+static pthread_mutex_t g_relcell_mu = PTHREAD_MUTEX_INITIALIZER;
+static unsigned long g_relcell_site[A2X_RELCELL_SITES];
+static signed char g_relcell_ok[A2X_RELCELL_SITES];
+static unsigned g_relcell_nsite, g_relcell_n;
+static int g_relcell_state;                     /* 0 = not checked, 1 = usable, -1 = off */
+
+/* dladdr in a shared-cache image scans its symbol table (~190 us here). Asked for every return site it cost
+      Control Center 1.6 s per start once the site table was full, more than the faults it removed. Only return
+      sites inside libswiftCore's __TEXT (found once) are looked up, and a full table means "no". */
+static unsigned long g_swc_lo, g_swc_hi;
+static int a2x_relcell_site_ok(unsigned long ret) {
+    if (!g_swc_lo) {
+        g_swc_lo = 1;
+        void *f = dlsym(RTLD_DEFAULT, "swift_retain");
+        Dl_info fi;
+        if (f && dladdr(f, &fi) && fi.dli_fbase) {
+            const struct mach_header_64 *mh = (const struct mach_header_64 *)fi.dli_fbase;
+            const struct load_command *lc = (const struct load_command *)(const void *)(mh + 1);
+            for (uint32_t i = 0; mh->magic == MH_MAGIC_64 && i < mh->ncmds; i++) {
+                if (lc->cmd == LC_SEGMENT_64 && !strcmp(((const struct segment_command_64 *)(const void *)lc)->segname, "__TEXT")) {
+                    g_swc_lo = (unsigned long)(uintptr_t)mh;
+                    g_swc_hi = g_swc_lo + ((const struct segment_command_64 *)(const void *)lc)->vmsize;
+                    break;
+                }
+                lc = (const struct load_command *)(const void *)((const char *)lc + lc->cmdsize);
+            }
+        }
+    }
+    if (ret < g_swc_lo || ret >= g_swc_hi) return 0;
+    for (unsigned i = 0; i < g_relcell_nsite; i++) if (g_relcell_site[i] == ret) return g_relcell_ok[i];
+    if (g_relcell_nsite >= A2X_RELCELL_SITES) return 0;
+    Dl_info di;
+    int ok = dladdr((const void *)(uintptr_t)ret, &di) && di.dli_sname && di.dli_fname
+             && strstr(di.dli_fname, "libswiftCore") && strstr(di.dli_sname, "PayloadEnumFN");
+    if (g_relcell_nsite < A2X_RELCELL_SITES) {
+        g_relcell_site[g_relcell_nsite] = ret; g_relcell_ok[g_relcell_nsite] = (signed char)ok; g_relcell_nsite++;
+    }
+    return ok;
+}
+
+static void a2x_relcell_redirect(const _STRUCT_X86_THREAD_STATE64 *ss, unsigned long tgt, unsigned long ret) {
+    if (g_relcell_state < 0) return;
+    pthread_mutex_lock(&g_relcell_mu);
+    if (g_relcell_state == 0) {
+        /* the pool goes into the reservation between the executable and the first library (0x140000000);
+           anything already mapped there turns the whole mechanism off */
+        g_relcell_state = 1;
+        for (unsigned i = 0; i < g_nimg; i++)
+            if (g_img[i].vmlo < A2X_NEAR_AT + A2X_NEAR_LEN && g_img[i].vmend > A2X_NEAR_AT) g_relcell_state = -1;
+    }
+    if (g_relcell_state < 0 || g_relcell_n >= A2X_RELCELL_MAX || !a2x_relcell_site_ok(ret)) goto out;
+    {
+        unsigned long r[14] = { ss->__rax, ss->__rbx, ss->__rcx, ss->__rdx, ss->__rsi, ss->__rdi, ss->__r8, ss->__r9,
+                                ss->__r10, ss->__r11, ss->__r12, ss->__r13, ss->__r14, ss->__r15 };
+        for (unsigned k = 0; k < 14; k++) {
+            unsigned long c = r[k];
+            if ((c & 63) > 60 || !guest_mapped(c, 4)) continue;
+            if (!a2x_pg_sealed || a2x_pg_sealed[(c - A2X_GUEST_BASE) >> A2X_PG_SHIFT] != 0) continue;
+            int32_t off;
+            memcpy(&off, (const void *)(uintptr_t)c, 4);
+            if (c + (unsigned long)(long)off != tgt) continue;
+            unsigned long st = __arm2x86_cb_near(tgt, A2X_GUEST_BASE, 0);
+            if (!st || st == tgt) { g_relcell_state = -1; goto out; }   /* the pool could not be placed */
+            long d = (long)st - (long)c;
+            if (d != (long)(int32_t)d) goto out;
+            mach_vm_address_t ra = c; mach_vm_size_t rs = 0; mach_port_t on = MACH_PORT_NULL;
+            vm_region_basic_info_data_64_t bi; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+            if (mach_vm_region(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi, &cnt, &on)
+                != KERN_SUCCESS || ra > c || ra + rs < c + 4) goto out;
+            unsigned long pg = c & ~4095UL;
+            int wr = (bi.protection & VM_PROT_WRITE) != 0;
+            if (!wr && mprotect((void *)(uintptr_t)pg, 4096, PROT_READ | PROT_WRITE)) goto out;
+            int32_t nv = (int32_t)d;
+            __atomic_store_n((int32_t *)(uintptr_t)c, nv, __ATOMIC_RELEASE);
+            if (!wr) mprotect((void *)(uintptr_t)pg, 4096, bi.protection & (PROT_READ | PROT_WRITE | PROT_EXEC));
+            g_relcell_n++;
+#if !A2X_SHIP
+            if (g_relcell_n <= 3) fprintf(a2x_errf(), "[host] relative cell 0x%lx -> stub 0x%lx for guest 0x%lx\n", c, st, tgt);
+#endif
+            goto out;
+        }
+    }
+out:
+    pthread_mutex_unlock(&g_relcell_mu);
+}
+/* Native code that loads an ABSOLUTE 64-bit guest function pointer from guest data (witness tables, value-witness
+   tables, metadata) and runs `call *%rax` / `call *off(%reg)` faults into recover_guest_call on every call
+   (swift_release_dealloc, dynamic casts, _arrayForceCast, createBoundGenericType, ...). Here the call
+   instruction just before the return address is decoded (ff /2 with mod 00, 01 or 10; REX.B 0x41 for r8-r15; SIB
+   and rip-relative forms are NOT decoded and are skipped). For each decoded (base register, displacement) the
+   cell c = reg + disp must be an 8-byte-aligned guest-mapped DATA word (page value 0 in a2x_pg_sealed, never a
+   code page) holding exactly tgt. That equality is the proof the call went through c. The cell is then replaced
+   by __arm2x86_cb(tgt), the linked 64-bit callback door; an absolute cell has no range limit, so the near pool
+   is not used and nothing here consumes it.
+   WHY THIS IS SAFE, and the assumption: the stub reached through the cell is the same door recover_guest_call
+   ends in for a raw guest pointer, so it must carry the callee's arguments and result the way recover_guest_call
+   does. That holds for plain C-ABI-shaped callees (up to 6 integer args, one integer result), which is all the
+   libswiftCore / libobjc sites do with a witness or metadata function. Return sites that recover_guest_call
+   treats specially are therefore refused: a site followed by `sub $8,%rsp` (swiftasync rebalance). RISKS NOT
+   REMOVED: (1) the sret probe, cxx_small and by-value-struct paths of recover_guest_call are not replicated by
+   the door, so a cell whose callee returns through memory would change behaviour; (2) anything else that reads
+   the same cell (guest code comparing or calling the pointer, identity checks) now sees the stub address;
+   (3) a 0x41 byte ending the previous instruction can mimic REX.B, so both readings are tried and the cell
+   check above is what decides. Only libswiftCore and libobjc __TEXT return sites are trusted; their ranges are
+   found once (no dladdr per call, ~190 us each), the cell count is capped, and a site that never matches is
+   dropped after a few misses. Stores are one atomic 8-byte word, so a racing reader sees the old or new pointer. */
+#define A2X_ABSCELL_MAX   8192
+#define A2X_ABSCELL_SITES 512
+#define A2X_ABSCELL_MISS  4
+static pthread_mutex_t g_abscell_mu = PTHREAD_MUTEX_INITIALIZER;
+static unsigned long g_abs_rlo[2], g_abs_rhi[2];
+static int g_abs_rng_done;
+static unsigned long g_abscell_site[A2X_ABSCELL_SITES];
+static unsigned char g_abscell_miss[A2X_ABSCELL_SITES];
+static unsigned g_abscell_nsite, g_abscell_n;
+
+static void a2x_abscell_range(int ix, const char *sym) {
+    void *f = dlsym(RTLD_DEFAULT, sym);
+    Dl_info fi;
+    if (!f || !dladdr(f, &fi) || !fi.dli_fbase) return;
+    const struct mach_header_64 *mh = (const struct mach_header_64 *)fi.dli_fbase;
+    const struct load_command *lc = (const struct load_command *)(const void *)(mh + 1);
+    for (uint32_t i = 0; mh->magic == MH_MAGIC_64 && i < mh->ncmds; i++) {
+        if (lc->cmd == LC_SEGMENT_64 && !strcmp(((const struct segment_command_64 *)(const void *)lc)->segname, "__TEXT")) {
+            g_abs_rlo[ix] = (unsigned long)(uintptr_t)mh;
+            g_abs_rhi[ix] = g_abs_rlo[ix] + ((const struct segment_command_64 *)(const void *)lc)->vmsize;
+            return;
+        }
+        lc = (const struct load_command *)(const void *)((const char *)lc + lc->cmdsize);
+    }
+}
+
+static void a2x_abscell_redirect(const _STRUCT_X86_THREAD_STATE64 *ss, unsigned long tgt, unsigned long ret) {
+    pthread_mutex_lock(&g_abscell_mu);
+    if (!g_abs_rng_done) {
+        g_abs_rng_done = 1;
+        a2x_abscell_range(0, "swift_retain");
+        a2x_abscell_range(1, "objc_msgSend");
+    }
+    if (g_abscell_n >= A2X_ABSCELL_MAX || !a2x_pg_sealed) goto out;
+    if (!((ret >= g_abs_rlo[0] && ret < g_abs_rhi[0]) || (ret >= g_abs_rlo[1] && ret < g_abs_rhi[1]))) goto out;
+    {
+        unsigned si = 0;
+        for (; si < g_abscell_nsite; si++) if (g_abscell_site[si] == ret) break;
+        if (si < g_abscell_nsite && g_abscell_miss[si] >= A2X_ABSCELL_MISS) goto out;
+        const unsigned char *rp = (const unsigned char *)(uintptr_t)ret;
+        /* the swiftasync rebalance at the return site: left to recover_guest_call */
+        if (rp[0] == 0x48 && rp[1] == 0x83 && rp[2] == 0xec && rp[3] == 0x08) goto out;
+        /* a throwing Swift callee hands its error back in r12; the callback door does not write r12 back
+           (recover_guest_call does), so a site that tests or moves r12 right after the call stays on the fault path */
+        if ((rp[0] == 0x4d && rp[1] == 0x85 && rp[2] == 0xe4) || (rp[0] == 0x4d && rp[1] == 0x89 && (rp[2] & 0x38) == 0x20)
+            || (rp[0] == 0x4c && rp[1] == 0x89 && (rp[2] & 0x38) == 0x20) || (rp[0] == 0x4d && rp[1] == 0x85 && rp[2] == 0xe4)) goto out;
+        /* register values by x86 encoding number (rsp = 0: SIB forms are never decoded) */
+        unsigned long rv[16] = { ss->__rax, ss->__rcx, ss->__rdx, ss->__rbx, 0, ss->__rbp, ss->__rsi, ss->__rdi,
+                                 ss->__r8, ss->__r9, ss->__r10, ss->__r11, ss->__r12, ss->__r13, ss->__r14, ss->__r15 };
+        unsigned long cand[6]; unsigned nc = 0;
+        /* length of modrm+disp (2, 3 or 6), with and without a REX.B prefix in front of 0xff */
+        for (int form = 0; form < 3; form++) {
+            unsigned len = form == 0 ? 2 : form == 1 ? 3 : 6;
+            unsigned char mod = form == 0 ? 0x00 : form == 1 ? 0x40 : 0x80;
+            const unsigned char *q = rp - len;
+            unsigned char m = q[1];
+            if (q[0] != 0xff || (m & 0xc0) != mod || (m & 0x38) != 0x10) continue;
+            unsigned rm = m & 7;
+            if (rm == 4 || (form == 0 && rm == 5)) continue;           /* SIB, rip-relative */
+            long disp = 0;
+            if (form == 1) disp = (signed char)q[2];
+            else if (form == 2) { int32_t d32; memcpy(&d32, q + 2, 4); disp = d32; }
+            if (nc < 6) cand[nc++] = rv[rm] + (unsigned long)disp;                  /* no REX.B reading */
+            if (q[-1] == 0x41 && nc < 6) cand[nc++] = rv[rm + 8] + (unsigned long)disp;   /* REX.B reading */
+        }
+        int hit = 0;
+        for (unsigned k = 0; k < nc && !hit; k++) {
+            unsigned long c = cand[k];
+            if ((c & 7) || !guest_mapped(c, 8)) continue;
+            if (a2x_pg_sealed[(c - A2X_GUEST_BASE) >> A2X_PG_SHIFT] != 0) continue;   /* data page only */
+            unsigned long cur;
+            memcpy(&cur, (const void *)(uintptr_t)c, 8);
+            if (cur != tgt) continue;
+            unsigned long st = __arm2x86_cb(tgt);
+            if (!st || st == tgt) continue;
+            mach_vm_address_t ra = c; mach_vm_size_t rs = 0; mach_port_t on = MACH_PORT_NULL;
+            vm_region_basic_info_data_64_t bi; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+            if (mach_vm_region(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi, &cnt, &on)
+                != KERN_SUCCESS || ra > c || ra + rs < c + 8) continue;
+            unsigned long pg = c & ~4095UL;
+            int wr = (bi.protection & VM_PROT_WRITE) != 0;
+            if (!wr && mprotect((void *)(uintptr_t)pg, 4096, PROT_READ | PROT_WRITE)) continue;
+            __atomic_store_n((unsigned long *)(uintptr_t)c, st, __ATOMIC_RELEASE);
+            if (!wr) mprotect((void *)(uintptr_t)pg, 4096, bi.protection & (PROT_READ | PROT_WRITE | PROT_EXEC));
+            g_abscell_n++; hit = 1;
+#if !A2X_SHIP
+            if (g_abscell_n <= 3) fprintf(a2x_errf(), "[host] absolute cell 0x%lx -> stub 0x%lx for guest 0x%lx\n", c, st, tgt);
+#endif
+        }
+        if (si == g_abscell_nsite && si < A2X_ABSCELL_SITES) { g_abscell_site[si] = ret; g_abscell_miss[si] = 0; g_abscell_nsite++; }
+        if (!hit && si < g_abscell_nsite && g_abscell_miss[si] < 255) g_abscell_miss[si]++;
+    }
+out:
+    pthread_mutex_unlock(&g_abscell_mu);
+}
 static int recover_guest_call(void *uc_, unsigned long tgt) {
     ucontext_t *u = (ucontext_t *)uc_;
     if (!u || !u->uc_mcontext) return 0;
@@ -1684,6 +1949,14 @@ static int recover_guest_call(void *uc_, unsigned long tgt) {
     unsigned long ret = 0;
     memcpy(&ret, (const void *)(uintptr_t)ss->__rsp, 8);
     if (!ret) return 0;
+#if !A2X_SHIP
+    if (!getenv("A2X_CELLS_OFF"))
+#endif
+    a2x_relcell_redirect(ss, tgt, ret);     /* registers are still the native caller's here */
+#if !A2X_SHIP
+    if (!getenv("A2X_CELLS_OFF"))
+#endif
+    a2x_abscell_redirect(ss, tgt, ret);
 
     unsigned long xs[32];
     memset(xs, 0, sizeof xs);
@@ -1742,7 +2015,7 @@ static int recover_guest_call(void *uc_, unsigned long tgt) {
     memcpy(vs + 32, &fs->__fpu_xmm2, 16); memcpy(vs +  48, &fs->__fpu_xmm3, 16);
     memcpy(vs + 64, &fs->__fpu_xmm4, 16); memcpy(vs +  80, &fs->__fpu_xmm5, 16);
     memcpy(vs + 96, &fs->__fpu_xmm6, 16); memcpy(vs + 112, &fs->__fpu_xmm7, 16);
-    {   /* r14i: a by-value struct wider than 16 bytes: see a2x_tramp_byval */
+    {   /* a by-value struct wider than 16 bytes: see a2x_tramp_byval */
         extern int a2x_tramp_byval(unsigned long, int, const unsigned long *, const unsigned long *, const unsigned char *, unsigned long *, unsigned char *);
         const unsigned long gp_[6] = { ss->__rdi, ss->__rsi, ss->__rdx, ss->__rcx, ss->__r8, ss->__r9 };
         unsigned char xm_[128]; memcpy(xm_, vs, sizeof xm_);
@@ -1808,7 +2081,7 @@ static int recover_guest_call(void *uc_, unsigned long tgt) {
             if (g_trace_tramp > 0) fprintf(a2x_errf(), "[tramp] 0x%lx returns into `sub $8,%%rsp` but is not async: no extra pop\n", tgt);
             asyncsite = 0;
         }
-        /* r15a A SWIFTTAILCC CALLEE POPS ITS WHOLE ARGUMENT AREA, not just the async word. x86-64 puts
+        /* A SWIFTTAILCC CALLEE POPS ITS WHOLE ARGUMENT AREA, not just the async word. x86-64 puts
               integer args 7.. on the stack (arm64: 9..), so an arm64 callee that popped N bytes of stack arguments
               had N + 16 on x86, and the caller sized the area so that it plus the return address is 16-aligned.
               N = 0 gives the 8 this line always popped. sharingd: N = 16 -> 0x28; popping 8 left rsp 0x20 low and
@@ -1863,7 +2136,7 @@ static int recover_guest_call(void *uc_, unsigned long tgt) {
       libobjc's own _objc_fatal (no signal, so no fault handler) would say nothing at all. */
 /* C1 A CALL THROUGH A MISSING IMPORT WAS A BARE SIGSEGV AT pc 0.
       27.2 ships daemons for Apple-silicon-only hardware whose frameworks the x86_64 (Rosetta) cache does not carry AT
-      ALL — an Apple silicon 27.2 dyld_shared_cache_x86_64.map: CoreRepairCore 0, CentauriController 0, SPINANDClient 0 images. The
+      ALL — m6 27.2 dyld_shared_cache_x86_64.map: CoreRepairCore 0, CentauriController 0, SPINANDClient 0 images. The
       binder leaves those slots 0 (below), the arm64e stub does `adrp/add x17 = slot; ldr x16,[x17]; braa x16,x17`, and
       the daemon died SIGSEGV with "native rip 0": corerepaird+0x20e4 (a stub), centaurid, IOMFB_bics_daemon, all exit
       139 on the box. Every one is a corpse, and a KeepAlive daemon crash-looping is what fills the kernel corpse cap.
@@ -1893,6 +2166,14 @@ void a2x_missing_import_called(unsigned long slot, unsigned long site) {
         if (a2x_miss[k].slot != slot) continue;
         extern void a2x_stop_import(const char *, unsigned long);
         a2x_stop_import(a2x_miss[k].sym ? a2x_miss[k].sym : "(unnamed)", site);
+#if !A2X_SHIP
+        char b[512];
+        int m = snprintf(b, sizeof b, "[host] MISSING IMPORT CALLED: %s (slot %#lx, guest call site %#lx) — no native x86 "
+                         "definition on this OS (Apple-silicon-only library?); exit 69 EX_UNAVAILABLE instead of SIGSEGV at 0\n",
+                         a2x_miss[k].sym ? a2x_miss[k].sym : "(unnamed)", slot, site);
+        if (m > (int)sizeof b - 1) m = (int)sizeof b - 1;
+        ssize_t ig = write(2, b, (size_t)m); (void)ig;
+#endif
         _exit(69);
     }
 }
@@ -1927,6 +2208,16 @@ static void a2x_report_to_file(const char *gpath, int argc, char **argv) {
     if (fstat(fd, &fs) != 0 || !S_ISREG(fs.st_mode) || fs.st_nlink != 1 || fs.st_uid != geteuid()) { close(fd); return; }
     ftruncate(fd, 0);
     if (fd != 2) { dup2(fd, 2); close(fd); }
+#if !A2X_SHIP
+    g_stage_live = 1;
+    time_t now = time(0);
+    char tb[64];
+    strftime(tb, sizeof tb, "%Y-%m-%d %H:%M:%S", localtime(&now));
+    fprintf(stderr, "[host] report %s pid %d uid %d at %s\n[host] guest %s\n[host] argc %d",
+            path, (int)getpid(), (int)getuid(), tb, gpath ? gpath : "?", argc);
+    for (int i = 0; i < argc && i < 6; i++) fprintf(stderr, " [%s]", argv[i] ? argv[i] : "");
+    fprintf(stderr, "\n");
+#endif
 }
 
 /* AT PID 1 THERE IS NO STDERR. Stock 27 launchd under the host died "initproc exited ... exit 139" with
@@ -1934,7 +2225,7 @@ static void a2x_report_to_file(const char *gpath, int argc, char **argv) {
       At PID 1 the report goes to /dev/console (the serial log); everywhere else it stays fd 2. */
 /* RE-SEAL AFTER ONE INSTRUCTION. The unseal below used to be permanent: one data read of a code page
       (a literal pool, a host peek) left it readable, and every later native->guest call into it paid the 3-24 ms
-      readable-page fault instead of 2.7 us.  t18: remoted 217,895 of them on ONE page (0x100001000) in ~10 min,
+      readable-page fault instead of 2.7 us. t18: remoted 217,895 of them on ONE page (0x100001000) in ~10 min,
       launchd ~11,800 — remoted spent its life in the kernel. Now the page is RW for the one faulting instruction
       (x86 trap flag), then copied into the alias (a store stays visible) and sealed PROT_NONE again.
    States in a2x_pg_sealed: 1 sealed, 2 open for one instruction (a data fault that sees 2 just retries — the B29
@@ -1942,7 +2233,7 @@ static void a2x_report_to_file(const char *gpath, int argc, char **argv) {
       load forever) and says so once. The trap is PROBED at install: no SIGTRAP back = re-seal off, old behaviour. */
 static int a2x_reseal_on;
 static unsigned char *a2x_pg_count;
-/* r14q ONE THREAD'S TRAP RE-SEALED EVERY THREAD'S PAGE. a2x_reseal_now() sealed all pending pages on any
+/* ONE THREAD'S TRAP RE-SEALED EVERY THREAD'S PAGE. a2x_reseal_now() sealed all pending pages on any
       thread's single-step trap, including a page another thread had just opened and not yet read. Eight threads reading
       one page (searchpartyuseragent's crash printers, dladdr on the main header 0x100000000) each re-sealed the others'
       page before it was used: 57 min at 645% CPU, 97% of it system time, none reached _exit. Now each thread holds a
@@ -1956,7 +2247,7 @@ static volatile int a2x_trap_probe;
    alias refreshes. Otherwise one thread makes the alias read-only during the
    other thread's copy (the previously fixed B32p failure). */
 static int a2x_reseal_lk;
-/* r14h: a fault taken while holding this lock re-enters the handler on the same thread. Measured: MenuBarAgent spun
+/* a fault taken while holding this lock re-enters the handler on the same thread. Measured: MenuBarAgent spun
    at 295% CPU for 4.6 hours, three threads in sched_yield under _sigtramp. The owner proceeds and says so once. */
 static int g_errfd;
 static volatile unsigned long a2x_reseal_own;
@@ -1964,6 +2255,10 @@ static int a2x_reseal_depth;
 static void a2x_reseal_lock(void) {
     unsigned long me = (unsigned long)pthread_self();
     if (__atomic_load_n(&a2x_reseal_own, __ATOMIC_ACQUIRE) == me) {
+#if !A2X_SHIP
+        static int said;
+        if (!said) { said = 1; static const char m[] = "[host] reseal lock re-entered on its owner thread\n"; ssize_t ig = write(g_errfd, m, sizeof m - 1); (void)ig; }
+#endif
         a2x_reseal_depth++;
         return;
     }
@@ -2050,7 +2345,7 @@ static int g_errfd = 2;
 static __thread int g_fault_depth, g_lowstack_said;
 static const struct mach_header_64 *guest_mh(unsigned i);
 static void a2x_report_swift_types(unsigned long rsp, unsigned long hi) {
-    /* r14l: a fault inside native SwiftUI shows only addresses. Names every struct, enum and optional metadata pointer in the
+    /* a fault inside native SwiftUI shows only addresses. Names every struct, enum and optional metadata pointer in the
        first 600 stack words, plus the words of each pointer that a metadata word sits beside. The process is already dying, so a
        runtime call is acceptable; every read goes through vm_read_overwrite so a stale word cannot fault here. */
     typedef struct { const char *p; size_t n; } tn_t;
@@ -2091,14 +2386,22 @@ static void fault_lowstack_check(int sig, unsigned long fa, void *uc) {
     unsigned long left = rsp - (hi - sz);
     if (left >= (96u << 10)) return;
     g_lowstack_said = 1;
+#if !A2X_SHIP
+    char b[400];
+    int n = snprintf(b, sizeof b, "[host] LOW-STACK %lu bytes left of %lu at fault depth %d sig %d rip %#llx si_addr %#lx pid %d %s\n",
+                     left, sz, g_fault_depth, sig, (unsigned long long)((ucontext_t *)uc)->uc_mcontext->__ss.__rip, fa,
+                     (int)getpid(), g_nimg ? g_img[0].path : "?");
+    if (n > (int)sizeof b - 1) n = (int)sizeof b - 1;
+    ssize_t ig = write(g_errfd, b, (size_t)n); (void)ig;
+#endif
 }
 /* AN ALIGNED SSE OPERAND AT AN ADDRESS THAT IS NOT 16-BYTE ALIGNED. Apple's x86_64 system code on macOS 27 only ever
    runs under Rosetta, which does not raise the alignment fault a real Intel processor does, so it carries latent ones:
    VectorKit keeps its camera view at 16n+8 and reads it with `movapd 0x328(%r14), %xmm2`, `mulpd 0x338(%rsi), %xmm0`
    and the like; every application that shows a map died there with a general-protection fault (Weather, Find My;
    measured). Complete the instruction the way it completes there and continue:
- a store (movaps/movapd/movdqa to memory, movntps/pd, movntdq) is done here as a plain 16-byte copy;
- anything else reads its operand: the 16 bytes are copied to an aligned slot on a per-thread page and the thread
+   · a store (movaps/movapd/movdqa to memory, movntps/pd, movntdq) is done here as a plain 16-byte copy;
+   · anything else reads its operand: the 16 bytes are copied to an aligned slot on a per-thread page and the thread
      resumes at a copy of the instruction whose memory operand is that slot, followed by a jump back.
    Only for trap 13, only legacy-SSE encodings (0F, 0F 38, 0F 3A maps), only when the operand really is misaligned, and
    never for guest addresses. Anything it does not recognise is left to fault as before. */
@@ -2172,6 +2475,12 @@ static int a2x_sse_align_fixup(void *uc_) {
         unsigned long back = rip + i; memcpy(c + n, &back, 8);
         ss->__rip = (unsigned long)(uintptr_t)c;
     }
+#if !A2X_SHIP
+    if (__atomic_fetch_add(&a2x_sse_fixups, 1, __ATOMIC_RELAXED) < 4) {
+        char tb[176]; int tn = snprintf(tb, sizeof tb, "[host] aligned SSE operand at unaligned 0x%lx (native rip 0x%lx, map %u op %02x) completed unaligned\n", ea, rip, map, op);
+        ssize_t ig = write(2, tb, (size_t)tn); (void)ig;
+    }
+#endif
     return 1;
 }
 /* THE STOP RECORD. What the interpreter leaves behind when it stops a program: always on, in both flavours, no
@@ -2218,7 +2527,7 @@ static void stop_add(struct stop_buf *s, const char *fmt, ...) {
 static const char *stop_base(const char *p) { const char *b = p ? strrchr(p, '/') : 0; return b ? b + 1 : (p ? p : "?"); }
 static void stop_where(char *out, size_t n, unsigned long a) {
     for (unsigned i = 0; i < g_nimg; i++)
-        if (g_img[i].vmlo <= g_img[i].vmend && a >= g_img[i].vmlo && a < g_img[i].vmend) {
+        if (img_has(i, a)) {
             snprintf(out, n, "%s+0x%lx", stop_base(g_img[i].path), a - (unsigned long)(uintptr_t)guest_mh(i)); return; }
     Dl_info di;
     if (a && dladdr((const void *)(uintptr_t)a, &di) && di.dli_fname) {
@@ -2241,6 +2550,10 @@ void a2x_stop_record(const char *reason, const char *detail, int sig, const void
         for (int i = 0; i < 200 && !__atomic_load_n(&g_stop_done, __ATOMIC_ACQUIRE); i++) usleep(10000);
         return;
     }
+#if !A2X_SHIP
+    /* lab: hold the dead process so malloc_history / vmmap can read it */
+    { const char *ps = getenv("A2X_STOP_PAUSE"); if (ps && atoi(ps) > 0) { fprintf(stderr, "[host] STOP-PAUSE pid %d fault %p reason %s\n", getpid(), fa, reason ? reason : "?"); sleep((unsigned)atoi(ps)); } }
+#endif
     static struct stop_buf s; s.n = 0;
     char w[320], w2[320];
     stop_add(&s, "FATAL: %s%s%.400s\n", reason ? reason : "stop", detail && *detail ? " " : "", detail ? detail : "");
@@ -2304,8 +2617,21 @@ void a2x_stop_record(const char *reason, const char *detail, int sig, const void
     /* a sandboxed daemon cannot create that folder; the system log reaches every process (read it with
           `log show --predicate 'eventMessage CONTAINS "a2x-stop"'`) */
     {
+        /* syslog allocates. When the stop is an abort raised inside the allocator (a heap-corruption report), this
+           thread already holds the allocator's lock and the call never returns: the process then neither exits nor
+           reports, and its other threads spin (measured: one agent at 1,100 % CPU for 13 minutes). A real-time timer
+           with the default action ends the process if the call has not returned in 3 seconds; when it does return,
+           the previous timer and action are put back. Both calls are safe in a signal handler. */
         extern void syslog(int, const char *, ...);
+        struct sigaction dfl, was; memset(&dfl, 0, sizeof dfl); dfl.sa_handler = SIG_DFL;
+        struct itimerval arm = { { 0, 0 }, { 3, 0 } }, wasit;
+        int ha = sigaction(SIGALRM, &dfl, &was), ht = setitimer(ITIMER_REAL, &arm, &wasit);
+        sigset_t al, wasm; sigemptyset(&al); sigaddset(&al, SIGALRM);
+        int hm = pthread_sigmask(SIG_UNBLOCK, &al, &wasm);
         syslog(3, "%.3900s", s.b);
+        if (ht == 0) setitimer(ITIMER_REAL, &wasit, 0);
+        if (ha == 0) sigaction(SIGALRM, &was, 0);
+        if (hm == 0) pthread_sigmask(SIG_SETMASK, &wasm, 0);
     }
     __atomic_store_n(&g_stop_done, 1, __ATOMIC_RELEASE);
 }
@@ -2330,20 +2656,30 @@ static void fault(int sig, siginfo_t *si, void *uc) {
                           uc, sig, fa, si ? si->si_code : -1, mc->__ss.__rip, mc->__ss.__rsp,
                           (unsigned)mc->__es.__trapno, (unsigned)mc->__es.__err, (unsigned long long)mc->__es.__faultvaddr);
         ssize_t ig2 = write(g_errfd, tb, (size_t)tn); (void)ig2;
+        /* a jump to 0: the words around rsp name the native frame that made it (return addresses, saved rbp) */
+        if (mc->__ss.__rip == 0) {
+            const unsigned long *w = (const unsigned long *)(uintptr_t)(mc->__ss.__rsp - 64);
+            for (int i = 0; i < 40; i++) {
+                tn = snprintf(tb, sizeof tb, "[rip0] rsp%+4d 0x%016lx\n", i * 8 - 64, w[i]);
+                ig2 = write(g_errfd, tb, (size_t)tn); (void)ig2;
+            }
+            tn = snprintf(tb, sizeof tb, "[rip0] rbp 0x%llx rax 0x%llx r14 0x%llx r13 0x%llx\n", mc->__ss.__rbp, mc->__ss.__rax, mc->__ss.__r14, mc->__ss.__r13);
+            ig2 = write(g_errfd, tb, (size_t)tn); (void)ig2;
+        }
     }
     if (a2x_pg_sealed && fa >= A2X_GUEST_BASE && fa < A2X_GUEST_BASE + A2X_GUEST_LEN
         && a2x_pg_sealed[(fa - A2X_GUEST_BASE) >> A2X_PG_SHIFT] == 2 && uc
         && (unsigned long)((ucontext_t *)uc)->uc_mcontext->__ss.__rip == fa) {
-        /* B23b A NATIVE CALL INTO A CODE PAGE THAT A DATA ACCESS UNSEALED: seal it again, then recover the call.
-              Left readable, every call into it is a 3-24 ms fetch fault (MenuBarAgent: 21% of ~1,000 calls/s,
+        /* B23b · A NATIVE CALL INTO A CODE PAGE THAT A DATA ACCESS UNSEALED: seal it again, then recover the call.
+              Left readable, every call into it is a 3-24 ms fetch fault (MenuBarAgent 21% of ~1,000 calls/s,
               13 pages, err 0x15). This one call pays it; the next is 2.7 us. The alias is refreshed first because
               the page was writable while unsealed; mark 1 before dropping the page so a reader sees the copy. */
-        /* B32p TWO THREADS RE-SEALING ONE PAGE AT ONCE. Each opened the alias RW, copied, and made it R again, so the
+        /* B32p · TWO THREADS RE-SEALING ONE PAGE AT ONCE. Each opened the alias RW, copied, and made it R again, so the
               first to finish made the alias read-only under the second's memcpy: SIGSEGV writing 0x2000e3020 (dest +0x20,
-              rdx 0xfe0 left), an address no arm recovers. Bare metal 15:2x, WallpaperAgent exit 139 on 3 of 4
+              rdx 0xfe0 left), an address no arm recovers. Bare metal, WallpaperAgent exit 139 on 3 of 4
               starts, page 0x1000e3 (the B29 jump-table page). One re-seal at a time; the flag is read again under the
               lock because the page may already be sealed, and then the retried call simply faults back here as 1. */
-        /* r14h: this arm had its own static lock of the same name, so it could seal a page during the other arm's copy */
+        /* this arm had its own static lock of the same name, so it could seal a page during the other arm's copy */
         a2x_reseal_lock();
         if (a2x_pg_sealed[(fa - A2X_GUEST_BASE) >> A2X_PG_SHIFT] == 2
             && !(a2x_pg_ref && a2x_pg_ref[(fa - A2X_GUEST_BASE) >> A2X_PG_SHIFT])) {   /* r14q */
@@ -2362,10 +2698,10 @@ static void fault(int sig, siginfo_t *si, void *uc) {
         }
         a2x_reseal_unlock();
     }
-    /* B29 A DATA ACCESS THAT LOST THE RACE TO ANOTHER THREAD'S UNSEAL. The fault is taken while the page is
+    /* B29 · A DATA ACCESS THAT LOST THE RACE TO ANOTHER THREAD'S UNSEAL. The fault is taken while the page is
           PROT_NONE; by the time this handler reads the flag another thread has unsealed it (2), so neither the
           seal-again arm (rip == fa only) nor the unseal arm (== 1 only) matched and a plain retry was reported as a
-          crash. Bare metal: WallpaperAgent SIGBUS at guest pc 0x1000e38b4 (ldr w16, [x17, x16, lsl #2], a
+          crash. Bare metal WallpaperAgent SIGBUS at guest pc 0x1000e38b4 (ldr w16, [x17, x16, lsl #2], a
           jump table in __text), faulting address 0x1000e3950, intermittent (alive on some launches, 248 runs).
           Opening the page again is idempotent, and a page another thread re-seals in between faults back here as 1. */
     if (a2x_pg_sealed && fa >= A2X_GUEST_BASE && fa < A2X_GUEST_BASE + A2X_GUEST_LEN
@@ -2394,7 +2730,7 @@ static void fault(int sig, siginfo_t *si, void *uc) {
                 a2x_reseal_unlock();
                 goto a2x_unseal_failed;
             }
-            /* r13m a RELEASED original reads as zeros: its bytes are in the alias (shared at seal time) */
+            /* a RELEASED original reads as zeros: its bytes are in the alias (shared at seal time) */
             if (a2x_pg_disc && a2x_pg_disc[(pg - A2X_GUEST_BASE) >> A2X_PG_SHIFT]) {
                 memcpy((void *)pg, (const void *)(pg + a2x_alias_delta), 0x1000);
                 a2x_pg_disc[(pg - A2X_GUEST_BASE) >> A2X_PG_SHIFT] = 0;
@@ -2404,6 +2740,13 @@ static void fault(int sig, siginfo_t *si, void *uc) {
             unsigned char *cnt = a2x_pg_count ? &a2x_pg_count[(pg - A2X_GUEST_BASE) >> A2X_PG_SHIFT] : 0;
             if (a2x_reseal_on && cnt && (a2x_pg_ref ? a2x_join_open(pg, uc) : a2x_reseal_open(pg))) {   /* no cap — an open code page costs an exec fault per call */
                 if (*cnt < 255) (*cnt)++;
+#if !A2X_SHIP
+                if (*cnt == 64) {
+                    char b[160];
+                    int n = snprintf(b, sizeof b, "[host] code page 0x%lx read as data 64 times (rip 0x%lx): still re-sealing\n", pg, rip_);
+                    ssize_t ig = write(g_errfd, b, (size_t)(n < (int)sizeof b ? n : (int)sizeof b - 1)); (void)ig;
+                }
+#endif
                 __atomic_store_n(st, 2, __ATOMIC_RELEASE);
                 a2x_reseal_unlock();
                 ((ucontext_t *)uc)->uc_mcontext->__ss.__rflags |= 0x100ULL;   /* trap after this one instruction */
@@ -2412,6 +2755,11 @@ static void fault(int sig, siginfo_t *si, void *uc) {
             __atomic_store_n(st, 0, __ATOMIC_RELEASE);
             a2x_reseal_unlock();
             if (cnt && *cnt == 64) {
+#if !A2X_SHIP
+                char b[160];
+                int n = snprintf(b, sizeof b, "[host] code page 0x%lx read as data 64 times (rip 0x%lx): left open\n", pg, rip_);
+                ssize_t ig = write(g_errfd, b, (size_t)(n < (int)sizeof b ? n : (int)sizeof b - 1)); (void)ig;
+#endif
                 *cnt = 65;
             }
             return;
@@ -2445,13 +2793,13 @@ a2x_unseal_failed:
     unsigned long a2x_rpc = a2x_report_pc(&a2x_rinsn);
     const char *gip_ = "?"; unsigned long goff_ = a2x_rpc;
     for (unsigned i_ = 0; i_ < g_nimg; i_++)
-        if (g_img[i_].vmlo <= g_img[i_].vmend && a2x_rpc >= g_img[i_].vmlo && a2x_rpc < g_img[i_].vmend) {
+        if (img_has(i_, a2x_rpc)) {
             gip_ = g_img[i_].path; goff_ = a2x_rpc - (unsigned long)(uintptr_t)guest_mh(i_); break; }
     int n = snprintf(b, sizeof b,
                      "\n[host] %s at guest pc 0x%lx (insn 0x%08x), faulting address %p | pid %d %s | pc in %s+0x%lx\n",
                      nm, a2x_rpc, a2x_rinsn, si ? si->si_addr : 0, (int)getpid(), g_nimg ? g_img[0].path : "?", gip_, goff_);
     ssize_t ignored = write(g_errfd, b, (size_t)n);
-    /* t28 THE GUEST CALLER FIRST. The native diagnostics below can fault themselves; the guest lr and
+    /* t28 · THE GUEST CALLER FIRST. The native diagnostics below can fault themselves; the guest lr and
           argument registers are the diagnosis of a bad native call, so they print before anything risky. */
     if (a64_cur_state) { const a64 *g0 = a64_cur_state;
         n = snprintf(b, sizeof b, "[host]   guest lr %#lx fp %#lx sp %#lx x0 %#lx x1 %#lx x2 %#lx x8 %#lx x19 %#lx x20 %#lx x21 %#lx\n",
@@ -2604,7 +2952,7 @@ static int dump_rd(unsigned long a, unsigned long *v) {
 }
 static int dump_name(char *b, size_t bs, unsigned long a) {
     for (unsigned i = 0; i < g_nimg; i++)
-        if (a >= g_img[i].vmlo && a < g_img[i].vmend) {
+        if (img_has(i, a)) {
             const char *nm = strrchr(g_img[i].path, '/');
             return snprintf(b, bs, "%s+%#lx", nm ? nm + 1 : g_img[i].path, (unsigned long)(a - g_img[i].slide));
         }
@@ -2641,8 +2989,8 @@ static void stackdump(int sig, siginfo_t *si, void *uc) {
     }
     (void)ig;
 }
-/* B32s THE macOS 27 KERNEL REFUSES SOME sigreturns WITH EPERM, AND _sigtramp ANSWERS WITH ud2.
-      Bare metal: WindowManager crash-looped 1,397 times (exit 139 -> SIGILL at _sigtramp+0x33). Measured with an
+/* B32s · THE macOS 27 KERNEL REFUSES SOME sigreturns WITH EPERM, AND _sigtramp ANSWERS WITH ud2.
+      Bare metal WindowManager crash-looped 1,397 times (exit 139 -> SIGILL at _sigtramp+0x33). Measured with an
       errno-reporting trampoline: __sigreturn returned -1 errno 1 (EPERM) on the main thread and a worker in the same
       instant, every launch, after ~405 good returns; the token was intact (r12 at the crash = r12 at handler entry, and
       uctx ^ token matched the delivery). The published xnu sigreturn has no EPERM path at all (EINVAL only), so this is a
@@ -2810,6 +3158,15 @@ static void install_fault_handler(void) {
     }
 }
 
+/* where a cache-built copy of a system library would be: $A2X_CACHESET (default /Library/NullMoth/cacheset)
+      followed by the library's own path. Present = used. */
+static int a2x_cacheset_path(const char *nm, char *out, size_t n) {
+    static const char *dir; static int init;
+    if (!init) { init = 1; dir = getenv("A2X_CACHESET"); if (!dir || !*dir) dir = "/Library/NullMoth/cacheset"; }
+    if ((size_t)snprintf(out, n, "%s%s", dir, nm) >= n) return 0;
+    struct stat st;
+    return !stat(out, &st) && S_ISREG(st.st_mode);
+}
 /* ── dependency walk, factored out of main so a late load runs the SAME code the executable's dependents do ── */
 #include "aot_dependency.h"
 static int a2x_aot_dependency(const char *path, uint64_t *preferred) {
@@ -2916,6 +3273,22 @@ static int scan_deps(unsigned from, uint64_t *next_slide, int trace, unsigned lo
                         (*next_slide) -= 0;
                     }
                 } else if (nm[0] == '/') {
+                    /* A CACHE SET WINS OVER THE NATIVE LIBRARY. Find My's frameworks exist natively (the
+                          Rosetta cache), but Swift values cross between the arm64 agent and them, and the two
+                          architectures lay out multi-payload enums differently; the arm64 copies built from the
+                          device's own cache by mkguestset.py load at their cache addresses (slide 0) instead. */
+                    char ov_[1200];
+                    if (a2x_cacheset_path(nm, ov_, sizeof ov_)) {
+                        int already = 0;
+                        for (unsigned j = 0; j < g_nimg; j++) if (!strcmp(g_img[j].path, ov_)) already = 1;
+                        if (!already) {
+                            if (trace) fprintf(stderr, "[host] cache set: %s\n", ov_);
+                            stage(ST_DEP_LOAD, (int)g_nimg, 0, ov_);
+                            if (load_guest(ov_, 0, trace, 0)) return 3;
+                        }
+                        c = (const struct lc *)((const uint8_t *)c + c->cmdsize);
+                        continue;
+                    }
                     uint64_t preferred = 0;
                     if (a2x_aot_dependency(nm, &preferred)) {
                         int already = 0;
@@ -2944,7 +3317,7 @@ static int scan_deps(unsigned from, uint64_t *next_slide, int trace, unsigned lo
                     void *dh_ = dlopen(nm, RTLD_LAZY | RTLD_GLOBAL);
                     const char *de_ = dh_ ? 0 : dlerror();   /* read before anything else can reset it */
                     if (!dh_ && a2x_sysdylib_guest_path(nm, gp_, sizeof gp_)) {
-                        /* 1102h no x86_64 slice anywhere: the file is guest code, exactly like a bundle framework */
+                        /* 1102h · no x86_64 slice anywhere: the file is guest code, exactly like a bundle framework */
                         int already = 0;
                         for (unsigned j = 0; j < g_nimg; j++) if (!strcmp(g_img[j].path, gp_)) already = 1;
                         if (!already) {
@@ -2995,7 +3368,12 @@ static void a2x_seal_code(unsigned first) {
         a2x_pg_disc = td == MAP_FAILED ? 0 : td;       /* r13m: no table = originals are kept (the old copy) */
         void *tr = mmap(0, (A2X_GUEST_LEN >> A2X_PG_SHIFT) * sizeof(unsigned short), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
         a2x_pg_ref = tr == MAP_FAILED ? 0 : tr;        /* r14q: no table = the old global pending slots */
-        a2x_alias_delta = A2X_ALIAS_BASE - A2X_GUEST_BASE;
+        /* The address is a hint. In some processes (widget extensions) something already holds it and the kernel
+           puts the window elsewhere; the window is wherever it landed, never the hinted address, or the remaps
+           below land on unreserved memory and the kernel kills the process (EXC_GUARD, DEALLOC_GAP). */
+        if ((uintptr_t)w != A2X_ALIAS_BASE && A2X_DBGENV("ARM2X86_TRACE"))
+            fprintf(stderr, "[host] alias window at %p, not 0x%lx\n", w, (unsigned long)A2X_ALIAS_BASE);
+        a2x_alias_delta = (unsigned long)(uintptr_t)w - A2X_GUEST_BASE;
     }
     unsigned long npg = 0;
     for (unsigned i = first; i < g_nimg; i++) {
@@ -3008,7 +3386,7 @@ static void a2x_seal_code(unsigned first) {
             unsigned long lo = (unsigned long)(a & ~0xfffUL), hi = (unsigned long)(e & ~0xfffUL);
             if (hi <= lo || lo < A2X_GUEST_BASE || hi > A2X_GUEST_BASE + A2X_GUEST_LEN) continue;
             unsigned long al = lo + a2x_alias_delta, len = hi - lo;
-            /* r13m THE ALIAS SHARES THE ORIGINAL'S PAGES (it was a memcpy: every sealed page dirty twice), then
+            /* THE ALIAS SHARES THE ORIGINAL'S PAGES (it was a memcpy: every sealed page dirty twice), then
                   the original is replaced by untouched PROT_NONE memory, so the code lives once. The alias holds the
                   very pages the original had, so there is no equality question. A data access that unseals a released
                   page copies it back from the alias first (fault(), a2x_pg_disc). ARM2X86_NO_SEALSHARE=1 = the copy. */
@@ -3038,7 +3416,7 @@ static void a2x_seal_code(unsigned first) {
             npg += len >> A2X_PG_SHIFT;
         }
     }
-    /* pid/ppid/path: a boot with no ssh is read from the serial console alone (xpcproxy loop) */
+    /* pid/ppid/path: a boot with no network login is read from the serial console alone (xpcproxy loop) */
     /* every exec printed this to the console; at serial speed that is milliseconds per process */
     if (A2X_DBGENV("ARM2X86_HOST_TRACE")) fprintf(stderr, "[host] sealed %lu code page(s) PROT_NONE (images %u..%u) pid %d ppid %d %s\n", npg, first,
             g_nimg ? g_nimg - 1 : 0, (int)getpid(), (int)getppid(), g_nimg ? g_img[0].path : "?");
@@ -3318,6 +3696,10 @@ static int exe_arm64_only(const char *path) {
     }
     return a64 && !x86;
 }
+/* A fat Apple bundle whose x86_64 slice answers by its build architecture (armident.c a2x_armident_guest_bundle):
+   a hosted arm64 process loads its arm64 slice instead, as it would on Apple silicon. */
+extern int a2x_armident_guest_bundle(const char *path);
+static int exe_guest_wanted(const char *path) { return exe_arm64_only(path) || a2x_armident_guest_bundle(path); }
 /* Maps the vendored arm64 libc++ as a guest image. 0 = mapped, or left native with the reason printed; 1 = the load failed. */
 static int map_guest_libcxx(uint64_t *next_slide, int trace) {
     if (g_libcxx_guest || A2X_DBGENV("ARM2X86_NO_GUEST_LIBCXX")) return 0;
@@ -3400,7 +3782,7 @@ static const char *nsb_exe(id b) {
     id p = ((id (*)(id, SEL))objc_msgSend)(b, sel_registerName("executablePath"));
     return p ? ((const char *(*)(id, SEL))objc_msgSend)(p, sel_registerName("UTF8String")) : 0;
 }
-/* 1102h where an arm64-only SYSTEM dylib really lives: the install name itself, or the same path inside the OS
+/* 1102h · where an arm64-only SYSTEM dylib really lives: the install name itself, or the same path inside the OS
       cryptex (dyld searches /System/Volumes/Preboot/Cryptexes/OS first for /usr/lib and /System/Library names). */
 static int a2x_sysdylib_guest_path(const char *nm, char *out, size_t n) {
     if (!nm || nm[0] != '/') return 0;
@@ -3411,7 +3793,7 @@ static int a2x_sysdylib_guest_path(const char *nm, char *out, size_t n) {
     }
     return 0;
 }
-static const char *nsb_guest_exe(id b) { const char *e = nsb_exe(b); return exe_arm64_only(e) ? e : 0; }
+static const char *nsb_guest_exe(id b) { const char *e = nsb_exe(b); return exe_guest_wanted(e) ? e : 0; }
 static signed char h_loadErr(id self, SEL c, id *err) {
     const char *e = nsb_guest_exe(self);
     if (e && a2x_late_guest_load(e)) { if (err) *err = 0; return 1; }
@@ -3459,14 +3841,18 @@ static id h_principal(id self, SEL c) {
    answer so the box can tell a wrong bundle from a right bundle that lacks the resource. */
 static id (*o_bfc)(id, SEL, Class);
 static int img_of(uint64_t a) {
-    for (unsigned i = 0; i < g_nimg; i++) if (a >= g_img[i].vmlo && a < g_img[i].vmend) return (int)i;
+    for (unsigned i = 0; i < g_nimg; i++) if (img_has(i, a)) return (int)i;
     return -1;
 }
 static int bundle_dir_of(const char *exe, char *out, size_t n) {
-    const char *m = strstr(exe, ".framework/");              /* Foo.framework/Versions/A/Foo -> Foo.framework */
-    if (m) { size_t l = (size_t)(m - exe) + 10; if (l >= n) return 0; memcpy(out, exe, l); out[l] = 0; return 1; }
-    m = strstr(exe, "/Contents/MacOS/");                     /* Foo.app/Contents/MacOS/Foo -> Foo.app */
-    if (m) { size_t l = (size_t)(m - exe); if (l >= n) return 0; memcpy(out, exe, l); out[l] = 0; return 1; }
+    /* The innermost bundle wins. A helper app inside a framework
+       (AddressBook.framework/Versions/A/Helpers/ABAssistantService.app/Contents/MacOS/ABAssistantService) was
+       answered with the framework, its own resources were not found, and it stopped on a nil path in a loop. */
+    const char *a = strstr(exe, "/Contents/MacOS/");         /* Foo.app/Contents/MacOS/Foo -> Foo.app */
+    const char *m = 0;
+    for (const char *q = exe; (q = strstr(q, ".framework/")) != 0; q += 11) m = q;   /* the last one */
+    if (a && (!m || a > m)) { size_t l = (size_t)(a - exe); if (l >= n) return 0; memcpy(out, exe, l); out[l] = 0; return 1; }
+    if (m) { size_t l = (size_t)(m - exe) + 10; if (l >= n) return 0; memcpy(out, exe, l); out[l] = 0; return 1; }   /* Foo.framework/Versions/A/Foo -> Foo.framework */
     return 0;
 }
 /* +[NSBundle bundleWithIdentifier:] FOR A GUEST FRAMEWORK. CoreFoundation answers from the bundles it already knows
@@ -3609,7 +3995,7 @@ extern int CFStringGetCString(const void *, char *, long, uint32_t);
 extern void CFRelease(const void *);
 static int cfb_guest_exe(const void *b, char *out, size_t n) {
     if (!b) return 0;
-    /* r14p: the first CFBundleCopyExecutableURL on a fresh bundle is relative to the bundle, and its file system path is the bare
+    /* the first CFBundleCopyExecutableURL on a fresh bundle is relative to the bundle, and its file system path is the bare
        name; later calls are absolute (measured: "IOHIDEventServicePlugin", then the full path). The bare name opened nothing, so
        every plug-in's first arm64-only check said no. WindowServer's first HID service failed with 0xe00002c7 and only the second
        worked: one boot lost the mouse, another the keyboard, by enumeration order alone. */
@@ -3619,7 +4005,7 @@ static int cfb_guest_exe(const void *b, char *out, size_t n) {
     CFRelease(rel_);
     if (!u) return 0;
     const void *s = CFURLCopyFileSystemPath(u, 0);
-    int ok = s && CFStringGetCString(s, out, (long)n, 0x08000100) && exe_arm64_only(out);
+    int ok = s && CFStringGetCString(s, out, (long)n, 0x08000100) && exe_guest_wanted(out);
     if (s) CFRelease(s);
     CFRelease(u);
     return ok;
@@ -3681,7 +4067,7 @@ static void *n_CFBundleGetDataPointerForName(const void *b, const void *name) {
     }
     return g_real_getdata(b, name);
 }
-/* r14j: THE OTHER HALF OF THE HID PLUG-IN ROUTE. n_CFBundleGetDataPointerForName serves plug-ins with an NSPrincipalClass.
+/* THE OTHER HALF OF THE HID PLUG-IN ROUTE. n_CFBundleGetDataPointerForName serves plug-ins with an NSPrincipalClass.
       The nine at the top of /System/Library/HIDPlugins use CFPlugInFactories instead (IOHIDNXEventTranslatorSessionFilter,
       IOHIDKeyboardFilter, IOHIDPointerScrollFilter and more) and 27 ships them arm64e-only, so native CFPlugInInstanceCreate
       returned NULL and they never ran. Measured: wrangler ActivityTickles 0, HIDIdleTime = uptime, IOPMUserIsActive No, System
@@ -3775,7 +4161,11 @@ static void a2x_route_native_cfbundle(void) {
                     int32_t d; memcpy(&d, t + o + 2, 4);
                     void **slot = (void **)(uintptr_t)(t + o + 6 + d);
                     void *cur = 0; vm_size_t got = 0;
-                    if (vm_read_overwrite(mach_task_self(), (vm_address_t)slot, sizeof cur, (vm_address_t)&cur, &got) || got != sizeof cur) continue;
+                    /* one kernel read per page of slots, not per slot: this walk ran about 2,900 of them on every start */
+                    { static uintptr_t okpg; uintptr_t sp_ = (uintptr_t)slot >> 12;
+                      if (sp_ == okpg && (((uintptr_t)slot + 7) >> 12) == sp_) cur = *slot;
+                      else { if (vm_read_overwrite(mach_task_self(), (vm_address_t)slot, sizeof cur, (vm_address_t)&cur, &got) || got != sizeof cur) continue;
+                             okpg = sp_; } }
                     void *rep_ = cur == (void *)g_real_getdata ? (void *)n_CFBundleGetDataPointerForName
                                : g_real_pifind && cur == (void *)g_real_pifind ? (void *)n_CFPlugInFindFactories
                                : g_real_piinst && cur == (void *)g_real_piinst ? (void *)n_CFPlugInInstanceCreate : (void *)0;
@@ -3792,7 +4182,7 @@ static void a2x_route_native_cfbundle(void) {
     }
     if (!hits) fprintf(stderr, "[host] native bundle route: 0 slots in IOKit (image found %u); HID plug-ins stay unloadable\n", found);
 }
-/* r14y NATIVE dlopen OF AN arm64e-ONLY IMAGE. 27.2 ships SkyLight's Resources/CursorAsset as arm64e + arm64e.x1
+/* NATIVE dlopen OF AN arm64e-ONLY IMAGE. 27.2 ships SkyLight's Resources/CursorAsset as arm64e + arm64e.x1
       (no x86_64): a code-less dylib whose one export `_cursors` (__DATA_CONST, 816 B) points into 8 MB of cursor art. Native
       SkyLight in WindowServer dlopens it, dyld answers "incompatible architecture", the builtin-cursor registry comes up
       empty: "Unknown builtin cursor com.apple.coregraphics.Arrow" every ~10 s and a black box where the pointer is.
@@ -3862,7 +4252,11 @@ static void a2x_route_native_dl(void) {
                     int32_t d; memcpy(&d, t + o + 2, 4);
                     void **slot = (void **)(uintptr_t)(t + o + 6 + d);
                     void *cur = 0; vm_size_t got = 0;
-                    if (vm_read_overwrite(mach_task_self(), (vm_address_t)slot, sizeof cur, (vm_address_t)&cur, &got) || got != sizeof cur) continue;
+                    /* one kernel read per page of slots, not per slot: this walk ran about 2,900 of them on every start */
+                    { static uintptr_t okpg; uintptr_t sp_ = (uintptr_t)slot >> 12;
+                      if (sp_ == okpg && (((uintptr_t)slot + 7) >> 12) == sp_) cur = *slot;
+                      else { if (vm_read_overwrite(mach_task_self(), (vm_address_t)slot, sizeof cur, (vm_address_t)&cur, &got) || got != sizeof cur) continue;
+                             okpg = sp_; } }
                     void *rep_ = cur == a2x_real_dlopen_p ? (void *)a2x_ndlopen : cur == a2x_real_dlsym_p ? (void *)a2x_ndlsym : (void *)0;
                     if (!rep_) continue;
                     vm_address_t pg = (vm_address_t)slot & ~(vm_address_t)(vm_page_size - 1);
@@ -3886,7 +4280,7 @@ static void *w_dlopen(const char *p, int fl) {
     }
     if (p && p[0] == '/' && exe_arm64_only(p) && a2x_late_guest_load(p)) return (void *)(A2X_HTAG | (unsigned long)late_find(p));
     void *h_ = dlopen(p, fl);
-    char gp_[1024];   /* 1102h an arm64-only system dylib in the OS cryptex is a guest too */
+    char gp_[1024];   /* 1102h · an arm64-only system dylib in the OS cryptex is a guest too */
     if (!h_ && p && a2x_sysdylib_guest_path(p, gp_, sizeof gp_) && a2x_late_guest_load(gp_)) return (void *)(A2X_HTAG | (unsigned long)late_find(gp_));
     return h_;
 }
@@ -4039,7 +4433,7 @@ static bool w_dyld_get_image_uuid(const struct mach_header *mh, uuid_t out) {
 static int w_dladdr(const void *a, Dl_info *info) {
     uint64_t x = (uint64_t)(uintptr_t)a;
     for (unsigned i = 0; i < g_nimg; i++) {
-        if (g_img[i].vmlo > g_img[i].vmend || x < g_img[i].vmlo || x >= g_img[i].vmend) continue;
+        if (!img_has(i, x)) continue;
         info->dli_fname = g_img[i].path;
         info->dli_fbase = (void *)guest_mh(i);
         info->dli_sname = 0;
@@ -4055,6 +4449,47 @@ static int w_dladdr(const void *a, Dl_info *info) {
 static int exit_diag_on(void) { return getpid() == 1 || getppid() == 1; }
 static const char *exit_diag_path(void) { return g_nimg ? g_img[0].path : "?"; }
 static void w_exit_diag(int c) {
+#if !A2X_SHIP        /* who called exit, for the lab: it reads guest frames and, for one program, calls a native function */
+    if (exit_diag_on()) { int n_ = *_NSGetArgc(); char **v_ = *_NSGetArgv(); fprintf(stderr, "[host] nsargv argc %d [%s] [%s] [%s]\n", n_, n_ > 0 && v_[0] ? v_[0] : "", n_ > 1 && v_[1] ? v_[1] : "", n_ > 2 && v_[2] ? v_[2] : ""); }
+    if (exit_diag_on()) fprintf(stderr, "[host] exit(%d) pid %d %s host-argc %d argv1 '%s'\n", c, (int)getpid(),
+                                exit_diag_path(), g_hargc + 1, g_hargc > 0 && g_hargv[0] ? g_hargv[0] : "-");
+    if (exit_diag_on() && c != 0 && a64_cur_state) {   /* 1102d · who called exit (patch_exitbt.py) */
+        const a64 *g0 = a64_cur_state; uint64_t fp = g0->x[29], sp = g0->sp, lr = g0->x[30];
+        { const char *ep = exit_diag_path(); size_t el = strlen(ep);
+          if (el >= 5 && !strcmp(ep + el - 5, "/Dock")) {
+            int (*mc)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "CGSMainConnectionID");
+            fprintf(stderr, "[host]   exit-dock global@0x10041e170=%#x once@0x10041e178=%#llx native CGSMainConnectionID=%#x\n",
+                    *(volatile uint32_t *)(uintptr_t)0x10041e170ULL, (unsigned long long)*(volatile uint64_t *)(uintptr_t)0x10041e178ULL,
+                    mc ? mc() : -1);
+          } }
+        fprintf(stderr, "[host]   exit-regs x19 %#llx x20 %#llx x21 %#llx x22 %#llx x23 %#llx x24 %#llx x25 %#llx x26 %#llx x27 %#llx x28 %#llx\n",
+                (unsigned long long)g0->x[19], (unsigned long long)g0->x[20], (unsigned long long)g0->x[21], (unsigned long long)g0->x[22],
+                (unsigned long long)g0->x[23], (unsigned long long)g0->x[24], (unsigned long long)g0->x[25], (unsigned long long)g0->x[26],
+                (unsigned long long)g0->x[27], (unsigned long long)g0->x[28]);
+        for (int k = 0; k < 11; k++) {
+            Dl_info di; const char *ip = "?"; uint64_t off = lr;
+            for (unsigned i = 0; i < g_nimg; i++)
+                if (img_has(i, lr)) {
+                    ip = g_img[i].path; off = lr - (uint64_t)(uintptr_t)guest_mh(i); break; }
+            if (ip[0] == '?' && dladdr((void *)(uintptr_t)lr, &di) && di.dli_fname) {
+                ip = di.dli_fname; off = lr - (uint64_t)(uintptr_t)di.dli_fbase; }
+            fprintf(stderr, "[host]   exit-bt[%d] %#llx %s+%#llx\n", k, (unsigned long long)lr, ip, (unsigned long long)off);
+            if (!fp || (fp & 15) || fp < sp || fp > sp + (8u << 20)) break;
+            lr = ((uint64_t *)(uintptr_t)fp)[1] & 0x0000007fffffffffULL; fp = ((uint64_t *)(uintptr_t)fp)[0];
+        }
+    }
+    if (exit_diag_on()) {   /* xpcproxy's inlined libxpc check reads slot 1 bytes 0 and 4 (bit 0 -> 141) */
+        extern struct { long once; unsigned char *ptr; } _os_alloc_once_table[];
+        unsigned char *g = _os_alloc_once_table[1].once == -1 ? _os_alloc_once_table[1].ptr : 0;
+        const char *xf = A2X_DBGENV("XPC_FLAGS");
+        fprintf(stderr, "[host] xpc-diag XPC_FLAGS=%s slot1 once=%lx", xf ? xf : "(unset)", _os_alloc_once_table[1].once);
+        if (g) for (int i = 0; i < 16; i++) fprintf(stderr, "%s%02x", i ? "" : " g=", g[i]);
+        fprintf(stderr, "\n");
+        extern char **environ; int ne = 0;
+        for (char **e = environ; e && *e; e++, ne++) if (ne < 8) fprintf(stderr, "[host] xpc-diag env[%d] %.120s\n", ne, *e);
+        fprintf(stderr, "[host] xpc-diag env count %d\n", ne);
+    }
+#endif
     exit(c);
 }
 static void w__exit_diag(int c) {
@@ -4079,7 +4514,122 @@ static void w_abort_diag(void) {
     if (exit_diag_on()) fprintf(stderr, "[host] abort() pid %d %s\n", (int)getpid(), exit_diag_path());
     abort();
 }
+#if !A2X_SHIP
+#include <fcntl.h>
+/* Lab trace of the XPC/directory bring-up into /private/var/tmp/xplog-<pid>.txt. Off unless ARM2X86_XPLOG is set, and
+   A2X_DBGENV is compiled out of shipping builds, so a released engine never writes it. When on, the file is opened
+   without following a link and readable by its owner only: the folder is world-writable and the name is predictable. */
+static FILE *a2x_xplog(const char *path) {
+    if (!A2X_DBGENV("ARM2X86_XPLOG")) return NULL;
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
+    return fd < 0 ? NULL : fdopen(fd, "a");
+}
+
+static const void *w_xpc_get_data_dump(void *d, const char *k, size_t *len) {
+    const void *(*f)(void *, const char *, size_t *) = (const void *(*)(void *, const char *, size_t *))dlsym(RTLD_DEFAULT, "xpc_dictionary_get_data");
+    const void *r = f ? f(d, k, len) : 0;
+    { char lp[64]; snprintf(lp, sizeof lp, "/private/var/tmp/xplog-%d.txt", (int)getpid());
+      FILE *lf = a2x_xplog(lp); if (lf) { fprintf(lf, "get_data %s -> %p len %zu (lenp %p)\n", k ? k : "(null)", r, len ? *len : 0, (void *)len); fclose(lf); } }
+    if (r && len && k && !strcmp(k, "blob")) {
+        char pth[64]; snprintf(pth, sizeof pth, "/private/var/tmp/xpblob-%d.bin", (int)getpid());
+        int fd = A2X_DBGENV("ARM2X86_XPLOG") ? open(pth, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600) : -1;
+        if (fd >= 0) { (void)write(fd, r, *len); close(fd); }
+    }
+    return r;
+}
+static size_t w_strnlen_log(const char *str, size_t max) {
+    size_t r = strnlen(str, max);
+    if (getppid() == 1) { char lp[64]; snprintf(lp, sizeof lp, "/private/var/tmp/xplog-%d.txt", (int)getpid());
+      FILE *lf = a2x_xplog(lp); if (lf) { fprintf(lf, "strnlen(%p, %zu) = %zu\n", (const void *)str, max, r); fclose(lf); } }
+    return r;
+}
+static void xlog_line(const char *fmt, const char *k, unsigned long long v, const char *sv) {
+    if (getppid() != 1) return;
+    char lp[64]; snprintf(lp, sizeof lp, "/private/var/tmp/xplog-%d.txt", (int)getpid());
+    FILE *lf = a2x_xplog(lp); if (lf) { fprintf(lf, fmt, k ? k : "(null)", v, sv ? sv : ""); fclose(lf); }
+}
+static void w_xset_str_log(void *d, const char *k, const char *v) {
+    void (*f)(void *, const char *, const char *) = (void (*)(void *, const char *, const char *))dlsym(RTLD_DEFAULT, "xpc_dictionary_set_string");
+    xlog_line("set_string %s %llu %s\n", k, 0, v); if (f) f(d, k, v);
+}
+static void w_xset_u64_log(void *d, const char *k, uint64_t v) {
+    void (*f)(void *, const char *, uint64_t) = (void (*)(void *, const char *, uint64_t))dlsym(RTLD_DEFAULT, "xpc_dictionary_set_uint64");
+    xlog_line("set_uint64 %s %#llx %s\n", k, (unsigned long long)v, 0); if (f) f(d, k, v);
+}
+static void w_xset_i64_log(void *d, const char *k, int64_t v) {
+    void (*f)(void *, const char *, int64_t) = (void (*)(void *, const char *, int64_t))dlsym(RTLD_DEFAULT, "xpc_dictionary_set_int64");
+    xlog_line("set_int64 %s %lld %s\n", k, (unsigned long long)v, 0); if (f) f(d, k, v);
+}
+#include <pwd.h>
+#include <membership.h>
+#include <xpc/xpc.h>
+#include <mach/mach.h>
+#include <servers/bootstrap.h>
+static struct passwd *w_getpwuid_log(uid_t u) {
+    mach_port_t tb = MACH_PORT_NULL, od = MACH_PORT_NULL;
+    task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &tb);
+    kern_return_t k1 = bootstrap_look_up(bootstrap_port, "com.apple.system.opendirectoryd.libinfo", &od);
+    errno = 0;
+    struct passwd *r = getpwuid(u);
+    int e = errno;
+    if (getppid() == 1) { char lp[64]; snprintf(lp, sizeof lp, "/private/var/tmp/xplog-%d.txt", (int)getpid());
+      FILE *lf = a2x_xplog(lp); if (lf) { fprintf(lf, "getpwuid(%u) = %p errno %d; bootstrap_port %#x task-bootstrap %#x od-lookup kr %#x port %#x\n",
+          (unsigned)u, (void *)r, e, bootstrap_port, tb, k1, od); fclose(lf); } }
+    if (!r && getppid() == 1) {
+        uuid_t uu; int m = mbr_uid_to_uuid(u, uu);
+        struct passwd *pn = getpwnam("root");
+        struct passwd pw, *pr = 0; char buf[4096]; int rr = getpwuid_r(u, &pw, buf, sizeof buf, &pr);
+        void *(*xpc_pipe_create_f)(const char *, uint64_t) = (void *(*)(const char *, uint64_t))dlsym(RTLD_DEFAULT, "xpc_pipe_create");
+        void *pp0 = xpc_pipe_create_f ? xpc_pipe_create_f("com.apple.system.opendirectoryd.libinfo", 0) : 0;
+        void *pp2 = xpc_pipe_create_f ? xpc_pipe_create_f("com.apple.system.opendirectoryd.libinfo", 2) : 0;
+        { char lp3[64]; snprintf(lp3, sizeof lp3, "/private/var/tmp/xplog-%d.txt", (int)getpid());
+          FILE *lf3 = a2x_xplog(lp3); if (lf3) { fprintf(lf3, "xpc_pipe_create libinfo flags0=%p flags2(priv)=%p\n", pp0, pp2); fclose(lf3); } }
+        { extern kern_return_t bootstrap_look_up2(mach_port_t, const char *, mach_port_t *, pid_t, uint64_t);
+          mach_port_t q1 = 0, q2 = 0; kern_return_t k1 = bootstrap_look_up2(bootstrap_port, "com.apple.system.opendirectoryd.libinfo", &q1, 0, 1);
+          kern_return_t k2 = bootstrap_look_up2(bootstrap_port, "com.apple.system.opendirectoryd.libinfo", &q2, 0, 0);
+          char lp4[64]; snprintf(lp4, sizeof lp4, "/private/var/tmp/xplog-%d.txt", (int)getpid());
+          FILE *lf4 = a2x_xplog(lp4); if (lf4) { fprintf(lf4, "look_up2 priv kr %#x port %#x / plain kr %#x port %#x\n", k1, q1, k2, q2); fclose(lf4); } }
+        int dsd = -1; { int (*f)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "_si_opendirectory_disabled"); if (f) dsd = 1; }
+        char lp2[64]; snprintf(lp2, sizeof lp2, "/private/var/tmp/xplog-%d.txt", (int)getpid());
+        FILE *lf2 = a2x_xplog(lp2); if (lf2) { fprintf(lf2, "fallbacks: mbr_uid_to_uuid=%d getpwnam=%p getpwuid_r=%d pr=%p sym_si_od_disabled=%d\n", m, (void *)pn, rr, (void *)pr, dsd); fclose(lf2); }
+    }
+    if (!r && getppid() == 1) {
+        xpc_connection_t c = xpc_connection_create_mach_service("com.apple.system.opendirectoryd.libinfo", NULL, XPC_CONNECTION_MACH_SERVICE_PRIVILEGED);
+        xpc_connection_set_event_handler(c, ^(xpc_object_t ev) { (void)ev; });
+        xpc_connection_activate(c);
+        xpc_object_t m = xpc_dictionary_create(NULL, NULL, 0);
+        xpc_dictionary_set_string(m, "probe", "x");
+        xpc_object_t rep = xpc_connection_send_message_with_reply_sync(c, m);
+        char *desc = rep ? xpc_copy_description(rep) : 0;
+        char lp[64]; snprintf(lp, sizeof lp, "/private/var/tmp/xplog-%d.txt", (int)getpid());
+        FILE *lf = a2x_xplog(lp); if (lf) { fprintf(lf, "od-xpc probe reply: %.300s\n", desc ? desc : "(null)"); fclose(lf); }
+        free(desc);
+    }
+    errno = e;
+    return r;
+}
+#endif
+#if !A2X_SHIP
+static kern_return_t w_tssp_log(task_t t, int which, mach_port_t port) {
+    kern_return_t k = task_set_special_port(t, which, port);
+    if (getppid() == 1) { char lp[64]; snprintf(lp, sizeof lp, "/private/var/tmp/xplog-%d.txt", (int)getpid());
+      FILE *lf = a2x_xplog(lp); if (lf) { fprintf(lf, "task_set_special_port(%#x, %d, %#x) = %#x\n", t, which, port, k); fclose(lf); } }
+    return k;
+}
+#endif
 #include <bsm/audit.h>
+#if !A2X_SHIP
+/* Lab rigs only: a virtual test machine answers kern.hv_vmm_present with 0 when /Library/NullMoth/a2x/lab/novmm
+ * exists, so Apple's update service asks the way real hardware does. Never built into the shipped host. */
+static int w_sysctlbyname_lab(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
+    int r = sysctlbyname(name, oldp, oldlenp, newp, newlen);
+    if (r == 0 && name && !strcmp(name, "kern.hv_vmm_present") && oldp && oldlenp && *oldlenp >= sizeof(int)) {
+        static int on = -1; if (on < 0) on = access("/Library/NullMoth/a2x/lab/novmm", F_OK) == 0;
+        if (on) *(int *)oldp = 0;
+    }
+    return r;
+}
+#endif
 /* Set when this program asked for a sandbox of its own and the call succeeded. abi_sbx.c reads it: only such a
  * program is told it is sandboxed when it asks about itself. */
 int a2x_sbx_entered;
@@ -4112,6 +4662,11 @@ static int w_setaudit_addr_keepbs(const struct auditinfo_addr *ai, int len) {
         restored = 1;
     }
     if (MACH_PORT_VALID(gbefore) && !MACH_PORT_VALID(bootstrap_port)) { bootstrap_port = gbefore; restored |= 2; }
+#if !A2X_SHIP
+    if (getppid() == 1) { char lp[64]; snprintf(lp, sizeof lp, "/private/var/tmp/xplog-%d.txt", (int)getpid());
+      FILE *lf = a2x_xplog(lp); if (lf) { fprintf(lf, "setaudit_addr = %d errno %d; task-bootstrap %#x -> %#x; bootstrap_port %#x -> %#x; restored %d\n",
+          r, e, before, after, gbefore, bootstrap_port, restored); fclose(lf); } }
+#endif
     errno = e;
     return r;
 }
@@ -4126,11 +4681,23 @@ static void *a2x_late_wrapper(const char *nm) {
         { "_NSGetExecutablePath", (void *)w_NSGetExecutablePath },
         { "_dyld_get_image_uuid", (void *)w_dyld_get_image_uuid },
         { "dladdr", (void *)w_dladdr },
+#if !A2X_SHIP
+        { "xpc_dictionary_get_data", (void *)w_xpc_get_data_dump },
+        { "strnlen", (void *)w_strnlen_log },
+        { "getpwuid", (void *)w_getpwuid_log },
+        { "sysctlbyname", (void *)w_sysctlbyname_lab },
+        { "xpc_dictionary_set_string", (void *)w_xset_str_log },
+        { "xpc_dictionary_set_uint64", (void *)w_xset_u64_log },
+        { "xpc_dictionary_set_int64", (void *)w_xset_i64_log },
+#endif
         { "setaudit_addr", (void *)w_setaudit_addr_keepbs },
         { "sandbox_init", (void *)w_sandbox_init },
         { "sandbox_init_with_parameters", (void *)w_sandbox_init_with_parameters },
         { "sandbox_init_with_extensions", (void *)w_sandbox_init_with_extensions },
         { "sandbox_apply", (void *)w_sandbox_apply },
+#if !A2X_SHIP
+        { "task_set_special_port", (void *)w_tssp_log },
+#endif
         { "exit", (void *)w_exit_diag }, { "_exit", (void *)w__exit_diag }, { "abort", (void *)w_abort_diag },
         { "abort_with_reason", (void *)w_abort_with_reason_diag },
         { "abort_with_payload", (void *)w_abort_with_payload_diag },
@@ -4148,6 +4715,8 @@ static void *a2x_late_wrapper(const char *nm) {
           (sig_guest.c). The raw arm64 address left sshd's listener spinning on its own sigchld_handler. */
     /* a guest spawn arch preference gains x86_64/any (spawn_arch.c): launchd's arm64-only list made
           xpcproxy's posix_spawn of every host-fat daemon fail with EBADARCH on the x86 kernel. */
+    /* an arm64 program asking what CPU it runs on is answered as Apple silicon (armident.c); native code is not */
+    { extern void *a2x_armident_wrapper(const char *); void *w = a2x_armident_wrapper(nm); if (w) return w; }
     { extern void *a2x_spawnarch_wrapper(const char *); void *w = a2x_spawnarch_wrapper(nm); if (w) return w; }
     { extern void *a2x_sig_wrapper(const char *); void *w = a2x_sig_wrapper(nm); if (w) return w; }
     extern void *a2x_gss_wrapper(const char *);
@@ -4190,7 +4759,7 @@ typedef struct fsignatures { off_t fs_file_start; void *fs_blob_start; size_t fs
 #endif
 #define A2X_CSMAGIC_EMBEDDED  0xfade0cc0u
 #define A2X_CSMAGIC_CODEDIR   0xfade0c02u
-/* CodeDirectory FIELD OFFSETS — PAID FOR. pageSize is at +39, NOT +36. The first attempt used
+/* CodeDirectory FIELD OFFSETS — pageSize is at +39, NOT +36. The first attempt used
       +36 and silently overwrote hashSize (32 for SHA-256) with 12, which is why the kernel kept objecting
       to "page shift: 14": the shift byte was never touched. The trace that printed `shift=32` is what
       exposed it — 32 is not a shift, it is a hash length. Layout, from the top of the struct:
@@ -4270,7 +4839,7 @@ static void *a2x_read_armpart(int fd, size_t len) {
     return b;
 }
 
-/* B36 A DAEMON'S JETSAM LIMIT IS SIZED FOR ITS NATIVE FOOTPRINT, NOT FOR THE INTERPRETER UNDER IT.
+/* A DAEMON'S JETSAM LIMIT IS SIZED FOR ITS NATIVE FOOTPRINT, NOT FOR THE INTERPRETER UNDER IT.
       modelmanagerd: limit 15 MB (active and inactive), 3,143 runs, every one ended JETSAM_REASON_MEMORY_PERPROCESSLIMIT.
       Measured interpreted footprints: rapportd 16 MB phys (44 MB RSS), WiFiAgent 82 MB RSS, identityservicesd 180 MB RSS.
       So the host adds its own overhead to whatever limit launchd gave the job, once, before the guest runs. The host
@@ -4292,24 +4861,24 @@ static void a2x_jetsam_raise(void) {
     if (A2X_DBGENV("ARM2X86_HOST_TRACE")) fprintf(stderr, "[host] jetsam: limit %d/%d -> %d/%d MB\n", a0, i0, m.act, m.inact);
 }
 
-/* r14u THE APP SANDBOX, APPLIED THE WAY APPLE APPLIES IT. On real 27 (ruler: an Apple silicon Mac, 27.2 26B123) the kernel gives
+/* THE APP SANDBOX, APPLIED THE WAY APPLE APPLIES IT. On real 27 (ruler: the M6, 27.2 26B123) the kernel gives
       an app its own signature at exec; dyld maps its images; libSystem's initializer calls libsystem_secinit's
       _libsecinit_initializer, which reads the process's entitlements (com.apple.security.app-sandbox), registers with
       secinitd over xpc_pipe, receives the compiled profile + container, sets it with __sandbox_ms("Sandbox",
       SET_USERLAND_PROFILE), consumes the container extension and sets HOME / CFFIXED_USER_HOME / TMPDIR.
     Under us that initializer ran while the process still carried the HOST's signature (adopt comes later, in main), so it
-      found no app-sandbox entitlement and no guest was ever sandboxed. Measured: every sandboxed extension then died
-      in libxpc _xpc_objc_main+0xf2, "XPC service requested sandbox, but is not sandboxed!" (WeatherWidget-class on an Apple silicon Mac
+      found no app-sandbox entitlement and no guest was ever sandboxed. Measured every sandboxed extension then died
+      in libxpc _xpc_objc_main+0xf2, "XPC service requested sandbox, but is not sandboxed!" (WeatherWidget-class on the M6
       runs sandboxed with ~/Library/Containers/<id>.)
     The order is Apple's: images mapped first (dyld does that before libSystem initializes), then secinit, then the first guest
       instruction. The code is Apple's: we call the same exported initializer again, now that the kernel reports the guest's
       signature (its state block is re-read on every call: _libsecinit_appsandbox_check copies the entitlements afresh).
       Skipped when the process is already sandboxed (a route: its own signature was in place at exec, secinit already ran)
       or does not ask for the sandbox. A secinitd refusal aborts the process inside Apple's code, exactly as on real 27. */
-/* r14v THE IDENTITY secinitd CHECKS. secinitd (27.2) takes the caller's cdhash from the kernel and the file's
+/* THE IDENTITY secinitd CHECKS. secinitd (27.2) takes the caller's cdhash from the kernel and the file's
       from disk and refuses on any difference: "cdhash mismatch: file:///System/Library/CoreServices/WallpaperAgent.app/,
       {52441e63...}, {039ba56d...}", MacOS error -67034, "registration request failed: (0x10, 0x3)", then libsecinit's
-      _libsecinit_appsandbox.cold.6 formats that reason and executes ud2 (bytes read from the live guest).
+      _libsecinit_appsandbox.cold.6 formats that reason and executes ud2 (bytes read from the live guest,).
       A fat whose x86_64 slice is this host runs under its OWN signature, so the two agree and Apple's flow completes.
       An adopted guest (an untouched arm64e app routed by the exec hook) runs under its signature with each
       CodeDirectory lowered to 4K pages, so the kernel's cdhash is the rewritten one and can never agree.
@@ -4355,7 +4924,7 @@ static void a2x_secinit_as_guest(int trace) {
                 now, A2X_DBGENV("HOME") ? A2X_DBGENV("HOME") : "(unset)");
 }
 
-/* r14w APPLE'S SIGNATURE AS SIGNED. Ruler (an Apple silicon Mac, 27.2): a running app's kernel cdhash IS its file's cdhash.
+/* APPLE'S SIGNATURE AS SIGNED. Ruler (M6, 27.2): a running app's kernel cdhash IS its file's cdhash.
       The kernel here validates pages at 4K and Apple signs arm64e at 16K, so the superblob goes in untouched and a
       4K CodeDirectory derived from Apple's primary one is appended after it (outside its index). The kext
       (a2x_split.c) checks every 16K page of the file against Apple's hashes and every 4K hash against the same
@@ -4411,7 +4980,43 @@ static uint8_t *a2x_split_blob(const uint8_t *sl, size_t slen, const uint8_t *sb
     return out;
 }
 
+#if !A2X_SHIP
+#define ADOPT_LOG(t) do { if (getppid() == 1) { char lp_[64]; snprintf(lp_, sizeof lp_, "/private/var/tmp/xplog-%d.txt", (int)getpid()); FILE *lf_ = a2x_xplog(lp_); if (lf_) { fprintf(lf_, "adopt-exit %s line %d guest %s\n", t, __LINE__, guest ? guest : "-"); fclose(lf_); } } } while (0)
+#else
 #define ADOPT_LOG(t) do { } while (0)
+#endif
+/* ═══ RESPONSIBILITY AFTER ADOPT ═══════════════════════════════════════════════════════════════════════════
+   The Quarantine policy keeps, per process, the identity of the program responsible for it (path, signing id,
+   entitlements), and TCC decides privacy access from that identity. It is taken at the exec that establishes
+   responsibility - for a launchd job or an app, the program's own exec, which the kernel hook turns into an exec of
+   /usr/libexec/a2x/a2xlaunch - and later execs do not replace it. So every program that runs through this host was
+   "a2xlaunch / com.nullmoth.runtime.dispatcher" to TCC: measured 1723 Contacts, 634 Bluetooth and every Calendar,
+   Reminders, Microphone and Screen Recording request in 15 minutes, none of them able to use the app's own grants.
+   Quarantine rebuilds the record from the process's CURRENT identity on request (policy call 0xb7, caller entitled
+   com.apple.private.responsibility.set-arbitrary); after adopt that identity is the guest's. The entitled caller is
+   the small helper a2xresp; this process waits for it so its own code never runs with the old record. Measured by
+   hand on Finder: responsible path /usr/libexec/a2x/a2xlaunch -> /System/Library/CoreServices/Finder.app/... */
+static void a2x_fix_responsibility(void) {
+    int (*get)(pid_t, pid_t *, uint64_t *, size_t *, char *) =
+        (int (*)(pid_t, pid_t *, uint64_t *, size_t *, char *))dlsym(RTLD_DEFAULT, "responsibility_get_responsible_for_pid");
+    if (!get) return;
+    char path[1024] = {0}; size_t plen = sizeof path; pid_t rp = -1; uint64_t ru = 0;
+    if (get(getpid(), &rp, &ru, &plen, path) != 0 || rp != getpid()) return;    /* another program answers for this one */
+    if (strncmp(path, "/usr/libexec/a2x/", 17) != 0) return;                   /* already a real program's identity */
+    audit_token_t tok; mach_msg_type_number_t n = TASK_AUDIT_TOKEN_COUNT;
+    if (task_info(mach_task_self(), TASK_AUDIT_TOKEN, (task_info_t)&tok, &n) != KERN_SUCCESS) return;
+    char a_pid[24], a_ver[24];
+    snprintf(a_pid, sizeof a_pid, "%d", (int)getpid()); snprintf(a_ver, sizeof a_ver, "%u", tok.val[7]);
+    char *argv[] = { (char *)"/usr/libexec/a2x/a2xresp", a_pid, a_ver, NULL };
+    pid_t c = -1;
+    if (posix_spawn(&c, argv[0], NULL, NULL, argv, NULL) != 0) return;
+    for (int i = 0; i < 200; i++) {                                               /* at most 2 s */
+        int st = 0; pid_t w = waitpid(c, &st, WNOHANG);
+        if (w == c || (w < 0 && errno != EINTR)) return;
+        usleep(10000);
+    }
+}
+
 static void a2x_adopt_signature(const char *guest) {
     if (!guest || !guest[0] || A2X_DBGENV("ARM2X86_NO_ADOPT")) { ADOPT_LOG("R1"); return; }
     /* gated on the KERNEL's switch, not ours: with a2xa.adopt_enable 0 (the boot default) or the node
@@ -4482,6 +5087,10 @@ static void a2x_adopt_signature(const char *guest) {
             char sarg[4200];
             int sn = snprintf(sarg, sizeof sarg, "%s:%lld", guest, soff);
             int arc_ = (sn > 0 && (size_t)sn < sizeof sarg) ? sysctlbyname("a2xa.adopt", 0, 0, sarg, (size_t)sn + 1) : -2; int aer_ = errno;
+#if !A2X_SHIP
+            { char lp_[64]; snprintf(lp_, sizeof lp_, "/private/var/tmp/xplog-%d.txt", (int)getpid()); FILE *lf_ = getppid() == 1 ? a2x_xplog(lp_) : 0;
+              if (lf_) { fprintf(lf_, "adopt-split %s rc %d errno %d\n", sarg, arc_, arc_ ? aer_ : 0); fclose(lf_); } }
+#endif
             errno = aer_;
             if (arc_ == 0) {
                 memcpy(a2x_guest_cd, splitcd, sizeof a2x_guest_cd); a2x_guest_cd_have = 1;
@@ -4508,14 +5117,14 @@ static void a2x_adopt_signature(const char *guest) {
           entitlement blob itself, so the shift cannot change the entitlement answer - which is the only
           thing being asked for. The code-page hashes do become wrong, and they are never consulted,
           because this VM boots with cs_enforcement_disable=1 (verified in nvram boot-args) and so validates
-          no page.  ON A KERNEL THAT ENFORCES PAGE VALIDATION THIS WOULD BE WRONG AND WOULD KILL THE
+          no page. ON A KERNEL THAT ENFORCES PAGE VALIDATION THIS WOULD BE WRONG AND WOULD KILL THE
           PROCESS. That boot-arg is the whole guard, which is why this is a VM-only mechanism and must not
           be carried to the bare-metal box without re-deciding it.
         Both CodeDirectories are patched: Apple ships two (SHA-1 and SHA-256) and which one this kernel
           picks is not ours to choose, so leaving either at 14 risks the same refusal. */
     if (!blob) { fprintf(stderr, "[host] adopt: could not read %s's signature\n", guest); close(fd); { ADOPT_LOG("R9"); return; } }
     unsigned npatched = 0, ncd = 0;
-    /* B24 THE ORIGINAL CDHASH, taken before any byte is lowered. The kernel's choice among the CodeDirectories
+    /* B24 · THE ORIGINAL CDHASH, taken before any byte is lowered. The kernel's choice among the CodeDirectories
           is by hash type (SHA-384 > SHA-256 > SHA-256-truncated > SHA-1), and securityd makes the same choice on
           the file; the cdhash is that directory's digest in its own hash type, cut to 20 bytes. */
     unsigned char cdorig[CC_SHA384_DIGEST_LENGTH];
@@ -4598,6 +5207,13 @@ static void a2x_adopt_signature(const char *guest) {
     int n = cdrank ? snprintf(arg, sizeof arg, "cd=%s;%s:%lld", cdhex, guest, soff)
                    : snprintf(arg, sizeof arg, "%s:%lld", guest, soff);
     if (n <= 0 || (size_t)n >= sizeof arg) { fprintf(stderr, "[host] adopt: path too long\n"); { ADOPT_LOG("R12"); return; } }
+#if !A2X_SHIP
+    { int rr = sysctlbyname("a2xa.adopt", 0, 0, arg, (size_t)n + 1); int ee = errno;
+      if (getppid() == 1) { char lp[64]; snprintf(lp, sizeof lp, "/private/var/tmp/xplog-%d.txt", (int)getpid());
+        FILE *lf = a2x_xplog(lp); if (lf) { fprintf(lf, "adopt %s -> rc %d errno %d\n", guest, rr, rr ? ee : 0); fclose(lf); } }
+      if (rr == 0) { if (cdorig_rank) { memcpy(a2x_guest_cd, cdorig, sizeof a2x_guest_cd); a2x_guest_cd_have = 1; } { ADOPT_LOG("R13"); return; } }
+      errno = ee; }
+#endif
     if (sysctlbyname("a2xa.adopt", 0, 0, arg, (size_t)n + 1) != 0) {
         /* ENOENT = this kernel has no adopt-capable hook loaded. Expected before the kext lands, so it is a
            trace line, not a warning on every launch. Anything else is a real refusal and is printed. */
@@ -4672,17 +5288,21 @@ static void xpc_role_from_guest(int trace) {
     setenv("XPC_FLAGS", b, 1);
     if (trace || exit_diag_on())
         fprintf(stderr, "[host] xpc-role: xpcproxy, port 0x%x (+0x%x), flags 0x%llx\n", p, p2, (unsigned long long)*flags);
+#if !A2X_SHIP
+    { char lp[64]; snprintf(lp, sizeof lp, "/private/var/tmp/xplog-%d.txt", (int)getpid());
+      FILE *lf = a2x_xplog(lp); if (lf) { fprintf(lf, "xpc-role port %#x p2 %#x n %u flags %#llx g9 %#x bootstrap_port %#x\n", p, p2, n, (unsigned long long)*flags, g[9], bootstrap_port); fclose(lf); } }
+#endif
 }
 
 /* THE ARM64 USER COMMPAGE. arm64 code reads _COMM_PAGE_* with a plain load from 0xFFFFF4000+off
       (xnu cpu_capabilities.h, _COMM_PAGE64_BASE_ADDRESS); x86's commpage is elsewhere, so that address was
       unmapped and the first read was a SIGSEGV: 27 xpcproxy reads _COMM_PAGE_DEV_FIRM (+0x84) right after setsid,
       119 crashes in boot 14, no daemon ran.
-    Ruler: an M4's real page, dumped from a user process — the whole 16 KB is zero except
+    Ruler: a real M4 Mac's page, dumped from a user process — the whole 16 KB is zero except
       +0x24/+0x25 (user page shift 32/64) and +0x37 (kernel page shift), all 0x0e. Same bytes here, except the
       shifts are 12: this box has 4 KB pages, and every native answer the guest gets (vm_page_size) says so. */
 /* THE ARM64 MAIN COMMPAGE, 0xFFFFFC000 (xnu-12377 arm/cpu_capabilities.h _COMM_PAGE64_BASE_ADDRESS; the page
-      above is _COMM_PAGE64_RO_ADDRESS).  It was unmapped: stock 27 logd read +0x104 (ATM_DIAGNOSTIC_CONFIG) and mds
+      above is _COMM_PAGE64_RO_ADDRESS). It was unmapped: stock 27 logd read +0x104 (ATM_DIAGNOSTIC_CONFIG) and mds
       +0x30 (MEMORY_PRESSURE) and both died in t18. Ruler: the M4's live page ("commpage 64-bit", version 3).
    Every field that describes THIS machine is copied from its own x86 commpage (0x7fffffe00000, i386/cpu_capabilities.h
       offsets), once, at start: a snapshot, so MEMORY_PRESSURE and KDEBUG_ENABLE do not follow later changes.
@@ -4771,6 +5391,10 @@ static void a2x_early_bootstrap(void) {
  * the GPU renderer and correctly with "NotificationCenter RB_DISABLE_GPU=1", while the menu bar and Dock need the GPU
  * renderer to draw at all. A missing or unreadable file changes nothing. */
 static void a2x_guest_env(const char *guest) {
+    /* Graphics without framebuffer read: the drawing library's GPU renderer draws blocks there, its CPU renderer is
+       right. The installer marks such a machine with this file; a line in the env file below still decides for one
+       program (the menu bar and the Dock keep the GPU renderer). */
+    if (!getenv("RB_DISABLE_GPU") && access("/Library/NullMoth/a2x/rb-cpu-default", F_OK) == 0) setenv("RB_DISABLE_GPU", "1", 1);
     FILE *f = fopen("/Library/NullMoth/a2x/env", "r");
     if (!f) return;
     const char *me = strrchr(guest, '/'); me = me ? me + 1 : guest;
@@ -4786,6 +5410,7 @@ static void a2x_guest_env(const char *guest) {
     fclose(f);
 }
 
+#include "ent_key.h"
 static int a2x_one_exec(int *argcp, char ***argvp) {
     char **argv = *argvp;
     char self[4096]; uint32_t sz = sizeof self;
@@ -4800,7 +5425,17 @@ static int a2x_one_exec(int *argcp, char ***argvp) {
     }
     void *m = mmap(0, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0); close(fd);
     if (m == MAP_FAILED) { fprintf(stderr, "a2xhost: cannot map the guest %s\n", guest); _exit(3); }
-    cat = memmem(m, (size_t)st.st_size, "/System/iOSSupport", 18) != 0; munmap(m, (size_t)st.st_size);
+    cat = memmem(m, (size_t)st.st_size, "/System/iOSSupport", 18) != 0;
+    /* A host copy signed with this program's own entitlements, when the installer made one: the kernel rebuilds a
+       host's whole entitlement list on every start, and the general host carries every program's. */
+    char own[96]; own[0] = 0;
+    { const unsigned char *xml; size_t xl; char key[17];
+      if (!cat && a2x_ent_blob(m, (size_t)st.st_size, &xml, &xl)) {
+          a2x_ent_key(xml, xl, key);
+          snprintf(own, sizeof own, "/usr/libexec/a2x/hosts/%s/a2xhost-mac", key);
+          if (access(own, X_OK) != 0) own[0] = 0;
+      } }
+    munmap(m, (size_t)st.st_size);
     if (setenv("CFProcessPath", guest, 1) != 0 || setenv("A2X_GUEST", guest, 1) != 0) {
         fprintf(stderr, "a2xhost: setenv failed: %s\n", strerror(errno)); _exit(4);
     }
@@ -4808,6 +5443,7 @@ static int a2x_one_exec(int *argcp, char ***argvp) {
      * and an exec changes that identity. Every other guest goes to its host by exec, as the launcher did. */
     if (cat || strcmp(guest, "/usr/libexec/xpcproxy") != 0) {
         const char *h = cat ? "/usr/libexec/a2x/a2xhost-cat" : "/usr/libexec/a2x/a2xhost-mac";
+        if (own[0]) execv(own, argv + 1);            /* falls through to the general host if this one cannot start */
         execv(h, argv + 1);
         fprintf(stderr, "a2xhost: execv %s failed: %s\n", h, strerror(errno)); _exit(5); }
     /* The vector is advanced, never moved: the environment must stay right after argv's terminator. */
@@ -4820,10 +5456,24 @@ static int a2x_one_exec(int *argcp, char ***argvp) {
 int main(int argc, char **argv, char **envp) {
     a2x_early_bootstrap();
     a2x_one_exec(&argc, &argv);
+    /* The early-start library set this process up for a guest the kernel started here directly. It moved the
+       process-wide argument vector on to the guest's own; main's copy still starts with the host, and a guest that
+       checks its arguments (the Catalyst scene server) stops with "unexpected argument" when it is handed them. */
+    if (getenv("A2X_ARGV_SHIFT")) {
+        unsetenv("A2X_ARGV_SHIFT");
+        if (argc >= 2) { argc--; argv++; }
+    }
+#if !A2X_SHIP
+    if (getppid() == 1 || getenv("A2XLAB_BS")) { mach_port_t tb = 0; task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &tb);
+      mach_port_t *rp = 0; mach_msg_type_number_t rn = 0; mach_ports_lookup(mach_task_self(), &rp, &rn);
+      char lp[64]; snprintf(lp, sizeof lp, "/private/var/tmp/xplog-%d.txt", (int)getpid());
+      FILE *lf = a2x_xplog(lp); if (lf) { audit_token_t at_; mach_msg_type_number_t ac_ = TASK_AUDIT_TOKEN_COUNT; task_info(mach_task_self(), TASK_AUDIT_TOKEN, (task_info_t)&at_, &ac_); fprintf(lf, "pidversion %u ", at_.val[7]); fprintf(lf, "main-bootstrap task %#x bootstrap_port %#x registered %u [%#x %#x %#x] uid %d argv1 %s XPC_FLAGS=%s\n", tb, bootstrap_port, rn,
+          rn > 0 ? rp[0] : 0, rn > 1 ? rp[1] : 0, rn > 2 ? rp[2] : 0, (int)getuid(), argc > 1 ? argv[1] : "-", getenv("XPC_FLAGS") ? getenv("XPC_FLAGS") : "(unset)"); fclose(lf); } }
+#endif
     a2x_block_probe_view = a2x_code_view;
     if (getpid() == 1) { int c = open("/dev/console", O_WRONLY | O_NOCTTY | O_CLOEXEC);
         if (c >= 0) { int h = fcntl(c, F_DUPFD_CLOEXEC, 200); if (h >= 0) { close(c); c = h; } g_errfd = c; } }
-    /* t27 A LAUNCHD CHILD WITH stderr = /dev/null REPORTS ON THE CONSOLE. logd/configd ran 444x with no
+    /* t27 · A LAUNCHD CHILD WITH stderr = /dev/null REPORTS ON THE CONSOLE. logd/configd ran 444x with no
           host line: their fd 2 is /dev/null, so 'never ran' and 'ran and died' looked the same. */
     if (getppid() == 1) { struct stat e2, dn;
         if (!fstat(2, &e2) && !stat("/dev/null", &dn) && e2.st_rdev == dn.st_rdev && S_ISCHR(e2.st_mode)) {
@@ -4858,6 +5508,16 @@ int main(int argc, char **argv, char **envp) {
         gpath = eguest;
         gargc = argc;
         gargv = argv;
+    }
+    /* CFProcessPath names THIS guest and must not reach a program it starts. CoreFoundation takes the main bundle
+       from it, and a program that runs Apple's own Intel half never passes through the launcher that would set it
+       fresh: Safari, started by any hosted program (the Dock, open, osascript), had the starter's path there, so it
+       had no bundle identifier and no version ("Safari.app major version: 0") and never opened a window.
+       CoreFoundation reads the variable once; asking for the path here makes sure it has, then the variable goes. */
+    if (getenv("CFProcessPath")) {
+        extern const char *_CFProcessPath(void);
+        (void)_CFProcessPath();
+        unsetenv("CFProcessPath");
     }
     if (_NSGetExecutablePath(selfpath, &selfsz) == 0) {
         struct stat gst;
@@ -4910,6 +5570,8 @@ int main(int argc, char **argv, char **envp) {
     }
     a2x_report_to_file(gpath, argc, argv);
     a2x_guest_env(gpath);   /* every entry (launcher, CLI, bundle, route) has its guest path here */
+    { extern void a2x_wl_arm(void); a2x_wl_arm(); }   /* scan results from the older Wi-Fi driver family */
+    { extern void a2x_dnil_arm(void); a2x_dnil_arm(); } /* a nil Data from translated code, read by native Swift */
     /* a guest under the standalone host had getprogname() = "a2xhost-mac": +[AOSUtilities isDaemon] read 0 in
           com.apple.iCloudHelper, which then forwarded every request to itself and deadlocked (the 27.2 sign-in
           hang).
@@ -4922,10 +5584,11 @@ int main(int argc, char **argv, char **envp) {
     /* WindowServer: QuartzCore prepare_one_filter calls 0 through SkyLight's 14-entry table.
           ws_quartz.c turns that one call into `false`; armed only for a WindowServer guest. */
     { extern void a2x_wsquartz_arm(const char *); a2x_wsquartz_arm(gpath); }
-    /* r13s SkyLight display-state decode fix moved OUT of the dyld cache into the host (sl_display.c, NO26 #3) */
+    /* SkyLight display-state decode fix moved OUT of the dyld cache into the host (sl_display.c, NO26 #3) */
     { extern void a2x_sldisplay_arm(const char *); a2x_sldisplay_arm(gpath); }
-    /* r14m: native Optional witnesses read arm64 nested-none words correctly (swift_xi.c) */
+    /* native Optional witnesses read arm64 nested-none words correctly (swift_xi.c) */
     { extern void a2x_swiftxi_arm(void); a2x_swiftxi_arm(); }
+    { extern void a2x_npost_arm(const char *); a2x_npost_arm(gpath); }   /* a page process's re-posted notifications */
     { extern void a2x_lsgate_arm(const char *); a2x_lsgate_arm(gpath); }   /* 1102i ls_gate.c */
     /* CALLED AGAIN, behind a2xa.adopt_enable: the kernel reports the HOST as every app's executable
           (proc_pidpath, the audit-token path, csops identity), so FuseBoard finds no bundle for a Catalyst app
@@ -4934,7 +5597,8 @@ int main(int argc, char **argv, char **envp) {
           into anonymous memory (no guest file mapping for a cut signature to invalidate). */
     a2x_jetsam_raise();
     a2x_adopt_signature(gpath);
-    /* a2x_adopt_signature() was NOT CALLED from here. It registered a copy of the app's signature with
+    a2x_fix_responsibility();
+    /* a2x_adopt_signature() was NOT CALLED from here until. It registered a copy of the app's signature with
           codeLimit cut to nCodeSlots << 12 (this kernel takes only 4K pages; Apple signs 16K), so every guest
           page past ~100 KB became an "Invalid Page". An unentitled host shrugs that off; the union-entitled
           host gets CS_KILL from the kernel and was SIGKILLed (Code Signature Invalid) at main+2950, measured on
@@ -4955,7 +5619,7 @@ int main(int argc, char **argv, char **envp) {
       if (gf) a2x_guest_infoplist(gf, gfl);
       extern void a2x_guest_sections(const uint8_t *, size_t);
       if (gf) a2x_guest_sections(gf, gfl);
-      extern void a2x_guest_text_entry(const uint8_t *, size_t, uint64_t);   /* r14t: extensions' Swift @main */
+      extern void a2x_guest_text_entry(const uint8_t *, size_t, uint64_t);   /* extensions' Swift @main */
       if (gf) a2x_guest_text_entry(gf, gfl, g_img[0].slide); }
     uint64_t text = g_img[0].text_vmaddr;
     /* entryoff IS TRUSTED ALL THE WAY TO THE FIRST INTERPRETED INSTRUCTION. Outside the mapping it
@@ -5018,6 +5682,9 @@ int main(int argc, char **argv, char **envp) {
 
     { int frc = finish_images(0, text, trace); if (frc) return frc; }
     a2x_seal_code(0);
+    /* After the program is mapped and its code pages have their second view: the drawing helper loads libraries
+       and opens the graphics device, and their memory must not land in a range the steps above still claim. */
+    { extern void a2x_rbfb_arm(void); a2x_rbfb_arm(); }
 
     /* ── 5. the guest stack ── */
     stage(ST_STACK, -1, 0, "");

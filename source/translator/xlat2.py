@@ -567,8 +567,8 @@ def _free_percent():
 
 def _capped_run(cmd, timeout):
     #  THE BUILD HOST WENT DARK: macOS 27 system binaries made shards whose opt reached 27 GB and llc 11 GB, three or
-    #    four at once on a 16 GB machine. Jetsam killed system daemons for 36 minutes (nine JetsamEvent reports, 11:21-11:57)
-    #    and ssh stopped answering on the build host. A timeout cannot catch this: the box is gone long before
+    #    four at once on a 16 GB machine. Jetsam killed system daemons for tens of minutes
+    #    and the machine stopped answering. A timeout cannot catch this: the box is gone long before
     #    300 s. Each compile now has a resident-memory cap (ARM2X86_SHARD_GB, default 3) and the whole machine a floor
     #    (ARM2X86_FREE_FLOOR, default 25 % free): past either, the child is killed and the shard falls to the next level.
     cap_kb = int(_gb_env('ARM2X86_SHARD_GB', 3) * 1024 * 1024)
@@ -1340,6 +1340,8 @@ def main(exe, out, jobs=None):
            '_CAColorMatrixConcat': '__arm2x86_abi_spi_CAColorMatrixConcat',
            '_TCCAccessPreflightWithAuditToken': '__arm2x86_abi_spi_TCCAccessPreflightWithAuditToken',
            '_sandbox_container_path_for_audit_token': '__arm2x86_abi_spi_sandbox_container_path_for_audit_token',
+           '_SIPersistentIDStoreCheckAccessAndScopesForOIDs': '__arm2x86_abi_spi_SIPersistentIDStoreCheckAccessAndScopesForOIDs',
+           '_SIPersistentIDStoreCheckSandboxForOIDs': '__arm2x86_abi_spi_SIPersistentIDStoreCheckSandboxForOIDs',
            '_sandbox_extension_issue_file_to_process': '__arm2x86_abi_spi_sandbox_extension_issue_file_to_process',
            '_RBImageSimpleTransform': '__arm2x86_abi_spi_RBImageSimpleTransform',
            '_UIEdgeInsetsReplace': '__arm2x86_abi_spi_UIEdgeInsetsReplace',

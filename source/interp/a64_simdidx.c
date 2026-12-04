@@ -33,7 +33,7 @@ int a64_simdidx(a64 *s, uint32_t i) {
         return A64_NEXT;
     }
 
-    /* The element size and the lane index come from one rule for every instruction in the group, integer
+    /* THE ELEMENT SIZE AND THE LANE INDEX COME FROM ONE RULE for every instruction in the group, integer
           and floating point alike — and for 16-bit elements the index steals Vm's top bit, so Vm is
           restricted to v0..v15 there. Getting this wrong reads the wrong lane of the wrong register. */
     unsigned eb, index, rm;
@@ -95,7 +95,7 @@ int a64_simdidx(a64 *s, uint32_t i) {
     if (opcode == 0x2 || opcode == 0x6 || opcode == 0xa) {
         if (scalar) return A64_UNDEF;
         unsigned lanes = 8u / eb;
-        const uint8_t *src = s->v[rn] + (Q ? 8 : 0);        /* the 2 form widens the high half of Vn */
+        const uint8_t *src = s->v[rn] + (Q ? 8 : 0);        /* the 2 form widens the HIGH half of Vn */
         vreg t = (vreg){{0}};
         for (unsigned l = 0; l < lanes; l++) {
             uint64_t x = lrd(src, l, eb);

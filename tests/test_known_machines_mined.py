@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+sys.path[0:0] = [os.path.join(os.path.dirname(__file__), "..", "tools", g) for g in ("build", "check", "corpus")]
 import mine_known_machines as mk  # noqa: E402
 from p1401 import engine, policy  # noqa: E402
 

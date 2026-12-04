@@ -118,6 +118,12 @@ public:
     virtual kern_return_t startCPU(vm_offset_t start_paddr, vm_offset_t arg_paddr) APPLE_KEXT_OVERRIDE;
     virtual void      haltCPU(void) APPLE_KEXT_OVERRIDE;
     virtual const OSSymbol *getCPUName(void) APPLE_KEXT_OVERRIDE;
+    // The scheduler's processor for this CPU, kept from ml_processor_register. The kernel asks for it when it
+    // takes CPUs down for sleep (IOCPUSleepKernel writes through it); unset, sleep paged-faulted at NULL+0x644.
+    virtual processor_t getMachProcessor(void) APPLE_KEXT_OVERRIDE;
+    void              keepMachProcessor(processor_t p) { fMachProc = p; }
+protected:
+    processor_t       fMachProc;
 };
 
 // The class name the Apple 27 platform plug-ins name as their provider (IOProviderClass AppleACPICPU, matched with

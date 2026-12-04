@@ -36,6 +36,7 @@ static IOLock         *gCFLock;  // two configurator work loops can call setCons
 #include <architecture/i386/pio.h>
 #include "events.h"
 #include "cpuint.h"
+#include "s3.h"
 #include "devprops.h"
 #include <kern/thread.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
@@ -203,6 +204,49 @@ static void A2XDeadline(void *, wait_result_t)
     IOLog("ACPI: a2x_deadline %u s reached: panicking on purpose (proves log save + restart)\n", (unsigned)gA2XDeadline);
     IOSleep(1000);
     panic("A2X deadline %u s reached: deliberate panic, not a fault", (unsigned)gA2XDeadline);
+}
+// Boot hang watchdog (a2x_hangwd=<s>, default 300, 0 = off). A boot that never reaches a console session leaves no
+// log on disk, so after <s> seconds without IOConsoleUsers this panics on purpose with the busy driver chain in the
+// panic string; savePanicInfo keeps it in NVRAM (a2x-panic0..3) and the machine restarts on its own.
+static UInt32 gA2XHangWD = 300;
+static void A2XHangWatchdog(void *, wait_result_t)
+{
+    for (UInt32 t = 0; t < gA2XHangWD; t += 10) {
+        IOSleep(10000);
+        // IOConsoleUsers is published on the registry root (ioreg -l shows it there), not on IOResources.
+        IORegistryEntry *root = IORegistryEntry::getRegistryRoot();
+        IOService *res = IOService::getResourceService();
+        if ((root && root->getProperty("IOConsoleUsers")) || (res && res->getProperty("IOConsoleUsers"))) {
+            IOLog("ACPI: a2x_hangwd: console session at ~%u s, watchdog off\n", (unsigned)(t + 10));
+            return;
+        }
+    }
+    static char why[1000];
+    size_t n = 0;
+    why[0] = 0;
+    IORegistryIterator *it = IORegistryIterator::iterateOver(gIOServicePlane, kIORegistryIterateRecursively);
+    if (it) {
+        while (IORegistryEntry *e = it->getNextObject()) {
+            IOService *sv = OSDynamicCast(IOService, e);
+            if (!sv || sv->getBusyState() == 0) continue;
+            bool busyChild = false;
+            OSIterator *ci = sv->getChildIterator(gIOServicePlane);
+            if (ci) {
+                while (OSObject *c = ci->getNextObject()) {
+                    IOService *cs = OSDynamicCast(IOService, c);
+                    if (cs && cs->getBusyState()) { busyChild = true; break; }
+                }
+                ci->release();
+            }
+            if (busyChild || n >= sizeof(why) - 80) continue;
+            n += snprintf(why + n, sizeof(why) - n, " %s<%s>(%u)", sv->getName(), sv->getMetaClass()->getClassName(),
+                          (unsigned)sv->getBusyState());
+        }
+        it->release();
+    }
+    IOLog("ACPI: a2x_hangwd: no console session after %u s; busy:%s\n", (unsigned)gA2XHangWD, why);
+    IOSleep(1000);
+    panic("A2X boot hang watchdog: no console session after %u s; busy leaves:%s", (unsigned)gA2XHangWD, why);
 }
 static void A2XIHMonitor(void *, wait_result_t)
 {
@@ -776,6 +820,12 @@ bool A2XACPIPlatformExpert::start(IOService *provider)
         if (kernel_thread_start(A2XBusyDump, NULL, &t) == KERN_SUCCESS) thread_deallocate(t);
         if (kernel_thread_start(A2XIHMonitor, NULL, &t) == KERN_SUCCESS) thread_deallocate(t);
     }
+    if (UInt32 hw = 0; PE_parse_boot_argn("a2x_hangwd", &hw, sizeof(hw))) gA2XHangWD = hw ? (hw < 120 ? 120 : hw) : 0;
+    if (gA2XHangWD) {
+        thread_t t;
+        if (kernel_thread_start(A2XHangWatchdog, NULL, &t) == KERN_SUCCESS) thread_deallocate(t);
+        IOLog("ACPI: a2x_hangwd: armed, %u s\n", (unsigned)gA2XHangWD);
+    }
     if (UInt32 dl = 0; PE_parse_boot_argn("a2x_deadline", &dl, sizeof(dl)) && dl >= 60) {
         gA2XDeadline = dl;
         thread_t t;
@@ -810,6 +860,7 @@ bool A2XACPIPlatformExpert::start(IOService *provider)
     // ACPI_SMC_PlatformPlugin match on IOResourceMatch "ACPI". Published after the namespace and CPUs exist.
     publishResource("ACPI", this);
     if (fEvents && !startEvents()) IOLog("ACPI: SCI not started; ACPI events will not be delivered\n");
+    A2XS3Start();
     IOLog("ACPI: rootbusy at expert start end %u\n", provider->getBusyState());
     return true;
 }

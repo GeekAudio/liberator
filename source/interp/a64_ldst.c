@@ -11,7 +11,7 @@ static void ldwrite(a64 *s, unsigned rt, uint64_t v, unsigned nbytes, int sign, 
     }
 }
 
-/* The decoded forms of this group (see a64_priv.h): load/store pair (bits 29:27 = 101) and load/store register
+/* THE DECODED FORMS OF THIS GROUP (see a64_priv.h): load/store pair (bits 29:27 = 101) and load/store register
       in every addressing form (bits 29:27 = 111) except the atomics. Why claiming them first cannot change the
       routing: the tests that come before them in the group are 29:24 = 001000 (exclusive), 29:27 = 011 with 25:24 = 00
       (literal) and 29:24 = 011001 (RCPC2) — 29:27 = 001 / 011 — disjoint from 101 and 111; and the atomics, which come
@@ -99,7 +99,7 @@ int a64x_ldst_pair(a64 *s, const struct a64_dec *d) {
         else   { cpyn((void *)(uintptr_t)a, s->v[rt], n);
                  cpyn((void *)(uintptr_t)(a + n), s->v[rt2], n); }
     } else if (L) {
-        /* Both loads happen before either write-back. `ldp x0, x1, [x0]` must read through the old x0;
+        /* BOTH LOADS HAPPEN BEFORE EITHER WRITE-BACK. `ldp x0, x1, [x0]` must read through the old x0;
               writing Rt first would change the base for Rt2 when they overlap. */
         uint64_t v0 = mld(a, n), v1 = mld(a + n, n);
         ldwrite(s, rt, v0, n, sign, 1);
@@ -145,7 +145,7 @@ int a64_ldst(a64 *s, uint32_t i) {
     if (B(i, 29, 24) == 0x08) {
         unsigned size = B(i, 31, 30), o2 = BIT(i, 23), L = BIT(i, 22), o1 = BIT(i, 21);
         unsigned rs = B(i, 20, 16), rt2 = B(i, 14, 10);
-        /* The acquire/release qualifier (o0, and L's A bit) needs no code here: every access below is
+        /* THE ACQUIRE/RELEASE QUALIFIER (o0, and L's A bit) NEEDS NO CODE HERE: every access below is
               seq_cst, which is stronger than any of the qualified forms asks for. It is read and ignored
               on purpose — the alternative, relaxing to match, would be wrong on an arm64 host. */
         unsigned n = 1u << size;
@@ -159,7 +159,7 @@ int a64_ldst(a64 *s, uint32_t i) {
                 ldwrite(s, rt, v, n, 0, 0);
                 return A64_NEXT;
             }
-            /* STXR IS A compare-and-swap against what LDXR read. That is what makes it atomic against the
+            /* STXR IS A COMPARE-AND-SWAP AGAINST WHAT LDXR READ. That is what makes it atomic against the
                   native x86 threads in this same process — a plain store would let another thread's write
                   between the pair vanish. It differs from a real monitor in one way, and only one: a value
                   written and restored (ABA) succeeds here where the hardware would fail. Every use of the pair
@@ -209,7 +209,7 @@ int a64_ldst(a64 *s, uint32_t i) {
             return A64_NEXT;
         }
 
-        /* CAS, CASA, CASL, casal, CASB, cash */
+        /* CAS, CASA, CASL, CASAL, CASB, CASH */
         if (rt2 != 0x1f) return A64_UNDEF;
         uint64_t old = a64_cas(a, n, trw(rz(s, rs), size == 3), trw(rz(s, rt), size == 3));
         ldwrite(s, rs, old, n, 0, 0);
@@ -256,7 +256,7 @@ int a64_ldst(a64 *s, uint32_t i) {
     if (B(i, 29, 27) == 0x07) {
         unsigned size = B(i, 31, 30), V = BIT(i, 26), opc = B(i, 23, 22);
 
-        /* The atomics come first. bits 23:22 are A and R (acquire/release) for them, not the opc that
+        /* THE ATOMICS COME FIRST. bits 23:22 are A and R (acquire/release) for them, not the opc that
               names a width and a direction — decoded in the wrong order, every ...AL form (ldaddal,
               ldsetal, ldclral, swpal) was rejected as a reserved size/opc pair before reaching its case. */
         if (!V && B(i, 25, 24) == 0 && BIT(i, 21) && B(i, 11, 10) == 0) {

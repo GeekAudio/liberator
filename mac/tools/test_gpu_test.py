@@ -2,8 +2,11 @@
 """The opt-in AMD/Intel GPU driver (setup --gpu-test): the firmware list and the GPU detection it relies on."""
 import os, pathlib, re, subprocess, sys, tempfile
 import os as _os, pathlib as _pl
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[2] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 # the NVIDIA driver checkout these app/driver contract tests read (NULLMOTH_DRIVER, else the sibling driver/)
-DRV = _pl.Path(_os.environ.get("NULLMOTH_DRIVER") or next((p for p in (_pl.Path(__file__).resolve().parents[3] / n for n in ("driver-29", "driver")) if p.is_dir()), _pl.Path("/nonexistent")))
+import sys as _sys; _sys.path[0:0] = [str(_pl.Path(__file__).resolve().parents[2] / "tools" / g) for g in ("build", "check", "corpus")]
+import driver_tree as _dt  # noqa: E402
+DRV = _dt.resolve(__file__)
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MAN = ROOT / "Resources/nullmoth-gpu-firmware.txt"
@@ -213,8 +216,8 @@ arm("turning it off clears the NPU opt-in", "ga del nmxnpu=1" in src)
 arm("setup takes the AMD/Intel kexts from their own package, one by one",
     'for k in NMXGPU NMXAccel NMXNPU; do for m in 15 26;' in src and 'for d in kexts gpu-userland npu;' not in src)
 arm("the app downloads the AMD/Intel package against its own pin, not the NVIDIA one",
-    '"--pkg", path, "--sha", self.gpuPackageSha' in (ROOT / "Sources/main.swift").read_text()
-    and 'gpuPackageSha = GPUPackage.sha256' in (ROOT / "Sources/main.swift").read_text())
+    '"--pkg", path, "--sha", self.gpuPackageSha' in read_swift(ROOT / "Sources/main.swift")
+    and 'gpuPackageSha = GPUPackage.sha256' in read_swift(ROOT / "Sources/main.swift"))
 
 
 # An Intel GPU switched off in OpenCore is not on macOS's PCI list (Lilu terminates it), so the scan finds no GPU: "on"

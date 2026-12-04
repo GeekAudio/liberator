@@ -6,7 +6,9 @@ import tempfile
 import unittest
 import os as _os, pathlib as _pl
 # the NVIDIA driver checkout these app/driver contract tests read (NULLMOTH_DRIVER, else the sibling driver/)
-DRV = _pl.Path(_os.environ.get("NULLMOTH_DRIVER") or next((p for p in (_pl.Path(__file__).resolve().parents[3] / n for n in ("driver-29", "driver")) if p.is_dir()), _pl.Path("/nonexistent")))
+import sys as _sys; _sys.path[0:0] = [str(_pl.Path(__file__).resolve().parents[2] / "tools" / g) for g in ("build", "check", "corpus")]
+import driver_tree as _dt  # noqa: E402
+DRV = _dt.resolve(__file__)
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -53,7 +55,11 @@ class RuntimeMinimum(unittest.TestCase):
     def test_setup_guard_precedes_efi_mutation_and_standalone_backup(self):
         setup=(ROOT/'Resources/nullmoth-setup.sh').read_text()
         gate=setup.index('/bin/bash "$RUNTIME_PREFLIGHT" "$T/pkgroot"')
-        self.assertLess(gate,setup.index('if [ -n "$CFG" ]; then C=$CFG'))
+        # setup.sh is split into phase functions defined in any order: what matters is the order they are CALLED in,
+        # and the EFI work (the CFG handling) lives in phase_native, so the check phase must be called before it
+        self.assertIn('if [ -n "$CFG" ]; then C=$CFG', setup[setup.index('phase_native() {'):])
+        self.assertLess(gate,setup.index('\nphase_native\n'))
+        self.assertLess(setup.index('\nphase_check_package\n'),setup.index('\nphase_native\n'))
         installer=(DRV/'package/install.sh').read_text()
         self.assertLess(installer.index('/bin/bash "$RUNTIME_PREFLIGHT" "$HERE"'),installer.index('step "3. test kernel collection"'))
 

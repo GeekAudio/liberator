@@ -4,7 +4,7 @@
    new-because: t23 boot: across 22 serial logs of the stock-27 bench, xpcproxy NEVER exec'd one host-fat daemon
      (logd, configd, diskarbitrationd, sshd...: 0 host lines in ~10,000 xpcproxy launches) — no network, no ssh.
      xpcproxy calls posix_spawnattr_setarchpref_np(psattr, xb_count, xb_cpu_types, xb_cpu_subtypes) with launchd's arm64
-     list. Measured on an x86 PC's kernel, posix_spawn of the sshd host fat: pref arm64/arm64e -> 86 Bad CPU type,
+     list. Measured on an x86 kernel, posix_spawn of the sshd host fat: pref arm64/arm64e -> 86 Bad CPU type,
      arm64/any -> 86, arm64e then x86_64 -> ok, x86_64 -> ok, no pref -> ok.
     The guest's own entries stay first and in order (an arm64 kernel would honour them); x86_64/ANY is appended when the
      list has no x86_64 entry. A list already at the kernel's 4 slots gets its LAST slot replaced.

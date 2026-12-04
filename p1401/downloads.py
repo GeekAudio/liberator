@@ -250,7 +250,8 @@ def _direct(fetcher, url, timeout=20):
                 cause = error.reason if isinstance(error, urllib.error.URLError) else error
                 if isinstance(cause, ssl.SSLError):
                     message = (f'Dependency TLS verification failed for {request_host} ({tls_reason(error)}). '
-                               'Check the system clock, trusted certificates and HTTPS proxy configuration.')
+                               'A VPN, proxy or antivirus that inspects HTTPS may be blocking the download: turn it off or switch to a different '
+                               'one, and check the system clock and trusted certificates.')
                     raise DownloadError(_with_previous(message, reasons)) from None
                 if not isinstance(error, (urllib.error.URLError, socket.timeout, ConnectionError, socket.gaierror)):
                     raise
@@ -259,7 +260,9 @@ def _direct(fetcher, url, timeout=20):
                 time.sleep(2 ** attempt)
         reasons.append(f'{request_host}: {reason}')
     raise DownloadError(f'Could not download from {"; then ".join(reasons)}. '
-                        'Check the network or Windows proxy settings, then rebuild.')
+                        'A VPN or proxy on this network may be blocking the download (or the network may block these sites '
+                        'itself). Turn the VPN or proxy off, or switch to a different one, check the Windows proxy settings '
+                        '(Settings > Network & internet > Proxy), then rebuild.')
 
 
 
@@ -267,6 +270,10 @@ def make_request(fetcher, url, timeout=20):
     """GitHub first; the content-addressed NullMoth mirror (mirror.py) when GitHub fails for a URL this build recorded.
     Once the mirror has served a file GitHub could not, the rest of the build asks the mirror first."""
     from . import mirror  # noqa: PLC0415
+    from .policy import t4_refusal  # noqa: PLC0415
+    refused = t4_refusal(url)
+    if refused:
+        raise DownloadError(refused)
     agent = dict(fetcher.request_headers).get('User-Agent', '1401')
     if (mirror.preferred() or mirror.pinned(url)) and mirror.has(url):
         try:

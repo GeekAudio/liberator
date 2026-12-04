@@ -8,6 +8,10 @@ import re
 import subprocess
 import tempfile
 import unittest
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[1] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
+
+sys.path[0:0] = [str(pathlib.Path(__file__).resolve().parents[1] / "tools" / g) for g in ("build", "check", "corpus")]
+import driver_tree as driver_tree_guard  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MAC = "".join(p.read_text(errors="replace") for p in list((ROOT / "mac/Sources").glob("*.swift")) + list((ROOT / "mac/Resources").glob("*"))
@@ -115,6 +119,8 @@ def checked_tree(test, env, *defaults, marker=None):
         test.assertTrue((root / ".git").exists(), f"{env}={root} is not a git checkout (no .git): the scan would read an unknown copy")
     head = head_of(root)
     test.assertTrue(head, f"{root} has no readable git HEAD: the scan would read an unknown copy")
+    if env == "NULLMOTH_DRIVER":
+        driver_tree_guard.require_origin_main(root)   # a working branch reads differently: fail with the reason, not a miscount
     print(f"[scanning {root} at {head}]")
     if marker:
         test.assertTrue((root / marker).is_file(), f"{root} at {head} lacks {marker}: this is not the tree the audit is for")
@@ -123,7 +129,7 @@ def checked_tree(test, env, *defaults, marker=None):
 
 def driver_tree():
     t, _ = tree("NULLMOTH_DRIVER", str(ROOT.parent / "driver-29"))
-    return t
+    return driver_tree_guard.require_origin_main(t) if t else t
 
 
 def nmx_tree():
@@ -160,7 +166,7 @@ class OptIns(unittest.TestCase):
         for name, why in TESTER_ONLY.items():
             self.assertGreater(len(why), 40, name)
             self.assertNotIn(name, CONTROL)
-            self.assertNotIn(f'"{name}', (ROOT / "mac/Sources/main.swift").read_text(), f"{name} has a control now: move it to CONTROL")
+            self.assertNotIn(f'"{name}', read_swift(ROOT / "mac/Sources/main.swift"), f"{name} has a control now: move it to CONTROL")
 
     def test_a_tree_variable_that_points_at_a_non_checkout_fails_loudly(self):
         plain = tempfile.mkdtemp()
