@@ -813,7 +813,7 @@ void a2x_rbfb_arm(void) {
     if (!getenv("A2X_RBFB")) return;
     _dyld_register_func_for_add_image(a2x_rbfb_image);
     if (!dlopen("/System/Library/PrivateFrameworks/RenderBox.framework/RenderBox", RTLD_NOW)) { fprintf(stderr, "[rbfb] the drawing library did not load\n"); return; }
-    if (!dlopen("/usr/local/lib/nullmoth/rbdest.dylib", RTLD_NOW)) {
+    if (!dlopen("/Library/NullMoth/lib/rbdest.dylib", RTLD_NOW)) {
         fprintf(stderr, "[rbfb] helper not loaded (%s): drawing on the processor instead\n", dlerror());
         setenv("RB_DISABLE_GPU", "1", 1);
     }

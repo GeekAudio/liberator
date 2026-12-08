@@ -319,6 +319,6 @@
     "ids": ["excluded-kexts", "tahoe-weg-args", "arrow-lake-ctrsmt", "hybrid-intel-bios", "hybrid-laptop-ctr", "hybrid-laptop-ctr-cpuinfo", "hybrid-laptop-ctrsmt", "x79-unsupported-note", "hedt-platform-note", "wrx-untested-note", "nullmoth-installer-bar", "sip-minimal",
             "known-machine", "machine-recipe", "bootlog-note", "amd-nvram-emulated-write", "amd-emulated-nvram-driver", "amd-emulated-logouthook",
             "amd-emulated-openruntime-early", "amd-emulated-legacyschema", "boot-logo", "storage-drive-warning", "thunderbolt-usbc-only", "hedt-platform-note", "legal-comments",
-            "amd-laptop-mmio-ff000000", "amd-ssdt-plug-off", "ethernet-built-in", "amd-device-id-spoof", "audio-one-driver", "itlwm-he-bootarg", "vault-optional", "coffee-lake-h-reserved-page", "xhci-port-limit-27-record"]
+            "amd-laptop-mmio-ff000000", "amd-ssdt-plug-off", "ethernet-built-in", "amd-device-id-spoof", "rdna4-bar", "rdna4-claimers-off", "rdna4-amfi", "audio-one-driver", "itlwm-he-bootarg", "vault-optional", "coffee-lake-h-reserved-page", "xhci-port-limit-27-record"]
   }
 }

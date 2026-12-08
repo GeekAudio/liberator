@@ -25,6 +25,10 @@ static const uint16_t kSwitchable[] = {
     0x8D31,   // C610 / X99 (Wellsburg)
 };
 
+// The IOKit PCI family is the PCI interface a kernel extension has. The SDK's "Use PCIDriverKit" deprecation
+// names a user-space framework a kext cannot use, so it is silenced for this PCI code only.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 static void A2XXHCIRouteNow(thread_call_param_t p0, thread_call_param_t)
 {
     IOPCIDevice *d = (IOPCIDevice *)p0;
@@ -55,6 +59,7 @@ static bool A2XXHCIPublished(void *, void *, IOService *svc, IONotifier *)
     thread_call_enter(tc);
     return true;
 }
+#pragma clang diagnostic pop
 
 void A2XXHCIRouteStart(void)
 {

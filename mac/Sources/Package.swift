@@ -4,10 +4,10 @@
 import Foundation
 
 struct Package {
-    static let version = "3.1"
-    static let name = "nullmoth-nvidia-3.1.tar.gz"
-    static let url = URL(string: "https://github.com/nullmoth/nvidia-macos-driver/releases/download/v3.1/nullmoth-nvidia-3.1.tar.gz")!
-    static let sha256 = "e59b3183c53c9946fd123613bb06536a4a5c587120cb5383e62db6f1f672e4a1"
+    static let version = "3.3"
+    static let name = "nullmoth-nvidia-3.3.tar.gz"
+    static let url = URL(string: "https://github.com/nullmoth/nvidia-macos-driver/releases/download/v3.3/nullmoth-nvidia-3.3.tar.gz")!
+    static let sha256 = "f974ad6260532405b7e941e1f291ff84fe2d55914edfddaf60c825b6a3221bca"
 }
 // The AMD/Intel GPU and NPU driver (test): its own product and package, pinned like the NVIDIA driver's. An empty pin
 // means no build of it is published yet.

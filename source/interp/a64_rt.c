@@ -17,6 +17,7 @@
 #include <string.h>
 #include <errno.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <execinfo.h>
 #include <pthread.h>
 
@@ -407,8 +408,12 @@ static void a64_guest_trap_die(unsigned long pc, unsigned insn, unsigned long lr
           k += snprintf(cm + k, sizeof cm - k, " 0x%llx", (unsigned long long)slot_learned_ring[(slot_learned_n - 1 - i) & 15]);
       a2x_crash_info.message = (uint64_t)(uintptr_t)cm; }
     /* a launchd job's stderr is /dev/null: the trap would leave no guest pc anywhere. One small file per death. */
+    /* /tmp is shared: a new file only, never through a link someone left at the name (a set-id program writes it with
+       the program's rights), and readable by its owner alone. */
     { char fn[256]; snprintf(fn, sizeof fn, "/tmp/a2x-stop-%s.%d.txt", getprogname(), (int)getpid());
-      FILE *tf = fopen(fn, "w");
+      int tfd = open(fn, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+      FILE *tf = tfd >= 0 ? fdopen(tfd, "w") : 0;
+      if (!tf && tfd >= 0) close(tfd);
       if (tf) { struct slot_stats t; slot_stats_get(&t);
                 fprintf(tf, "GUEST TRAP %s at guest pc 0x%lx (insn 0x%08x) lr 0x%lx x0 0x%lx x1 0x%lx x16 0x%lx slots %s opt %d learn %d runs %llu\n",
                         is_brk ? "brk" : "udf", pc, insn, lr, x0, x1, x16, a2x_slots_on > 0 ? "on" : "off", slot_opt, slot_learn,

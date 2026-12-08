@@ -282,6 +282,9 @@ extension App {
     func updateApp() {
         let fail: (String) -> Void = { self.send("appupd", ["state": "error", "why": $0]) }
         guard let l = latestApp else { return fail("check for updates first") }
+        // An older Liberator is signed too: a release page that names one as the latest must not become an install. The page
+        // hides the button for it; this is the check that does not depend on the page.
+        guard App.newer(l.version, than: appVersion) else { return fail("Liberator \(l.version) is not newer than this one (\(appVersion))") }
         let me = Bundle.main.bundleURL, parent = me.deletingLastPathComponent()
         guard me.pathExtension == "app", FileManager.default.isWritableFile(atPath: parent.path) else {
             return fail("Liberator cannot replace itself in \(parent.path); move it to Applications, or download the new version from the site") }

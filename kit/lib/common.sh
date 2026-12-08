@@ -169,3 +169,34 @@ stop() { echo "STOP $*"; cleanup; echo "RESULT stop"; exit 1; }
 # >>> common.sh logsay
 say() { echo "$(date '+%F %T') $*" >> "$LOG"; }
 # <<< common.sh logsay
+
+# The experimental Maxwell/Pascal driver for macOS 27: NVIDIA's 387 resource manager behind NullMoth's bridge
+# (NVRMLegacy), shipped as its own prelinked auxiliary collection. Used by the driver package and by Golden Gate.
+# >>> common.sh legacynv
+# legacynv_pick <asked for: 1 or anything else> <NVIDIA device ids, four hex digits each...>: prints "legacy", or
+# "standard: <why>". The Maxwell/Pascal collection is chosen only when the user asked for it, a Maxwell or Pascal card is
+# present (device id 1340-1d7f, the bridge's own range), and no card the standard driver takes (1e00 and up) is in the
+# machine too: the two resource managers are never put together. Kepler (below 1340) and Volta (1d80-1dff) never count.
+legacynv_pick() {
+  local opt=$1 id n lg="" std=""; shift
+  for id in "$@"; do
+    printf '%s' "$id" | grep -Eq '^[0-9A-Fa-f]{4}$' || continue
+    n=$((16#$id))
+    if [ "$n" -ge $((16#1340)) ] && [ "$n" -lt $((16#1d80)) ]; then lg=${lg:-$id}
+    elif [ "$n" -ge $((16#1e00)) ]; then std=${std:-$id}; fi
+  done
+  if [ -z "$lg" ]; then echo "standard: no Maxwell or Pascal card"
+  elif [ "$opt" != 1 ]; then echo "standard: the Maxwell/Pascal card $lg is here and its experimental driver was not asked for"
+  elif [ -n "$std" ]; then echo "standard: the card $std that the standard driver takes is in this machine too, and the Maxwell/Pascal driver is never combined with it"
+  else echo legacy; fi
+}
+# legacynv_ids: the device ids of the NVIDIA cards on the PCI bus, upper-case, one per line
+legacynv_ids() {
+  ioreg -c IOPCIDevice -r -d 1 -l -w 0 2>/dev/null | awk '
+    function flush() { if (v == "de100000" && d != "") print toupper(substr(d, 3, 2) substr(d, 1, 2)); v = ""; d = "" }
+    /\+-o / { flush() }
+    /"vendor-id" = </ { s = $0; sub(/.*</, "", s); sub(/>.*/, "", s); v = s }
+    /"device-id" = </ { s = $0; sub(/.*</, "", s); sub(/>.*/, "", s); d = s }
+    END { flush() }'
+}
+# <<< common.sh legacynv

@@ -3,12 +3,19 @@
 # Needs libacpica.a from build-acpica.sh. Output: out/A2XACPIPlatform.kext. Exit != 0 on any failure.
 set -euo pipefail
 A=$(cd "$(dirname "$0")" && pwd); cd "$A"
-# Kernel headers: the 26.5 SDK with IOKit/pci replaced by 27's (27 IOPCIBridge/IOPCIDevice override getWorkLoop;
-# the 27 SDK alone does not compile: its IOPM.h dropped the IOPMDriverAssertion typedefs RootDomain.h uses).
-K=${SDK27_KERNEL_HEADERS:?set SDK27_KERNEL_HEADERS (see README)}
-CXX=(xcrun clang++ -arch x86_64 -mkernel -fapple-kext -nostdinc -std=gnu++17 -O2 -DKERNEL -DACPI_XNU_KERNEL
-     -I"$K" -I"$A/acpica/source/include" -Wall -Wno-unused-parameter -Wno-extern-c-compat -Wno-macro-redefined)
-CC=(xcrun clang -arch x86_64 -mkernel -nostdinc -O2 -DKERNEL -I"$K")
+# Kernel headers: the stock 27.2 SDK of the reference Mac (the default), or SDK27_KERNEL_HEADERS. The 27.2 SDK's
+# RootDomain.h uses three IOPMDriverAssertion typedefs it no longer declares; port/rootdomain_types.h declares them as
+# xnu does and is force-included (it used to need a 26.5 SDK with 27's IOKit/pci instead).
+K=${SDK27_KERNEL_HEADERS:-$(xcrun --sdk macosx --show-sdk-path)/System/Library/Frameworks/Kernel.framework/Headers}
+# The kernel headers go in with -isystem: they are the SDK's, so warnings inside them (IOPCIDevice.h and IOPCIBridge.h
+# mark some overriding virtuals override and not others) are not this driver's; the driver's own code keeps -Wall.
+# No header name in acpica/source/include exists in the kernel headers, so the later search position changes nothing.
+# Every object and the link target macOS 27.0, the only system this platform driver runs on; with no version the
+# link defaulted to 26.0 and ld warned that the SDK's libkmod objects (26.5) were newer.
+MINOS=27.0
+CXX=(xcrun clang++ -arch x86_64 -mmacosx-version-min=$MINOS -mkernel -fapple-kext -nostdinc -std=gnu++17 -O2 -DKERNEL -DACPI_XNU_KERNEL
+     -include "$A/port/rootdomain_types.h" -isystem "$K" -I"$A/acpica/source/include" -Wall -Wno-unused-parameter -Wno-extern-c-compat -Wno-macro-redefined)
+CC=(xcrun clang -arch x86_64 -mmacosx-version-min=$MINOS -mkernel -nostdinc -O2 -DKERNEL -isystem "$K")
 
 [ -f libacpica.a ] || { echo "libacpica.a missing: run build-acpica.sh"; exit 1; }
 mkdir -p kobj out
@@ -48,7 +55,7 @@ EOF
 
 B=out/A2XACPIPlatform.kext
 rm -rf "$B"; mkdir -p "$B/Contents/MacOS"
-xcrun clang++ -arch x86_64 -Xlinker -kext -nostdlib -Xlinker -export_dynamic \
+xcrun clang++ -arch x86_64 -mmacosx-version-min=$MINOS -Xlinker -kext -nostdlib -Xlinker -export_dynamic \
     kobj/info.o kobj/expert.o kobj/events.o kobj/cpuint.o kobj/pcibridge.o kobj/buttons.o kobj/crumb.o kobj/devprops.o kobj/vtdmap.o kobj/s3.o kobj/xhciroute.o kobj/osxnu.o -Wl,-force_load,libacpica.a -lkmodc++ -lkmod -lcc_kext \
     -o "$B/Contents/MacOS/A2XACPIPlatform"
 cp port/Info.plist "$B/Contents/Info.plist"

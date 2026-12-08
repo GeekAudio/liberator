@@ -39,7 +39,9 @@ ONCE_NAME="1401: Start once without NVIDIA driver"
 # Earlier versions could add a cosmetic boot logo driver (NullMothLogo.efi) to OpenCore. It is gone: an install or
 # update removes its entry and file, so the boot looks the way OpenCore and macOS draw it.
 LOGO_FILE=NullMothLogo.efi
-ST=${NULLMOTH_STATE_DIR:-/Library/NullMoth}; STATE=$ST/state
+# The state folder holds records this script reads back as root (some by sourcing them). A test may move it; root never
+# takes the folder from the environment, where a caller could point it at files of its own.
+ST=/Library/NullMoth; [ "$(/usr/bin/id -u)" = 0 ] || ST=${NULLMOTH_STATE_DIR:-/Library/NullMoth}; STATE=$ST/state
 # Log collection scope. "full" is Send logs (root: EFI partitions, panics, every log). "driver" is the subset the
 # first-login report attaches when the driver did not come up (driver state, this boot's kernel and plugin lines,
 # WindowServer crashes): it reads only what the logged-in user can read and needs no password, so it can run at login.
@@ -54,8 +56,8 @@ while [ $# -gt 0 ]; do case "$1" in
   --tool) TOOL=$2; shift;; --usbmap) USBMAP=$2; shift;; --app) APPBIN=$2; shift;; --dry) DRY=1;; --remove) REMOVE=1;; --verbose) VERB=$2; shift;; --update) UPD=$2; shift;; --collect-logs) COLLECT=$2; shift;;
   --efi-read) EFIREAD=$2; shift;;
   --apple-hda) AHDA=$2; shift;; --audio-path) AHDAPATH=$2; shift;; --apple-hda-folder) AHDAF=$2; shift;;
-  --golden-gate) GG=$2; shift;; --v3-kit) GGKIT=$2; shift;; --confirm) GGCONFIRM=1;; --v3-install) V3I=$2; shift;; --kit-model) GGKITMODEL=1;; --card-model) GGCARDMODEL=1;; --bring-account) GGACCOUNT=$2; shift;; --gg-size) GGSIZE=$2; shift;; --v3-kit-file) GGKITFILE=$2; shift;; --report-consent) GGREPORT=1;;
-  --knob) KNOBS+=("$2"); shift;; --profile) PROFILE=$2; shift;; --gpu-test) GPUTEST=$2; shift;; --backlight) BACKLIGHT=$2; shift;; --hidpi) HIDPI=$2; shift;; --xe) XE=$2; shift;; --rdna4) RDNA4=$2; shift;; --itlwm) ITLWM=$2; shift;; --hybrid) HYBRID=$2; shift;; --gpu-boost) GPUBOOST=$2; shift;; --experimental) EXPER=$2; shift;; --game-mode) GAMEMODE=$2; shift;; --ryzen-power) RYZEN=$2; shift;; --ryzen-limits) RYZENLIM=$2; shift;; --autologin-off) AUTOLOGINOFF=1;;
+  --golden-gate) GG=$2; shift;; --v3-kit) GGKIT=$2; shift;; --confirm) GGCONFIRM=1;; --v3-install) V3I=$2; shift;; --kit-model) GGKITMODEL=1;; --card-model) GGCARDMODEL=1;; --bring-account) GGACCOUNT=$2; shift;; --gg-size) GGSIZE=$2; shift;; --v3-kit-file) GGKITFILE=$2; shift;; --report-consent) GGREPORT=1;; --local-ai) GGAI=1;; --gg-legacy-nvidia) export GG_LEGACY_NVIDIA=1;;
+  --knob) KNOBS+=("$2"); shift;; --profile) PROFILE=$2; shift;; --gpu-test) GPUTEST=$2; shift;; --backlight) BACKLIGHT=$2; shift;; --hidpi) HIDPI=$2; shift;; --xe) XE=$2; shift;; --rdna4) RDNA4=$2; shift;; --gpukit) GPUKIT=$2; shift;; --itlwm) ITLWM=$2; shift;; --hybrid) HYBRID=$2; shift;; --gpu-boost) GPUBOOST=$2; shift;; --experimental) EXPER=$2; shift;; --game-mode) GAMEMODE=$2; shift;; --code-signing) CODESIGN=$2; shift;; --ryzen-power) RYZEN=$2; shift;; --ryzen-limits) RYZENLIM=$2; shift;; --autologin-off) AUTOLOGINOFF=1;;
   *) echo "STOP unknown option $1"; echo "RESULT stop"; exit 2;; esac; shift; done
 # >>> common.sh progress
 step() { echo "STEP $*"; }
@@ -67,7 +69,7 @@ system_stop() { echo "SYSTEM: $*"; echo "RESULT system"; exit 3; }
 # <<< common.sh progress
 KT=""
 ER=""
-cleanup() { for d in $MOUNTED; do diskutil unmount "$d" >/dev/null 2>&1; done; [ -n "$T" ] && rm -rf "$T"; [ -n "${KT:-}" ] && rm -rf "$KT"; [ -n "${PKGDIR:-}" ] && rm -rf "$PKGDIR"; [ -n "${ER:-}" ] && rm -rf "$ER"; [ -n "${XRTDIR:-}" ] && rm -rf "$XRTDIR"; return 0; }
+cleanup() { for d in $MOUNTED; do diskutil unmount "$d" >/dev/null 2>&1; done; [ -n "$T" ] && rm -rf "$T"; [ -n "${KT:-}" ] && rm -rf "$KT"; [ -n "${PKGDIR:-}" ] && rm -rf "$PKGDIR"; [ -n "${ER:-}" ] && rm -rf "$ER"; [ -n "${XRTDIR:-}" ] && rm -rf "$XRTDIR"; [ -n "${TT:-}" ] && rm -rf "$TT"; return 0; }
 # every path out of the script (a stop, a signal, a normal end) removes the working folders above and unmounts what it mounted
 trap cleanup EXIT HUP INT TERM
 # >>> common.sh stopclean
@@ -151,7 +153,8 @@ if [ -n "${V3I:-}" ]; then
       echo "NOTE the macOS 27 kit on this Mac is an older one; Install gets this build's kit first"
     fi
   fi
-  if [ "$V3I" = apply ]; then /bin/bash "$GGS" local --kit "$GGKIT" --confirm; v3rc=$?; else /bin/bash "$GGS" local --kit "$GGKIT"; exit $?; fi
+  # --local-ai (the app asked and the user said yes) stages Local AI with the driver; the kit's installer says what it did.
+  if [ "$V3I" = apply ]; then /bin/bash "$GGS" local --kit "$GGKIT" ${GGAI:+--local-ai yes} --confirm; v3rc=$?; else /bin/bash "$GGS" local --kit "$GGKIT" ${GGAI:+--local-ai yes}; exit $?; fi
   [ $v3rc = 0 ] || exit $v3rc
   # Start reports name the kit they come from. A Mac that agreed to them records this build's kit tag again, so a
   # report after an update names the new kit, not the one macOS 27 was first set up with.
@@ -179,7 +182,7 @@ nvlegacy_chips() {
     if { [ "$n" -ge $((16#13C0)) ] && [ "$n" -le $((16#143F)) ]; } || { [ "$n" -ge $((16#17C0)) ] && [ "$n" -le $((16#17FF)) ]; }; then
       echo gm200 gm204 gm206
     elif [ "$n" -ge $((16#15F0)) ] && [ "$n" -le $((16#1D7F)) ]; then echo gp100 gp102 gp104 gp106 gp107 gp108
-    elif [ "$n" -ge $((16#1D80)) ] && [ "$n" -le $((16#1DBF)) ]; then echo gv100
+    elif [ "$n" -ge $((16#1D80)) ] && [ "$n" -le $((16#1DFF)) ]; then echo gv100     # GV100 ids run to 1DF6 (1DC1, 1DF0-1DF6 too)
     fi
   done | tr ' ' '\n' | sort -u | tr '\n' ' '
 }
@@ -274,11 +277,80 @@ owned_amfi_from_prior_record() (
   [ "$EFI_UUID" = "$expected_uuid" ] && [ "$CONFIG_PATH" = "$expected_path" ] &&
     [ "$OCREL" = "$expected_ocrel" ] && [ "$CONFIG_SHA_AFTER" = "$expected_sha" ] || exit 0
   for a in $ADDED_ARGS; do
-    case "$a" in amfi=0x80|amfi_get_out_of_my_way=0x1|gfxrst=4)
+    case "$a" in amfi=0x80|amfi_get_out_of_my_way=0x1|ipc_control_port_options=0|gfxrst=4)
       case " $expected_args " in *" $a "*) printf '%s\n' "$a";; esac;;
     esac
   done
 )
+# Code signing (AMFI) on or off for the NVIDIA driver.
+# Up to 3.2 the setup switched macOS's code-signing checks off for the whole Mac (the three boot arguments below), because
+# WindowServer may load only Apple's code. From 3.3 the driver package carries NMTrust.kext (OpenCore, after Lilu), which
+# lets macOS load the driver's own files and nothing else. It goes in in two steps, so no Mac's first start depends on it:
+#   1. installing or updating the driver places NMTrust and changes no setting: that start runs exactly as 3.2 did, and
+#      NMTrust reports through sysctl whether it found the kernel's checks and the installer's file list on this Mac;
+#   2. "--code-signing on", offered by the app only once this Mac's own running system shows that proof, takes the three
+#      arguments out again (only the ones this driver's install record owns) and records them in $CSREC; "off" puts them back.
+# SIP stays as the driver sets it: installing writes /Library/GPUBundles and /Library/KernelCollections, which SIP's
+# filesystem protection reserves (rootless.conf: KernelExtensionManagement), and the uninstaller refuses to run under it.
+AMFI_ARGS="amfi_get_out_of_my_way=0x1 amfi=0x80 ipc_control_port_options=0"
+CSREC=$ST/codesign
+nmtrust_n() { local v; v=$(sysctl -n "debug.nmtrust_$1" 2>/dev/null); case "$v" in ''|*[!0-9]*) echo 0;; *) echo "$v";; esac; }
+# NMTrust is in place in the running kernel and has the installer's list
+nmtrust_running() { [ "$(nmtrust_n routed)" = 2 ] && [ "$(nmtrust_n hashes)" -ge 1 ]; }
+# ... and has already let the driver's files through on this start (the proof asked for before switching)
+nmtrust_proven() { nmtrust_running && [ "$(nmtrust_n allowed)" -ge 1 ]; }
+# $1 = add|del, the rest = boot arguments: the OpenCore config and the running NVRAM copy
+cs_set_args() {
+  local mode=$1 a t keep new="" nv=""; shift
+  for a in $(get NVRAM.Add.$B.boot-args); do keep=1
+    [ "$mode" = del ] && for t in "$@"; do [ "$a" = "$t" ] && keep=0; done
+    [ $keep = 1 ] && new="$new $a"; done
+  [ "$mode" = add ] && for t in "$@"; do case " $new " in *" $t "*) ;; *) new="$new $t";; esac; done
+  new=${new# }
+  if has NVRAM.Add.$B.boot-args; then plutil -replace NVRAM.Add.$B.boot-args -string "$new" "$C" || return 1
+  else plutil -insert NVRAM.Add.$B.boot-args -string "$new" "$C" || return 1; fi
+  for a in $(nvram boot-args 2>/dev/null | cut -f2-); do keep=1
+    [ "$mode" = del ] && for t in "$@"; do [ "$a" = "$t" ] && keep=0; done
+    [ $keep = 1 ] && nv="$nv $a"; done
+  [ "$mode" = add ] && for t in "$@"; do case " $nv " in *" $t "*) ;; *) nv="$nv $t";; esac; done
+  nvram_boot_args "${nv# }" || note "the running boot-args could not be written; the OpenCore config has the change"
+  return 0
+}
+# $1 = add|del, the rest = boot arguments: which arguments the install record says this driver added (removal takes those out)
+cs_state_args() {
+  local mode=$1 cur a t keep new=""; shift
+  [ -f "$STATE" ] || return 0
+  cur=$( . "$STATE" >/dev/null 2>&1; echo "${ADDED_ARGS:-}")
+  for a in $cur; do keep=1
+    [ "$mode" = del ] && for t in "$@"; do [ "$a" = "$t" ] && keep=0; done
+    [ $keep = 1 ] && new="$new $a"; done
+  [ "$mode" = add ] && for t in "$@"; do case " $new " in *" $t "*) ;; *) new="$new $t";; esac; done
+  { grep -v '^ADDED_ARGS=' "$STATE"; printf '%s=%q\n' ADDED_ARGS "${new# }"; } > "$STATE.tmp" && chmod 600 "$STATE.tmp" && mv "$STATE.tmp" "$STATE"
+}
+# Code signing off again: the recorded arguments go back (config, NVRAM and the install record). $1 = why, for the log.
+# Does nothing when code signing was not switched on by this setup.
+codesign_leave() {
+  local args="" uargs="" l
+  [ -f "$CSREC" ] || return 0
+  [ -n "${C:-}" ] && [ -f "$C" ] || { note "code signing stays on: this Mac's OpenCore config was not found"; return 1; }
+  while IFS= read -r l; do case "$l" in       # only these exact lines are read, never evaluated
+    ARG=amfi_get_out_of_my_way=0x1|ARG=amfi=0x80|ARG=ipc_control_port_options=0) args="$args ${l#ARG=}";;
+    USERARG=amfi_get_out_of_my_way=0x1|USERARG=amfi=0x80|USERARG=ipc_control_port_options=0) uargs="$uargs ${l#USERARG=}";; esac; done < "$CSREC"
+  if [ -n "$args$uargs" ]; then
+    cs_set_args add $args $uargs || { note "the code-signing boot arguments could not be put back"; return 1; }
+    [ -z "$args" ] || cs_state_args add $args      # the ones this driver's install added are its own again
+    echo "CHANGE boot-args: add$args$uargs ($1)"
+  fi
+  if grep -qx 'AMFIPASS=off' "$CSREC"; then       # the arguments alone do not let the driver load: AMFIPass goes back on
+    local j=0 p
+    while p=$(get Kernel.Add.$j.BundlePath); do
+      if [ "$p" = AMFIPass.kext ] && [ "$(get Kernel.Add.$j.Enabled)" != true ]; then
+        plutil -replace Kernel.Add.$j.Enabled -bool true "$C" || { note "AMFIPass.kext could not be switched on again"; return 1; }
+        echo "CHANGE Kernel -> Add: turn AMFIPass.kext on ($1)"
+      fi; j=$((j+1)); done
+  fi
+  rm -f "$CSREC"
+}
 booted_mount() { # true when $1 is the mount point of the partition OpenCore's boot-path variable names
   # The answer is worked out once: booted_part asks diskutil about every partition.
   if [ -z "${BOOTED_PART_KNOWN:-}" ]; then BOOTED_PART_CACHE=$(booted_part 2>/dev/null) || BOOTED_PART_CACHE=""; BOOTED_PART_KNOWN=1; fi
@@ -537,6 +609,23 @@ squash_repeats() { awk '{ l[NR] = $0; k = $0; gsub(/[0-9]+(\.[0-9]+)?|0x[0-9a-fA
           if (n[k] <= 300 || seen[k] <= 30 || seen[k] > n[k] - 30) print l[i]
           else if (seen[k] == 31) printf "... %d similar lines left out: %s\n", n[k] - 60, substr(l[i], 1, 100) } }'; }
 # Copy newest files without splitting volume or file names at whitespace.
+# Copies one diagnostic file to stdout only when the path is a plain file: not a symbolic link, not a second hard link,
+# and the file that was opened is the one at that path. Send logs runs as root, and the crash-report folders it reads
+# (/Library/Logs/DiagnosticReports is group-writable by _analyticsusers, every user's own ~/Library/Logs/DiagnosticReports)
+# take files from accounts that are not root: a link named WindowServer-x.ips pointing at a root-only file was copied by
+# root, made readable to everyone (chmod a+rX below) and uploaded. The file is opened once and compared with what the path
+# names after the open, so a link swapped in between is refused too. An optional second argument keeps only that many
+# leading bytes. The refusal note goes to stderr: stdout is the copy.
+copy_plain() {
+  local f=$1 limit=${2:-} a b r
+  exec 7< "$f" || return 1
+  a=$(/usr/bin/stat -L -f '%i:%z:%m' /dev/fd/7 2>/dev/null); b=$(/usr/bin/stat -f '%i:%z:%m:%l:%HT' "$f" 2>/dev/null)
+  if [ -n "$a" ] && [ "$a:1:Regular File" = "$b" ]; then
+    if [ -n "$limit" ]; then /usr/bin/head -c "$limit" <&7; else /bin/cat <&7; fi; r=$?
+  else note "not collected (a link, a second hard link, or changed while read): $f" >&2; r=1; fi
+  exec 7<&-
+  return $r
+}
 collect_recent_logs() {
   local prefix=$1 limit=$2 f i; shift 2
   local recent=()
@@ -549,8 +638,8 @@ collect_recent_logs() {
     recent=("${recent[@]:0:$limit}")
   done
   for f in "${recent[@]}"; do
-    if cp "$f" "$COLLECT/$prefix-$(basename "$f")"; then n=$((n+1))
-    else note "could not copy diagnostic log: $f"; collection_errors=$((collection_errors+1)); fi
+    if copy_plain "$f" > "$COLLECT/$prefix-$(basename "$f")"; then n=$((n+1))
+    else rm -f "$COLLECT/$prefix-$(basename "$f")"; note "could not copy diagnostic log: $f"; collection_errors=$((collection_errors+1)); fi
   done
 }
 
@@ -1021,8 +1110,8 @@ if [ -n "$COLLECT" ]; then
   while IFS= read -r f; do
     [ -f "$f" ] || continue
     ws_spin=$((ws_spin+1))
-    if /usr/bin/head -c 524288 "$f" > "$COLLECT/macos-WindowServer-watchdog-$ws_spin.spin"; then n=$((n+1))
-    else note "could not copy diagnostic log: watchdog sample $ws_spin"; collection_errors=$((collection_errors+1)); fi
+    if copy_plain "$f" 524288 > "$COLLECT/macos-WindowServer-watchdog-$ws_spin.spin"; then n=$((n+1))
+    else rm -f "$COLLECT/macos-WindowServer-watchdog-$ws_spin.spin"; note "could not copy diagnostic log: watchdog sample $ws_spin"; collection_errors=$((collection_errors+1)); fi
   done < <(ls -t /Library/Logs/DiagnosticReports/WindowServer*.spin /Library/Logs/DiagnosticReports/Retired/WindowServer*.spin 2>/dev/null | head -n 2)
   want full && collect_recent_logs macos 1 /Library/Logs/DiagnosticReports/firefox*.ips /Library/Logs/DiagnosticReports/Firefox*.ips /Library/Logs/DiagnosticReports/Retired/firefox*.ips /Library/Logs/DiagnosticReports/Retired/Firefox*.ips
   want full && collect_recent_logs macos 1 /Library/Logs/DiagnosticReports/plugin-container*.ips /Library/Logs/DiagnosticReports/Retired/plugin-container*.ips
@@ -1322,7 +1411,8 @@ if [ -n "$COLLECT" ]; then
     [ "$n_npu" -lt 3 ] || break
     grep -q "/Library/NullMoth/npu/" "$ips" 2>/dev/null || continue
     # the uploader takes only plain file names
-    cp "$ips" "$COLLECT/npu-crash-$(basename "$ips" | LC_ALL=C tr -c 'A-Za-z0-9._\n-' '_')" && n_npu=$((n_npu+1))
+    npu_dst="$COLLECT/npu-crash-$(basename "$ips" | LC_ALL=C tr -c 'A-Za-z0-9._\n-' '_')"
+    if copy_plain "$ips" > "$npu_dst"; then n_npu=$((n_npu+1)); else rm -f "$npu_dst"; fi
   done
   fi
   # Release builds report failures to syslog rather than nvmtl.log. Debug builds may use either
@@ -1439,6 +1529,7 @@ fi
 
 phase_gpu_test() {
 if [ -n "${GPUTEST:-}" ]; then
+  [ "$GPUTEST" != on ] || codesign_leave "the AMD/Intel test driver was not measured with code signing on" || stop "code signing could not be switched off for the AMD/Intel test driver; nothing else was changed"
   # The app's "AMD / Intel GPU driver (test)": NMXGPU (amdgpu, i915 and xe for macOS) for the AMD and Intel GPUs this Mac
   # has, opt-in per vendor with nmxamd=1 / nmxintel=1. On: the GPU firmware from linux-firmware at the commit the
   # manifest pins, every file SHA-256 checked; the kext into /Library/Extensions; a new auxiliary kernel collection,
@@ -1763,7 +1854,25 @@ if [ $REMOVE = 1 ]; then
       # the start-once entry goes with the driver (it only switches the driver off), and so does a boot logo entry an
       # earlier version added
       i=$(once_index); if [ -n "$i" ]; then plutil -remove Misc.Tools.$i "$C" || stop "could not stage removal of the start-once entry - nothing changed"; fi
-      i=$(logo_index); if [ -n "$i" ]; then plutil -remove UEFI.Drivers.$i "$C" || stop "could not stage removal of the boot logo entry - nothing changed"; rm -f "$MP/$OCREL/Drivers/$LOGO_FILE"; fi
+      # NMTrust goes with the driver it lets through (with no driver its list is empty and it changes nothing, but it is ours)
+      ti=""; j=0; while p=$(get Kernel.Add.$j.BundlePath); do [ "$p" = NMTrust.kext ] && ti=$j; j=$((j+1)); done
+      # Files in the EFI are deleted only once the staged config is published (EFIDEL, below): $C is a staged copy here,
+      # and a file deleted now would be missing from under the live config if the uninstaller then stopped (OpenCore
+      # complains about a missing kext at every start, and stops on a missing driver).
+      EFIDEL=()
+      if [ -n "$ti" ]; then plutil -remove Kernel.Add.$ti "$C" || stop "could not stage removal of NMTrust - nothing changed"
+        EFIDEL+=("$(dirname "$ORIGINAL_CONFIG")/Kexts/NMTrust.kext"); fi
+      # Code signing was switched on here: the arguments that were the user's own before go back (the driver's own do
+      # not: the driver is leaving). The record itself goes after the config is published.
+      if [ -f "$CSREC" ]; then
+        ua=""; while IFS= read -r l; do case "$l" in
+          USERARG=amfi_get_out_of_my_way=0x1|USERARG=amfi=0x80|USERARG=ipc_control_port_options=0) ua="$ua ${l#USERARG=}";; esac; done < "$CSREC"
+        if [ -n "$ua" ]; then cur=" $(get NVRAM.Add.$B.boot-args) "
+          for a in $ua; do case "$cur" in *" $a "*) ;; *) cur="$cur$a ";; esac; done
+          plutil -replace NVRAM.Add.$B.boot-args -string "$(echo $cur)" "$C" || stop "could not stage your own boot arguments - nothing changed"
+        fi
+      fi
+      i=$(logo_index); if [ -n "$i" ]; then plutil -remove UEFI.Drivers.$i "$C" || stop "could not stage removal of the boot logo entry - nothing changed"; EFIDEL+=("$MP/$OCREL/Drivers/$LOGO_FILE"); fi
       # put the boot picker back the way it was before install, when this install changed it (SET_*) and nothing has
       # changed it away from our value since. An empty recorded value means the key was absent before, so remove it.
       restore_boot() {  # $1 key, $2 type, $3 our-target, $4 owned(0/1), $5 recorded-old
@@ -1808,6 +1917,8 @@ if [ $REMOVE = 1 ]; then
   if [ -n "$C" ]; then
     mv -f "$C" "$ORIGINAL_CONFIG" || stop "could not publish OpenCore removal settings; recovery remains available"
     C=$ORIGINAL_CONFIG
+    for x in ${EFIDEL[@]+"${EFIDEL[@]}"}; do rm -rf "$x"; done      # nothing names these files any more
+    rm -f "$CSREC"
     rm -f "$MP/${OCREL:-EFI/OC}/Tools/$TOOL_FILE" || stop "could not remove the picker tool; recovery remains available"
     ok "OpenCore removal settings published"
     if [ "${NATIVE:-0}" != 1 ]; then
@@ -1831,6 +1942,7 @@ fi
 
 phase_xe_graphics() {
 if [ -n "${XE:-}" ]; then
+  [ "$XE" != on ] || codesign_leave "WhateverXe was not measured with code signing on" || stop "code signing could not be switched off for WhateverXe; nothing else was changed"
   # Intel Xe graphics through WhateverXe (b00t0x, BSD-3), for the Tiger Lake, Alder Lake and Raptor Lake GPUs it accepts.
   # WhateverXe needs two things from its author that NullMoth does not redistribute: the WhateverXe Graphics package
   # (Apple's Intel graphics drivers, adapted and re-signed) and AMFIAnchor with its injector, the Lilu plugin that
@@ -1870,13 +1982,30 @@ if [ -n "${XE:-}" ]; then
     # shellcheck disable=SC2194 # membership test: the fixed list is the case word and the value is the pattern
     case " 9A40 9A49 9A59 9A60 9A68 9A70 9A78 9AC0 9AC9 9AD9 9AF8 46D0 46D1 46D2 46D3 46D4 4626 4628 462A 46A0 46A1 46A2 46A3 46A6 46A8 46AA 46B0 46B1 46B2 46B3 46C0 46C1 46C2 46C3 A720 A7A0 A7A8 A7AA A7AB A721 A7A1 A7A9 A7AC A7AD 4680 4682 4688 468A 468B 4690 4692 4693 A780 A781 A782 A783 A788 A789 A78A A78B " in
       *" $XID "*) ;; *) stop "this Intel GPU (8086:$XID) is not one WhateverXe supports (Tiger Lake, Alder Lake and Raptor Lake Xe graphics)";; esac
-    # WhateverXe 0.8.7 runs on Sequoia 15.8 and later and on Tahoe 26.7 and later
+    # WhateverXe 0.8.7 runs on Sequoia 15.8 and later and on Tahoe 26.7 and later; its Graphics package stops before
+    # macOS 27 (tools/policy.json: Tahoe "before": "27"), and the test below refuses 27 too
     XV=$(sw_vers -productVersion); XM=${XV%%.*}; XN=${XV#*.}; XN=${XN%%.*}
-    { [ "$XM" = 15 ] && [ "$XN" -ge 8 ]; } || { [ "$XM" = 26 ] && [ "$XN" -ge 7 ]; } || stop "WhateverXe needs macOS 15.8 or later, or 26.7 or later (this Mac has $XV)"
+    # its Graphics package's own policy (v0.4.6 tools/policy.json): Sequoia 15.8 up to (not) 15.9, Tahoe 26.7 up to (not) 27
+    { [ "$XM" = 15 ] && [ "$XN" = 8 ]; } || { [ "$XM" = 26 ] && [ "$XN" -ge 7 ]; } || stop "WhateverXe needs macOS 15.8 (not 15.9 or later), or 26.7 or later before 27 (this Mac has $XV)"
     # one Intel GPU driver at a time: the AMD/Intel test driver (NMXGPU) takes the same GPU
     for a in $(get NVRAM.Add.$B.boot-args) $(nvram boot-args 2>/dev/null | cut -f2-); do
       [ "$a" = -nmxintel ] && stop "the AMD / Intel test driver is on for this Intel GPU - turn it off first"; done
     if kmutil showloaded --list-only 2>/dev/null | grep -q 'org\.b00t0x\.WhateverXe '; then
+      # An older WhateverXe in OpenCore (0.6 / 0.7 / 0.8.0 ...) is updated to the pinned 0.8.7 first: the graphics package
+      # pinned here is the one made for 0.8.7, and in the first-login reports most iGPU-only Macs without Metal ran an
+      # older WhateverXe (Raptor Lake 0.6.1: 1 of 9 with Metal; 0.8.6 on Alder and Tiger Lake: 16 of 16).
+      XLV=$(kmutil showloaded --list-only 2>/dev/null | sed -n 's/.*org\.b00t0x\.WhateverXe (\([0-9.]*\)).*/\1/p' | head -1)
+      if [ -n "$XLV" ] && [ "$XLV" != 0.8.7 ] && [ -d "$KX/WhateverXe.kext" ]; then
+        step "Updating WhateverXe $XLV to 0.8.7 in OpenCore (the graphics package is made for 0.8.7)"
+        fetch_kext WhateverXe.kext "$KX"
+        XOLD="$KX/.WhateverXe-$XLV.nullmoth-old"; rm -rf "$XOLD"
+        mv "$KX/WhateverXe.kext" "$XOLD" || stop "could not set the old WhateverXe aside$(ro_why "$KX")"
+        ditto "$KT/WhateverXe.kext.x/WhateverXe.kext" "$KX/WhateverXe.kext" \
+          || { rm -rf "$KX/WhateverXe.kext"; mv "$XOLD" "$KX/WhateverXe.kext"; stop "could not put WhateverXe 0.8.7 into the EFI - the old one is back"; }
+        echo "CHANGE Kexts: WhateverXe $XLV -> 0.8.7 (the old one is kept at $XOLD)"
+        ok "WhateverXe updated to 0.8.7 - restart, then turn Intel Xe graphics on again to install its graphics package"
+        cleanup; echo "RESULT ok"; exit 0
+      fi
       # second run: WhateverXe is loaded, so the graphics package goes in now
       step "Installing WhateverXe Graphics (from its author, SHA-256 checked)"
       upstream "$XPKG_URL" "$XPKG_SHA" WhateverXe-Graphics.pkg
@@ -2125,7 +2254,7 @@ phase_native() {
 if [ $NATIVE = 1 ]; then
   step "Setting up a Mac Pro (2019) started by Apple's firmware"
   note "experimental: this Mac has no OpenCore, so the driver's settings go in this Mac's own NVRAM boot-args"
-  [ -z "$UPD$USBMAP$VERB$EFIREAD${GPUTEST:-}${BACKLIGHT:-}${HIDPI:-}${XE:-}${RDNA4:-}${ITLWM:-}${HYBRID:-}${RYZEN:-}${GPUBOOST:-}${EXPER:-}${GAMEMODE:-}$([ "${AUTOLOGINOFF:-0}" = 1 ] && echo x)" ] || \
+  [ -z "$UPD$USBMAP$VERB$EFIREAD${GPUTEST:-}${BACKLIGHT:-}${HIDPI:-}${XE:-}${RDNA4:-}${ITLWM:-}${HYBRID:-}${RYZEN:-}${GPUBOOST:-}${EXPER:-}${GAMEMODE:-}${CODESIGN:-}${GPUKIT:-}$([ "${AUTOLOGINOFF:-0}" = 1 ] && echo x)" ] || \
     stop "that option changes an OpenCore config, and this Mac Pro starts without one; macOS 26 runs on it as it is. Nothing was changed"
   # Apple's firmware loads only Apple-signed kernel extensions while SIP is on, and NVRAM boot-args cannot be set.
   csrutil status 2>/dev/null | grep -q 'status: disabled\.' || \
@@ -2332,7 +2461,7 @@ if [ -n "${GG:-}" ]; then
   # laptop a MacBook Air or Pro). --kit-model keeps the model the kit sets instead: the second attempt when macOS 27
   # does not start with the kind-of-machine model.
   # shellcheck disable=SC2046 # word splitting is wanted here: the value is a list of plain words
-  gg() { /bin/bash "$GGS" "$1" --root "$MP" ${GGKIT:+--kit "$GGKIT"} ${GGCONFIRM:+--confirm} $([ "$1" = stage ] && [ -n "${GGKITMODEL:-}" ] && echo --kit-model) ${GGACCOUNT:+--bring-account "$GGACCOUNT"} $([ "$1" = installer ] && [ -n "${GGSIZE:-}" ] && echo "--size-gb $GGSIZE") $([ "$1" = finish ] && echo "--report $([ -n "${GGREPORT:-}" ] && echo yes || echo no) --kit-tag $(sed -n 's/^tag //p' "$(dirname "$0")/v3-kit.pin" 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9._-')") | grep -v '^RESULT '; return "${PIPESTATUS[0]}"; }
+  gg() { /bin/bash "$GGS" "$1" --root "$MP" ${GGKIT:+--kit "$GGKIT"} ${GGCONFIRM:+--confirm} $([ "$1" = stage ] && [ -n "${GGKITMODEL:-}" ] && echo --kit-model) ${GGACCOUNT:+--bring-account "$GGACCOUNT"} $([ "$1" = installer ] && [ -n "${GGSIZE:-}" ] && echo "--size-gb $GGSIZE") $([ "$1" = finish ] && echo "--report $([ -n "${GGREPORT:-}" ] && echo yes || echo no) --kit-tag $(sed -n 's/^tag //p' "$(dirname "$0")/v3-kit.pin" 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9._-') --local-ai $([ -n "${GGAI:-}" ] && echo yes || echo no)") | grep -v '^RESULT '; return "${PIPESTATUS[0]}"; }
   if [ "$GG" = all ]; then
     # Every step in order, each only if the one before it passed. What an earlier run already did is not done
     # again: startup files that are staged stay, kernel collections that are made are judged as they are, and a
@@ -2437,107 +2566,254 @@ fi
 phase_xe_graphics
 
 if [ -n "${RDNA4:-}" ]; then
-  # AMD Radeon RX 9070 / 9070 XT (RDNA 4, Navi 48) through AMDRadeonRDNA4 (RX4Darwin, BSD-3). Apple's AMD drivers end at
-  # RDNA 2, so this card has no driver in macOS; AMDRadeonRDNA4 drives it itself (displays, its own Metal driver, OpenGL,
-  # Vulkan). Its release is downloaded here, on this Mac, from the author's GitHub at a pinned version and checked against
-  # its SHA-256; nothing is mirrored. Its own rules apply: Lilu 1.7.1 or newer, the kext after Lilu, WhateverGreen off,
-  # SIP filesystem protection off (csr-active-config bits 0x3), AMFI relaxed, and the package of the same release.
-  # One "on" does all of it; "off" undoes exactly what "on" recorded.
+  [ "$RDNA4" != on ] || codesign_leave "AMDRadeonRDNA4 was not measured with code signing on" || stop "code signing could not be switched off for AMDRadeonRDNA4; nothing else was changed"
+  # AMD RDNA 4 (RX 9070 family) through AMDRadeonRDNA4 (RX4Darwin, BSD-3), release 0.5.0, fetched here from its author's
+  # GitHub only, checked against the SHA-256 their SHA256SUMS lists. Its own efi.sh does the OpenCore side and installs the
+  # package (Metal driver bundle, daemons, user-space programs); it keeps the old config.plist in EFI/rdna4-backups and has
+  # its own "remove". 1401 adds what efi.sh leaves to the user: SIP's Filesystem Protections off (csr bit 0x2).
   case "$RDNA4" in on|off) ;; *) stop "--rdna4 takes on or off";; esac
-  RS=$ST/rdna4-state; KX="$(dirname "$C")/Kexts"
-  RZ_URL=https://github.com/RX4Darwin/AMDRadeonRDNA4.kext/releases/download/v0.4.0/AMDRadeonRDNA4-0.4.0-RELEASE.zip
-  RZ_SHA=a63d8b4123408f5148c1d9504632865a0a69bc7bdb8fc29e191d6fe09fa0e246
-  RUNI=/Library/GPUBundles/AMDRadeonRDNA4MTLDriver.bundle/Contents/Resources/uninstall.sh
-  kix() { local i=0 p; while p=$(get Kernel.Add.$i.BundlePath); do [ "$p" = "$1" ] && { echo $i; return; }; i=$((i+1)); done; }
-  ent() { printf '{"Arch":"x86_64","BundlePath":"%s","Comment":"%s","Enabled":true,"ExecutablePath":"Contents/MacOS/%s","MaxKernel":"","MinKernel":"","PlistPath":"Contents/Info.plist"}' "$1" "$2" "${1%.kext}"; }
-  vge() { awk -v a="$1" -v b="$2" 'BEGIN{n=split(a,x,".");m=split(b,y,".");for(i=1;i<=3;i++){p=x[i]+0;q=y[i]+0;if(p>q)exit 0;if(p<q)exit 1}exit 0}'; }
-  r4_pkg_in() { [ -d /Library/GPUBundles/AMDRadeonRDNA4MTLDriver.bundle ]; }
+  RS=$ST/rdna4-state; [ "$OCREL" = EFI/OC ] || stop "AMDRadeonRDNA4's installer expects EFI/OC on the EFI partition"
+  R4_URL=https://github.com/RX4Darwin/AMDRadeonRDNA4.kext/releases/download/v0.5.0/AMDRadeonRDNA4-0.5.0-RELEASE.zip
+  R4_SHA=8b3b51b125231d5bcc130a32ecf791d2b9598e5a7c00b9cc8f478c6cd0dbcbff
+  r4_pkg_in() { pkgutil --pkgs 2>/dev/null | grep -q '^com\.rx4darwin\.AMDRadeonRDNA4\.'; }
   if [ "$RDNA4" = on ]; then
-    # Navi 48 at any PCI address (class 03): 7550 = RX 9070 XT / 9070 / 9070 GRE, 7551 = Radeon AI PRO R9700.
-    # The RX 9060 XT (7590) is not offered: the author has not run it under macOS yet.
+    # the GPU at class 03 from AMD with a Navi 48 id (RX 9070 XT, RX 9070, RX 9070 GRE) or Navi 44 (RX 9060, experimental)
     RID=$(ioreg -r -c IOPCIDevice -l -w0 | LC_ALL=C awk -F'<|>' '/\+-o /{if (c=="03" && v=="1002") print d; c=""; v=""; d=""}
       /"vendor-id" =/{v=substr($2,3,2) substr($2,1,2)} /"device-id" =/{d=toupper(substr($2,3,2) substr($2,1,2))} /"class-code" =/{c=substr($2,5,2)}
-      END{if (c=="03" && v=="1002") print d}' | grep -E '^755[01]$' | head -1)
-    [ -n "$RID" ] || stop "no AMD Radeon RX 9070 / 9070 XT (1002:7550) or Radeon AI PRO R9700 (1002:7551) found on this Mac"
-    RV=$(sw_vers -productVersion); case "${RV%%.*}" in 15|26) ;; *) stop "AMDRadeonRDNA4 runs on macOS 15 and 26 (this Mac has $RV)";; esac
-    if r4_pkg_in && [ -f "$RS" ]; then ok "AMDRadeonRDNA4 is already on - restart if you have not since turning it on"; cleanup; echo "RESULT ok"; exit 0; fi
-    li=$(kix Lilu.kext); [ -n "$li" ] && [ -d "$KX/Lilu.kext" ] || stop "AMDRadeonRDNA4 needs Lilu, and this OpenCore config has none"
-    LV=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$KX/Lilu.kext/Contents/Info.plist" 2>/dev/null)
-    [ -n "$LV" ] && vge "$LV" 1.7.1 || stop "AMDRadeonRDNA4 needs Lilu 1.7.1 or newer (this OpenCore has ${LV:-an unreadable version}); update Lilu first"
-    step "Downloading AMDRadeonRDNA4 0.4.0 (from its author, SHA-256 checked)"
-    [ -n "${KT:-}" ] || KT=$(mktemp -d) || stop "could not create a download folder"
-    curl -fsSL --connect-timeout 20 --speed-limit 1024 --speed-time 120 --retry 2 --retry-delay 3 -o "$KT/rdna4.zip" "$RZ_URL" \
-      || stop "AMDRadeonRDNA4 could not be downloaded from its author ($RZ_URL). Check the internet connection and try again"
-    [ "$(shasum -a 256 "$KT/rdna4.zip" | awk '{print $1}')" = "$RZ_SHA" ] || stop "AMDRadeonRDNA4 did not match its SHA-256; nothing was changed. Try again"
-    ditto -x -k "$KT/rdna4.zip" "$KT/r4" || stop "AMDRadeonRDNA4 could not be unpacked; nothing was changed"
-    RK=$(find "$KT/r4" -maxdepth 2 -name AMDRadeonRDNA4.kext -type d | head -1); RP=$(find "$KT/r4" -maxdepth 2 -name 'AMDRadeonRDNA4-*.pkg' | head -1)
-    [ -n "$RK" ] && [ -f "$RK/Contents/Info.plist" ] && [ -n "$RP" ] || stop "the AMDRadeonRDNA4 download has no kext or package; nothing was changed"
-    BKC="$C.nullmoth-rdna4-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKC" || stop "could not back up $C$(ro_why "$C")"; ok "backed up the config to $BKC"
-    rec="BKC=$BKC"; fail=0
-    plutil -replace Kernel.Add.$li.Enabled -bool true "$C" || fail=1
-    [ -d "$KX/AMDRadeonRDNA4.kext" ] && rm -rf "$KX/AMDRadeonRDNA4.kext"
-    ditto "$RK" "$KX/AMDRadeonRDNA4.kext" || fail=1
-    [ -n "$(kix AMDRadeonRDNA4.kext)" ] || { plutil -insert Kernel.Add.$((li + 1)) -json "$(ent AMDRadeonRDNA4.kext 'AMD Radeon RDNA 4 (AMDRadeonRDNA4)')" "$C" || fail=1; }
-    echo "CHANGE Kernel -> Add: AMDRadeonRDNA4.kext (after Lilu)"
-    wi=$(kix WhateverGreen.kext)
-    if [ -n "$wi" ] && [ "$(get Kernel.Add.$wi.Enabled)" = true ]; then
-      plutil -replace Kernel.Add.$wi.Enabled -bool false "$C" || fail=1; rec="$rec
-WEG_OFF=1"; echo "CHANGE Kernel -> Add: WhateverGreen.kext off (it would claim the card; it comes back with off)"
+      END{if (c=="03" && v=="1002") print d}' | grep -E '^(7550|7551|7590)$' | head -1)
+    [ -n "$RID" ] || stop "this Mac has no AMD RDNA 4 card AMDRadeonRDNA4 handles (1002:7550, 1002:7551, or 1002:7590 experimentally)"
+    RV=$(sw_vers -productVersion); RM=${RV%%.*}
+    case "$RM" in 15|26) ;; 27) note "AMDRadeonRDNA4 0.5.0 was tested by its author on macOS 15 and 26, not 27: its kernel imports all resolve on 27.2 (checked offline), the rest is untested there";;
+      *) stop "AMDRadeonRDNA4 0.5.0 is made for macOS 15 and 26 (and offered on 27 untested); this Mac has $RV";; esac
+    [ -n "$KT" ] || KT=$(mktemp -d) || stop "could not create a download folder"
+    step "Downloading AMDRadeonRDNA4 0.5.0 from its author (SHA-256 checked)"
+    curl -fsSL --connect-timeout 20 --speed-limit 1024 --speed-time 120 --retry 2 --retry-delay 3 -o "$KT/r4.zip" "$R4_URL" \
+      || stop "AMDRadeonRDNA4 could not be downloaded from its author ($R4_URL). Check the internet connection and try again"
+    [ "$(shasum -a 256 "$KT/r4.zip" | awk '{print $1}')" = "$R4_SHA" ] || stop "the AMDRadeonRDNA4 download did not match its SHA-256; nothing was changed"
+    ditto -x -k "$KT/r4.zip" "$KT/r4" || stop "the AMDRadeonRDNA4 release could not be unpacked; nothing was changed"
+    R4D="$KT/r4/AMDRadeonRDNA4-0.5.0-RELEASE"
+    [ -f "$R4D/efi.sh" ] && [ -d "$R4D/AMDRadeonRDNA4.kext" ] && [ -f "$R4D/AMDRadeonRDNA4-0.5.0.pkg" ] || stop "the AMDRadeonRDNA4 release is missing a part; nothing was changed"
+    step "Adding AMDRadeonRDNA4 to OpenCore and installing its package (its author's efi.sh)"
+    /bin/sh "$R4D/efi.sh" install --efi "$MP" --kext "$R4D/AMDRadeonRDNA4.kext" --pkg "$R4D/AMDRadeonRDNA4-0.5.0.pkg" > "$ST/rdna4-install.log" 2>&1 \
+      || { tail -5 "$ST/rdna4-install.log"; stop "AMDRadeonRDNA4's installer stopped (log: $ST/rdna4-install.log); its own backup is in EFI/rdna4-backups"; }
+    r4_pkg_in || stop "the AMDRadeonRDNA4 package did not record its install (log: $ST/rdna4-install.log)"
+    rec="EFI=$MP"; cur=$(csr_of); want=$(( cur | 0x3 ))
+    if [ "$want" != "$cur" ]; then
+      if has NVRAM.Add.$B.csr-active-config; then plutil -replace NVRAM.Add.$B.csr-active-config -data "$(csr_data $want)" "$C" || stop "could not set csr-active-config"
+      else plutil -insert NVRAM.Add.$B.csr-active-config -data "$(csr_data $want)" "$C" || stop "could not set csr-active-config"; fi
+      rec="$rec
+CSR_OLD=$cur"; echo "CHANGE csr-active-config $(printf '0x%04X' $cur) -> $(printf '0x%04X' $want) (its Metal bundle lives in /Library/GPUBundles)"
     fi
-    # AMFI: an enabled AMFIPass already does it; otherwise amfi_get_out_of_my_way=0x1, as on the author's own test system
-    ai=$(kix AMFIPass.kext); ra=" $(get NVRAM.Add.$B.boot-args) "
-    if { [ -z "$ai" ] || [ "$(get Kernel.Add.$ai.Enabled)" != true ]; }; then
-      case "$ra" in *" amfi_get_out_of_my_way=0x1 "*|*" amfi_get_out_of_my_way=1 "*|*" amfi=0x80 "*) ;;
-        *) ra="${ra}amfi_get_out_of_my_way=0x1 "; rec="$rec
-ARG=amfi_get_out_of_my_way=0x1"; echo "CHANGE boot-args: add amfi_get_out_of_my_way=0x1 (the driver is signed ad hoc)";; esac
+    mkdir -p "$ST" && printf '%b\n' "$rec" > "$RS" || stop "could not record the change in $RS"
+    ok "AMD RDNA 4 graphics installed - restart to use it. If a start hangs, boot once with rdna4-off=1 and send the report"
+    cleanup; echo "RESULT ok"; exit 0
+  fi
+  # off. A state file with BKC= came from the 0.4.0 flow (kext and config edited here, package by installer): undo exactly
+  # what it recorded. Anything else is a 0.5.0 install: its own remove, then its package's files.
+  if [ -f "$RS" ] && grep -q '^BKC=' "$RS"; then
+  KX="$(dirname "$C")/Kexts"
+  RUNI=/Library/GPUBundles/AMDRadeonRDNA4MTLDriver.bundle/Contents/Resources/uninstall.sh
+    [ -f "$RS" ] || r4_pkg_in || stop "AMDRadeonRDNA4 is not on"
+    if r4_pkg_in; then
+      step "Removing the AMDRadeonRDNA4 user-space driver (its own uninstall script)"
+      [ -f "$RUNI" ] && /bin/sh "$RUNI" > "$ST/rdna4-uninstall.log" 2>&1 || stop "AMDRadeonRDNA4 removal failed (log: $ST/rdna4-uninstall.log)"
+      ok "AMDRadeonRDNA4 user-space driver removed"
     fi
-    ra=$(echo $ra)
-    if has NVRAM.Add.$B.boot-args; then plutil -replace NVRAM.Add.$B.boot-args -string "$ra" "$C" || fail=1
-    else plutil -insert NVRAM.Add.$B.boot-args -string "$ra" "$C" || fail=1; fi
-    cur=$(csr_of); want=$(( cur | 0x3 ))
+    if [ -f "$RS" ]; then
+      BKC=""; WEG_OFF=""; CSR_OLD=""; CSR_NEW=""; RARGS=""
+      # one key=value per line; only these keys are read, never evaluated
+      while IFS= read -r l; do case "$l" in
+        BKC=*) BKC=${l#BKC=};; WEG_OFF=1) WEG_OFF=1;; CSR_OLD=[0-9]*) CSR_OLD=${l#CSR_OLD=};; CSR_NEW=[0-9]*) CSR_NEW=${l#CSR_NEW=};;
+        ARG=amfi_get_out_of_my_way=0x1) RARGS="$RARGS ${l#ARG=}";; esac; done < "$RS"
+      BKO="$C.nullmoth-rdna4off-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKO" || stop "could not back up $C$(ro_why "$C")"; fail=0
+      i=$(kix AMDRadeonRDNA4.kext); [ -n "$i" ] && { plutil -remove Kernel.Add.$i "$C" || fail=1; }; rm -rf "$KX/AMDRadeonRDNA4.kext"
+      i=$(kix WhateverGreen.kext); [ "$WEG_OFF" = 1 ] && [ -n "$i" ] && { plutil -replace Kernel.Add.$i.Enabled -bool true "$C" || fail=1; }
+      if [ -n "$RARGS" ]; then ra=""; for a in $(get NVRAM.Add.$B.boot-args); do case " $RARGS " in *" $a "*) ;; *) ra="$ra $a";; esac; done
+        plutil -replace NVRAM.Add.$B.boot-args -string "${ra# }" "$C" || fail=1; fi
+      # SIP goes back only when nothing else changed it since
+      [ -n "$CSR_NEW" ] && [ "$(csr_of)" = "$CSR_NEW" ] && { plutil -replace NVRAM.Add.$B.csr-active-config -data "$(csr_data "$CSR_OLD")" "$C" || fail=1; }
+      if [ $fail = 1 ] || ! plutil -lint "$C" >/dev/null; then cp -p "$BKO" "$C"; stop "editing the config failed - it is as it was (backup: $BKO)"; fi
+      rm -f "$RS"; ok "AMDRadeonRDNA4 taken out of OpenCore (backup: $BKO)"
+    fi
+    ok "AMDRadeonRDNA4 off - restart to finish"; cleanup; echo "RESULT ok"; exit 0
+  fi
+  [ -f "$RS" ] || r4_pkg_in || stop "AMD RDNA 4 graphics is not on"
+  step "Removing AMDRadeonRDNA4"
+  [ -n "$KT" ] || KT=$(mktemp -d) || stop "could not create a download folder"
+  curl -fsSL --connect-timeout 20 --speed-limit 1024 --speed-time 120 --retry 2 -o "$KT/r4.zip" "$R4_URL" && [ "$(shasum -a 256 "$KT/r4.zip" | awk '{print $1}')" = "$R4_SHA" ] \
+    && ditto -x -k "$KT/r4.zip" "$KT/r4" || stop "AMDRadeonRDNA4's remover could not be fetched from its author; nothing was changed"
+  /bin/sh "$KT/r4/AMDRadeonRDNA4-0.5.0-RELEASE/efi.sh" remove --efi "$MP" > "$ST/rdna4-remove.log" 2>&1 || stop "its OpenCore removal failed (log: $ST/rdna4-remove.log)"
+  for id in $(pkgutil --pkgs 2>/dev/null | grep '^com\.rx4darwin\.AMDRadeonRDNA4\.'); do
+    # The receipt's paths are relative to the package's install location. A file is removed only when every folder
+    # above it is a real directory owned by root: rm follows a folder that is a link, and a folder a user owns (under
+    # /usr/local, say) can be turned into one that points root's rm at a file of the same name elsewhere.
+    loc=$(pkgutil --pkg-info "$id" 2>/dev/null | sed -n 's/^location: //p'); loc=${loc#/}; loc=${loc%/}
+    pkgutil --only-files --files "$id" 2>/dev/null | while IFS= read -r f; do
+      p="/${loc:+$loc/}$f"; d=$(dirname "$p"); okp=1
+      while [ -n "$d" ] && [ "$d" != / ] && [ "$d" != . ]; do
+        if [ ! -d "$d" ] || [ -L "$d" ] || [ "$(stat -f %u "$d" 2>/dev/null)" != 0 ]; then okp=0; break; fi
+        d=$(dirname "$d"); done
+      if [ $okp = 1 ]; then rm -f "$p"; else note "left in place (a folder above it is not root's own): $p"; fi
+    done
+    pkgutil --forget "$id" >/dev/null 2>&1; done
+  rm -rf /Library/GPUBundles/AMDRadeonRDNA4MTLDriver.bundle
+  for l in /Library/LaunchDaemons/org.rdna4.*.plist; do [ -f "$l" ] && { launchctl bootout system "$l" 2>/dev/null; rm -f "$l"; }; done
+  CSR_OLD=$(sed -n 's/^CSR_OLD=\([0-9]*\)$/\1/p' "$RS" 2>/dev/null | head -1)
+  if [ -n "$CSR_OLD" ]; then plutil -replace NVRAM.Add.$B.csr-active-config -data "$(csr_data $CSR_OLD)" "$C" || note "csr-active-config could not be put back"; fi
+  rm -f "$RS"; ok "AMD RDNA 4 graphics removed - restart"; cleanup; echo "RESULT ok"; exit 0
+fi
+
+if [ -n "${GPUKIT:-}" ]; then
+  # Older graphics cards Apple's current drivers dropped: AMD GCN 1-3 (Radeon HD 7000, R7/R9 200/300), NVIDIA Kepler
+  # (GTX 600/700), NVIDIA Maxwell/Pascal (GTX 750 to 1080 Ti) and Intel HD 4000 to Iris Pro 6200. Each kit (driver repo
+  # package/<kit>, docs there) rebuilds Apple's own last driver for the card from Apple's installer, here on this Mac, and
+  # installs it under /Library: never the sealed system volume. The kit scripts come from NullMoth's mirror, pinned by
+  # SHA-256; each kit downloads Apple's installer itself and checks it against its own pin. Its installer refuses a Mac
+  # without the card, checks every file, and builds a test kernel collection before it places anything. "on" needs about
+  # 25 GB free while it runs (Apple's installer is about 12 GB); macOS then asks to approve the kexts, then restart.
+  # "off" runs the kit's own uninstall. Maxwell/Pascal gets the kernel side here; Metal on those cards also needs the
+  # legacy Vulkan driver the NullMoth driver package will carry.
+  GK=${GPUKIT%%:*}; GO=${GPUKIT#*:}
+  case "$GK" in amdgcn|kepler|legacyrm|inteligpu) ;; *) stop "--gpukit takes amdgcn, kepler, legacyrm or inteligpu";; esac
+  case "$GO" in on|off) ;; *) stop "--gpukit takes <kit>:on or <kit>:off";; esac
+  GKURL=https://nullmothsystems.com/mirror/1eed56393faf57a257585360d82b11b7bbce860e04bc3cfb069b3363a4a5a1ac
+  GKSHA=1eed56393faf57a257585360d82b11b7bbce860e04bc3cfb069b3363a4a5a1ac
+  GKSIZE=195693
+  GKD=$ST/gpukits; GKS=$GKD/$GK-set; GKR=$ST/gpukit-$GK-efi
+  # The kit's kexts load from /Library/Extensions and its Metal bundles into WindowServer, neither Apple-signed: OpenCore
+  # must start macOS with SIP letting unsigned and unapproved kexts load (0xA03, the NullMoth driver's own value, so macOS
+  # asks for no approval) and AMFI letting the bundles load (AMFIPass, or amfi_get_out_of_my_way=0x1). Set here, recorded
+  # line by line in $GKR, and put back by "off" only where nothing else changed it since.
+  gk_efi_on() {
+    local cur want bargs rec="" fail=0 BKO p
+    [ -n "${C:-}" ] && [ -f "$C" ] || stop "this Mac's OpenCore config was not found, so the $GK drivers could not be let load; nothing was changed"
+    BKO="$C.nullmoth-gpukit-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKO" || stop "could not back up $C$(ro_why "$C")"
+    cur=$(csr_of); want=$(( cur | 0xA03 ))
     if [ "$want" != "$cur" ]; then
       if has NVRAM.Add.$B.csr-active-config; then plutil -replace NVRAM.Add.$B.csr-active-config -data "$(csr_data $want)" "$C" || fail=1
       else plutil -insert NVRAM.Add.$B.csr-active-config -data "$(csr_data $want)" "$C" || fail=1; fi
-      rec="$rec
-CSR_OLD=$cur
-CSR_NEW=$want"; echo "CHANGE csr-active-config $(printf '0x%04X' $cur) -> $(printf '0x%04X' $want) (Metal loads a third-party driver only with filesystem protection off)"
+      rec="${rec}CSR_OLD=$cur\nCSR_NEW=$want\n"; echo "CHANGE csr-active-config $(printf '0x%04X' $cur) -> $(printf '0x%04X' $want) (the $GK drivers are not Apple-signed)"
     fi
-    if [ $fail = 1 ] || ! plutil -lint "$C" >/dev/null; then
-      cp -p "$BKC" "$C"; rm -rf "$KX/AMDRadeonRDNA4.kext"; stop "editing the config failed - the original is restored"
-    fi
-    step "Installing the AMDRadeonRDNA4 Metal, OpenGL and Vulkan driver (same release as the kext)"
-    if ! installer -pkg "$RP" -target / > "$ST/rdna4-installer.log" 2>&1 || ! r4_pkg_in; then
-      cp -p "$BKC" "$C"; rm -rf "$KX/AMDRadeonRDNA4.kext"
-      stop "the AMDRadeonRDNA4 package did not install (log: $ST/rdna4-installer.log); the OpenCore config is restored"
-    fi
-    mkdir -p "$ST" && printf '%b\n' "$rec" > "$RS" || stop "could not record the change in $RS"
-    ok "AMDRadeonRDNA4 on for the Radeon (1002:$RID) - restart to use it. If the screen stays dark, add rdna4-off=1 to boot-args in the OpenCore picker, then turn it off here"
-    cleanup; echo "RESULT ok"; exit 0
-  fi
-  # off
-  [ -f "$RS" ] || r4_pkg_in || stop "AMDRadeonRDNA4 is not on"
-  if r4_pkg_in; then
-    step "Removing the AMDRadeonRDNA4 user-space driver (its own uninstall script)"
-    [ -f "$RUNI" ] && /bin/sh "$RUNI" > "$ST/rdna4-uninstall.log" 2>&1 || stop "AMDRadeonRDNA4 removal failed (log: $ST/rdna4-uninstall.log)"
-    ok "AMDRadeonRDNA4 user-space driver removed"
-  fi
-  if [ -f "$RS" ]; then
-    BKC=""; WEG_OFF=""; CSR_OLD=""; CSR_NEW=""; RARGS=""
-    # one key=value per line; only these keys are read, never evaluated
-    while IFS= read -r l; do case "$l" in
-      BKC=*) BKC=${l#BKC=};; WEG_OFF=1) WEG_OFF=1;; CSR_OLD=[0-9]*) CSR_OLD=${l#CSR_OLD=};; CSR_NEW=[0-9]*) CSR_NEW=${l#CSR_NEW=};;
-      ARG=amfi_get_out_of_my_way=0x1) RARGS="$RARGS ${l#ARG=}";; esac; done < "$RS"
-    BKO="$C.nullmoth-rdna4off-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKO" || stop "could not back up $C$(ro_why "$C")"; fail=0
-    i=$(kix AMDRadeonRDNA4.kext); [ -n "$i" ] && { plutil -remove Kernel.Add.$i "$C" || fail=1; }; rm -rf "$KX/AMDRadeonRDNA4.kext"
-    i=$(kix WhateverGreen.kext); [ "$WEG_OFF" = 1 ] && [ -n "$i" ] && { plutil -replace Kernel.Add.$i.Enabled -bool true "$C" || fail=1; }
-    if [ -n "$RARGS" ]; then ra=""; for a in $(get NVRAM.Add.$B.boot-args); do case " $RARGS " in *" $a "*) ;; *) ra="$ra $a";; esac; done
-      plutil -replace NVRAM.Add.$B.boot-args -string "${ra# }" "$C" || fail=1; fi
-    # SIP goes back only when nothing else changed it since
+    # WindowServer loads Metal bundles Apple did not sign only with BOTH the AMFI boot arguments and AMFIPass's
+    # library-validation bypass. Measured on the NVIDIA driver, whose bundle is in the same position: AMFIPass off with
+    # the arguments gave "mapping process is a platform binary, but mapped file is not" and a black screen (1.9.0 logs);
+    # AMFIPass on without the arguments gave "Library Validation failed: Rejecting ..." and no WindowServer (12-07).
+    # So the kit asks for all of it, as the NVIDIA setup does; ipc_control_port_options=0 keeps hardened apps (Firefox)
+    # from crashing while AMFI is relaxed.
+    bargs=" $(get NVRAM.Add.$B.boot-args) "
+    local a k n ki j
+    for a in $AMFI_ARGS; do case "$bargs" in *" $a "*) ;; *) bargs="$bargs$a "; rec="${rec}ARG=$a\n"
+      echo "CHANGE boot-args: add $a (the $GK Metal bundles are not Apple-signed)";; esac; done
+    for k in Lilu.kext AMFIPass.kext; do
+      n=${k%.kext}; ki=""; j=0; while p=$(get Kernel.Add.$j.BundlePath); do [ "$p" = "$k" ] && ki=$j; j=$((j+1)); done
+      if [ ! -d "$GKK/$k" ]; then ditto "$KT/$k.x/$k" "$GKK/$k" || fail=1; echo "CHANGE Kexts: add $k (downloaded, SHA-256 checked)"; fi
+      if [ -z "$ki" ]; then
+        j="{\"Arch\":\"Any\",\"BundlePath\":\"$k\",\"Comment\":\"$n (NullMoth $GK drivers)\",\"Enabled\":true,\"ExecutablePath\":\"Contents/MacOS/$n\",\"MaxKernel\":\"\",\"MinKernel\":\"\",\"PlistPath\":\"Contents/Info.plist\"}"
+        # Lilu loads before every plugin, so it goes first; AMFIPass is a Lilu plugin and goes at the end
+        if [ "$k" = Lilu.kext ]; then plutil -insert Kernel.Add.0 -json "$j" "$C" || fail=1
+        else plutil -insert Kernel.Add -json "$j" -append "$C" || fail=1; fi
+        echo "CHANGE Kernel -> Add: add $k (the $GK Metal bundles cannot load without it)"
+      elif [ "$(get Kernel.Add.$ki.Enabled)" != true ]; then
+        plutil -replace Kernel.Add.$ki.Enabled -bool true "$C" || fail=1
+        echo "CHANGE Kernel -> Add: turn $k on (the $GK Metal bundles cannot load without it)"
+      fi
+    done
+    bargs=$(echo $bargs)
+    if has NVRAM.Add.$B.boot-args; then plutil -replace NVRAM.Add.$B.boot-args -string "$bargs" "$C" || fail=1
+    else plutil -insert NVRAM.Add.$B.boot-args -string "$bargs" "$C" || fail=1; fi
+    if [ $fail = 1 ] || ! plutil -lint "$C" >/dev/null; then cp -p "$BKO" "$C"; stop "editing the config failed - it is as it was (backup: $BKO)"; fi
+    # The record keeps what an earlier run wrote (a second run changes nothing and used to replace it with an empty one,
+    # so "off" had nothing to put back). It is $GKR.pending until the kit itself is installed: the app reads $GKR as
+    # "this kit is on".
+    { [ ! -f "$GKR" ] || cat "$GKR"; [ ! -f "$GKR.pending" ] || cat "$GKR.pending"; printf '%b' "$rec"; } > "$GKR.new" \
+      && mv -f "$GKR.new" "$GKR.pending" || stop "could not record the change in $GKR.pending"
+  }
+  gk_efi_off() {
+    local CSR_OLD="" CSR_NEW="" GARGS="" l a xa="" fail=0 BKO
+    local GKREC="$GKR"; [ ! -f "$GKR.pending" ] || GKREC="$GKR.pending"      # the pending one holds everything the other does
+    [ -f "$GKREC" ] && [ -n "${C:-}" ] && [ -f "$C" ] || return 0
+    while IFS= read -r l; do case "$l" in       # only these keys are read, never evaluated
+      CSR_OLD=[0-9]*) CSR_OLD=${l#CSR_OLD=};; CSR_NEW=[0-9]*) CSR_NEW=${l#CSR_NEW=};;
+      ARG=amfi_get_out_of_my_way=0x1|ARG=amfi=0x80|ARG=ipc_control_port_options=0) GARGS="$GARGS ${l#ARG=}";; esac; done < "$GKREC"
+    BKO="$C.nullmoth-gpukitoff-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKO" || stop "could not back up $C$(ro_why "$C")"
+    if [ -n "$GARGS" ]; then for a in $(get NVRAM.Add.$B.boot-args); do case " $GARGS " in *" $a "*) ;; *) xa="$xa $a";; esac; done
+      plutil -replace NVRAM.Add.$B.boot-args -string "${xa# }" "$C" || fail=1; fi
     [ -n "$CSR_NEW" ] && [ "$(csr_of)" = "$CSR_NEW" ] && { plutil -replace NVRAM.Add.$B.csr-active-config -data "$(csr_data "$CSR_OLD")" "$C" || fail=1; }
     if [ $fail = 1 ] || ! plutil -lint "$C" >/dev/null; then cp -p "$BKO" "$C"; stop "editing the config failed - it is as it was (backup: $BKO)"; fi
-    rm -f "$RS"; ok "AMDRadeonRDNA4 taken out of OpenCore (backup: $BKO)"
+    rm -f "$GKR" "$GKR.pending"
+  }
+  mkdir -p "$GKD" && chown root:wheel "$GKD" && chmod 755 "$GKD" || stop "could not create $GKD"
+  # downloads here follow the house rule (tests/test_curl_timeouts.py): a small file gets an overall cap of at most
+  # 300 s, a large one (Python, a driver release) only stall detection, so a slow link that is still moving finishes
+  step "Fetching the $GK kit from NullMoth's mirror (SHA-256 checked)"
+  curl -fsSL --connect-timeout 20 --max-time 300 --retry 2 -o "$GKD/kits.tgz.part" "$GKURL" \
+    || stop "the kit could not be downloaded ($GKURL). Check the internet connection and try again"
+  [ "$(stat -f %z "$GKD/kits.tgz.part")" = "$GKSIZE" ] && [ "$(shasum -a 256 "$GKD/kits.tgz.part" | awk '{print $1}')" = "$GKSHA" ] \
+    || { rm -f "$GKD/kits.tgz.part"; stop "the kit did not match its SHA-256; nothing was changed"; }
+  rm -rf "$GKD/kits" && mkdir -p "$GKD/kits" && tar -xzf "$GKD/kits.tgz.part" -C "$GKD/kits" && rm -f "$GKD/kits.tgz.part" \
+    || stop "the kit could not be unpacked; nothing was changed"
+  GKI="$GKD/kits/package/$GK/install-$GK.sh"
+  [ -f "$GKI" ] || stop "the kit package has no install-$GK.sh; nothing was changed"
+  if [ "$GO" = off ]; then
+    step "Removing the $GK drivers (the kit's own uninstall)"
+    /bin/bash "$GKI" --uninstall > "$ST/gpukit-$GK-uninstall.log" 2>&1 || { tail -5 "$ST/gpukit-$GK-uninstall.log"; stop "the kit's uninstall stopped (log: $ST/gpukit-$GK-uninstall.log)"; }
+    gk_efi_off
+    rm -rf "$GKS"; ok "the $GK drivers were removed - restart"; cleanup; echo "RESULT ok"; exit 0
   fi
-  ok "AMDRadeonRDNA4 off - restart to finish"; cleanup; echo "RESULT ok"; exit 0
+  # the app offers a kit only for a card it is for (the panel's ids); the kit's installer checks the card and macOS again
+  [ -n "${C:-}" ] && [ -f "$C" ] || stop "this Mac's OpenCore config was not found, so the $GK drivers could not be let load; nothing was changed"
+  # The build reads only the driver files out of Apple's installer (under 1 GB); the whole installer (about 12 GB, 25 GB
+  # of room) is the kit's own fallback, which stops cleanly with its log when the disk is too small for it.
+  free=$(df -g / | awk 'NR==2 {print $4}'); [ "${free:-0}" -ge 5 ] || stop "the $GK kit needs about 5 GB free on the startup disk while it builds (this Mac has ${free:-?} GB); nothing was changed"
+  # what OpenCore must load for these bundles (see gk_efi_on) is fetched now, before the long build: a download that
+  # fails stops here with nothing changed
+  GKK="$(dirname "$C")/Kexts"; [ -d "$GKK" ] || stop "this Mac's OpenCore has no Kexts folder beside its config; nothing was changed"
+  for k in Lilu.kext AMFIPass.kext; do [ -d "$GKK/$k" ] || fetch_kext $k "$GKK"; done
+  # These drivers were not measured with code signing on: if it was switched on here, it goes off again first (its own
+  # record puts the arguments back as they were, so the kit's record below does not claim them).
+  codesign_leave "the $GK drivers were not measured with code signing on" || stop "code signing could not be switched off for the $GK drivers; nothing else was changed"
+  # OpenCore's settings first. The kit's installer writes /Library/GPUBundles and the kernel collection, which SIP's
+  # filesystem protection reserves: on a Mac that started with it on, the installer could only fail at its last step,
+  # after the whole download and build, and every retry did the same. The setting is written now and takes a restart.
+  step "Setting OpenCore up for the $GK drivers"
+  gk_efi_on
+  if csrutil status 2>/dev/null | grep -qE 'status: enabled\.|Filesystem Protections: enabled'; then
+    ok "OpenCore is set up for the $GK drivers, and nothing was installed yet: this start still has SIP protecting the driver folders. Restart, then press Install again"
+    cleanup; echo "RESULT ok"; exit 0
+  fi
+  case "$GK" in amdgcn) GKB=amdgcn_build.sh;; kepler) GKB=kepler_build.sh;; legacyrm) GKB=legacyrm_build.sh;; inteligpu) GKB=intel_build.sh;; esac
+  GKX=(); [ "$GK" = legacyrm ] && GKX=(--bridge "$GKD/kits/package/legacyrm/NVRMLegacy.kext")
+  # The kit's scripts need Python, which macOS does not ship without the Command Line Tools (an interactive install).
+  # A self-contained CPython (python-build-standalone, PSF licence) is fetched from its authors' release, pinned by size
+  # and SHA-256, and used only for the kit build.
+  GKPY_URL=https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.12.16%2B20261201-x86_64-apple-darwin-install_only_stripped.tar.gz
+  GKPY_SHA=67787e702e1deee0e5b718668371b122ae3df669298890c47a5a1b03874b1607
+  GKPY_SIZE=25006269
+  if [ ! -x "$GKD/python/bin/python3" ]; then
+    step "Fetching the Python the kit's build uses (25 MB, SHA-256 checked)"
+    # its authors' release first, then the same bytes from NullMoth's mirror (some networks block GitHub downloads);
+    # the size and SHA-256 below are checked whichever source answered
+    curl -fsSL --connect-timeout 20 --speed-limit 1024 --speed-time 120 --retry 2 -o "$GKD/py.tgz.part" "$GKPY_URL" \
+      || curl -fsSL --connect-timeout 20 --speed-limit 1024 --speed-time 120 --retry 2 -o "$GKD/py.tgz.part" "https://nullmothsystems.com/mirror/$GKPY_SHA" \
+      || stop "Python for the kit could not be downloaded ($GKPY_URL). Check the internet connection and try again"
+    [ "$(stat -f %z "$GKD/py.tgz.part")" = "$GKPY_SIZE" ] && [ "$(shasum -a 256 "$GKD/py.tgz.part" | awk '{print $1}')" = "$GKPY_SHA" ] \
+      || { rm -f "$GKD/py.tgz.part"; stop "Python for the kit did not match its SHA-256; nothing was changed"; }
+    rm -rf "$GKD/python" && tar -xzf "$GKD/py.tgz.part" -C "$GKD" && rm -f "$GKD/py.tgz.part" || stop "Python for the kit could not be unpacked"
+  fi
+  "$GKD/python/bin/python3" -I -c 'import lzma, zlib, hashlib, plistlib' 2>/dev/null || stop "Python for the kit does not run on this Mac"
+  export KIT_PY="$GKD/python/bin/python3"
+  step "Building the $GK drivers from Apple's installer (downloads only the driver files, under 1 GB; this takes a while)"
+  rm -rf "$GKS"
+  /bin/bash "$GKD/kits/package/$GK/$GKB" --dest "$GKS" ${GKX[@]+"${GKX[@]}"} > "$ST/gpukit-$GK-build.log" 2>&1 \
+    || { tail -5 "$ST/gpukit-$GK-build.log"; stop "the $GK build stopped (log: $ST/gpukit-$GK-build.log); nothing was installed"; }
+  step "Installing the $GK drivers (the kit checks every file and test-links them first)"
+  /bin/bash "$GKI" "$GKS" > "$ST/gpukit-$GK-install.log" 2>&1 \
+    || { tail -5 "$ST/gpukit-$GK-install.log"; stop "the $GK installer stopped (log: $ST/gpukit-$GK-install.log)"; }
+  tail -2 "$ST/gpukit-$GK-install.log"
+  [ ! -f "$GKR.pending" ] || mv -f "$GKR.pending" "$GKR" || stop "the $GK drivers are installed, but their record $GKR could not be written"
+  [ -f "$GKR" ] || : > "$GKR"      # nothing needed changing in OpenCore: the app still reads this file as "the kit is on"
+  ok "the $GK drivers are installed - restart to start them. If the Mac does not reach the desktop afterwards: hold Shift while it starts (Safe Mode leaves these drivers out), open 1401 and remove them under Older graphics card drivers"
+  cleanup; echo "RESULT ok"; exit 0
 fi
 
 if [ -n "${ITLWM:-}" ]; then
@@ -2666,6 +2942,80 @@ if [ -n "${GAMEMODE:-}" ]; then
   cleanup; echo "RESULT ok"; exit 0
 fi
 
+if [ -n "${CODESIGN:-}" ]; then
+  # Step 2 of "Code signing (AMFI) on or off" above. "on" needs this Mac's own running system to show that NMTrust is in
+  # place, has the installer's list and has already let the driver's files through; it then takes the three arguments
+  # out of boot-args and records them. Nothing else on the Mac may still need them: the older-card kits, WhateverXe,
+  # AMDRadeonRDNA4 and the AMD/Intel test driver were not measured with code signing on, so "on" refuses beside them.
+  [ -n "${C:-}" ] && [ -f "$C" ] || stop "this Mac's OpenCore config was not found; nothing was changed"
+  cs_have=""; for a in $(get NVRAM.Add.$B.boot-args); do case " $AMFI_ARGS " in *" $a "*) cs_have="$cs_have $a";; esac; done
+  cs_ti=""; j=0; while p=$(get Kernel.Add.$j.BundlePath); do [ "$p" = NMTrust.kext ] && [ "$(get Kernel.Add.$j.Enabled)" = true ] && cs_ti=$j; j=$((j+1)); done
+  case "$CODESIGN" in
+    status)
+      note "NMTrust on this start: in place $(nmtrust_n routed) of 2, driver files listed $(nmtrust_n hashes), let through $(nmtrust_n allowed)"
+      if [ -z "$cs_have" ]; then ok "code signing is on in the OpenCore config"; else ok "code signing is off in the OpenCore config (boot-args:$cs_have)"; fi;;
+    on)
+      [ "$(sw_vers -productVersion | cut -d. -f1)" = 26 ] || stop "code signing on is for macOS 26 so far (this Mac has $(sw_vers -productVersion)); nothing was changed"
+      [ -n "$cs_ti" ] || stop "this Mac's OpenCore does not load NMTrust yet: update the NVIDIA driver with this 1401, restart, then try again. Nothing was changed"
+      nmtrust_proven || stop "NMTrust has not shown that it works on this start (in place $(nmtrust_n routed) of 2, driver files listed $(nmtrust_n hashes), let through $(nmtrust_n allowed)). Restart once after the driver update, then try again. Nothing was changed"
+      for r in "$ST"/gpukit-*-efi "$ST"/gpukit-*-efi.pending "$ST/xe-state" "$ST/rdna4-state"; do
+        [ ! -f "$r" ] || stop "another graphics driver set up on this Mac (${r##*/}) still needs code signing off; nothing was changed"; done
+      [ ! -d /Library/Extensions/NMXGPU.kext ] || stop "the AMD/Intel test driver on this Mac still needs code signing off; nothing was changed"
+      # Another macOS on this Mac that has the driver starts from the same OpenCore, so it would lose the three arguments
+      # too, with no proof that NMTrust works there (and NMTrust is loaded for macOS 26 only).
+      for v in /Volumes/*; do
+        # /Volumes always holds a link to the running system (its volume's name -> /): that is this macOS, not another
+        if [ -L "$v" ] || [ "$v" -ef / ]; then continue; fi
+        [ ! -d "$v/Library/Extensions/NVRM.kext" ] || stop "another macOS on this Mac (${v##*/}) has the NVIDIA driver too and starts from the same OpenCore, where code signing would then be on without NMTrust proven; nothing was changed"
+      done
+      # macOS 27 (Golden Gate) starts from this same OpenCore and its boot arguments, and its interpreter's first process
+      # is killed by AMFI without the three arguments (an iMac19,1 stopped there). NMTrust is not loaded on 27
+      # (MaxKernel 25.99.99), and the macOS 27 driver is not in /Library/Extensions, so the check above does not see it.
+      if [ -f "$MP/EFI/golden-gate.json" ] || [ -d "$MP/EFI/OC-27-staged" ] || [ -d "$MP/EFI/OC-26" ] || [ -f "$ST/golden-gate/macos27-volumes" ]; then
+        stop "this Mac also starts macOS 27 from the same OpenCore, and macOS 27 needs code signing off; nothing was changed"
+      fi
+      # An AMFI setting in another spelling (amfi=0xff, amfi_get_out_of_my_way=1, -amfipassbeta) is the user's own and
+      # is not taken out here; with it in place code signing would be on in name only, so "on" says so and stops.
+      for a in $(get NVRAM.Add.$B.boot-args); do
+        case " $AMFI_ARGS " in *" $a "*) continue;; esac
+        case "$a" in amfi=*|amfi_get_out_of_my_way=*|amfi_allow_any_signature=*|cs_enforcement_disable=*)
+          stop "the boot arguments hold another code-signing setting ($a) that this setup did not add; take it out of the OpenCore config first. Nothing was changed";; esac
+      done
+      if [ -z "$cs_have" ]; then ok "code signing is already on in the OpenCore config"; cleanup; echo "RESULT ok"; exit 0; fi
+      cs_owned=" $( [ -f "$STATE" ] && . "$STATE" >/dev/null 2>&1; echo "${ADDED_ARGS:-}") "
+      BKC="$C.nullmoth-codesign-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKC" || stop "could not back up $C$(ro_why "$C")"
+      rec=""; for a in $cs_have; do case "$cs_owned" in *" $a "*) rec="${rec}ARG=$a\n";; *) rec="${rec}USERARG=$a\n";; esac; done
+      printf '%b' "$rec" > "$CSREC.tmp" && chmod 600 "$CSREC.tmp" && mv "$CSREC.tmp" "$CSREC" || stop "could not record the change in $CSREC; nothing was changed"
+      if ! cs_set_args del $cs_have || ! plutil -lint "$C" >/dev/null; then cp -p "$BKC" "$C"; cs_set_args add $cs_have >/dev/null 2>&1; cp -p "$BKC" "$C"; rm -f "$CSREC"; stop "editing the config failed - it is as it was (backup: $BKC)"; fi
+      echo "CHANGE boot-args: remove$cs_have (macOS checks code signatures again; NMTrust lets the driver's own files load)"
+      # AMFIPass relaxes AMFI's checks too (it is what let the driver load before NMTrust), so it goes off with the
+      # arguments: with it loaded, code signing would be on in name only. It stays on a Mac whose system files were
+      # patched by OpenCore Legacy Patcher, which needs it for those files.
+      ai=""; j=0; while p=$(get Kernel.Add.$j.BundlePath); do [ "$p" = AMFIPass.kext ] && [ "$(get Kernel.Add.$j.Enabled)" = true ] && ai=$j; j=$((j+1)); done
+      if [ -n "$ai" ]; then
+        if oclp_real_mac || [ -e /System/Library/CoreServices/OpenCore-Legacy-Patcher.plist ]; then
+          note "AMFIPass stays on: this Mac's system files are patched by OpenCore Legacy Patcher, which needs it"
+        elif plutil -replace Kernel.Add.$ai.Enabled -bool false "$C" && plutil -lint "$C" >/dev/null; then
+          echo "AMFIPASS=off" >> "$CSREC"; echo "CHANGE Kernel -> Add: turn AMFIPass.kext off (NMTrust does its job for the driver's own files only)"
+        else
+          # the arguments are already out of the config and of NVRAM: both go back as they were
+          cp -p "$BKC" "$C"; cs_set_args add $cs_have >/dev/null 2>&1; cp -p "$BKC" "$C"; rm -f "$CSREC"
+          stop "editing the config failed - it is as it was (backup: $BKC)"
+        fi
+      fi
+      # last, when every edit is in: the install record stops naming the arguments as the driver's
+      cs_state_args del $cs_have
+      ok "code signing switches on at the next start - restart. To go back: Code signing, Switch off, in 1401";;
+    off)
+      if [ ! -f "$CSREC" ]; then ok "code signing was not switched on by this setup; nothing to put back"; cleanup; echo "RESULT ok"; exit 0; fi
+      BKC="$C.nullmoth-codesign-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKC" || stop "could not back up $C$(ro_why "$C")"
+      if ! codesign_leave "asked for" || ! plutil -lint "$C" >/dev/null; then cp -p "$BKC" "$C"; stop "editing the config failed - it is as it was (backup: $BKC)"; fi
+      ok "code signing switches off at the next start, as before 3.3 - restart";;
+    *) stop "--code-signing takes on, off or status";;
+  esac
+  cleanup; echo "RESULT ok"; exit 0
+fi
+
 if [ -n "${EXPER:-}" ]; then
   # "Experimental features": switches for work that is written and tested offline but not yet measured on hardware. Each is off
   # unless chosen. --experimental takes the WHOLE list of features that should be on, as comma-separated ids ("none" for no
@@ -2675,11 +3025,12 @@ if [ -n "${EXPER:-}" ]; then
   # $ST/experimental names what was turned on and which boot arguments were added by it, so turning a feature off removes exactly
   # that and never an argument the user had set themselves. No package is involved, so there is nothing to pin.
   XREC=$ST/experimental; XCONF=/Library/GPUBundles/nvmtl/nvrm610.conf
-  xargs_of() { case "$1" in kbl) echo nmkbl=1;; kblhid) echo nmkblhid=1;; tgp) echo "nvrmtgp=1 nvrmgps=1 nvrmnvpcf=1";; igpuproxy) echo nvfbigpu=1;; xvt) echo nmxvt=1;; hybrid20) echo nmhybrid20=1;; rtd3) echo nvrtd3=1;; aspm) echo nvrmaspm=1;; hda) echo nmhdavol=1;; esac; }
+  xargs_of() { case "$1" in kbl) echo nmkbl=1;; kblhid) echo nmkblhid=1;; tgp) echo "nvrmtgp=1 nvrmgps=1 nvrmnvpcf=1";; igpuproxy) echo nvfbigpu=1;; xvt) echo nmxvt=1;; hybrid20) echo nmhybrid20=1;; rtd3) echo nvrtd3=1;; aspm) echo nvrmaspm=1;; hda) echo nmhdavol=1;; rdna2i) echo -nmrdna2igpu;; vegaapu) echo -nmvegaapu;; rdna3) echo rdna3-bringup=1;; rkl) echo -wex-rkl-readout;; esac; }
   # An experimental feature that is an EFI driver: OpenCore must load its kext, so turning it on also switches on its
   # Kernel > Add entry (the 1401 builder places these drivers in the EFI switched off), and turning it off switches it off.
-  xkext_of() { case "$1" in kbl) echo NMKbdBacklight;; hda) echo NMHDA;; esac; }
-  xneeds_of() { case "$1" in kbl) echo "Lilu VirtualSMC";; hda) echo Lilu;; esac; }
+  xkext_of() { case "$1" in kbl) echo NMKbdBacklight;; hda) echo NMHDA;; navi2x) echo Navi2xEnabler;; rdna2i) echo RDNA2iGPU;;
+    vegaapu) echo NMVegaAPU;; rdna3) echo AMDRadeonRDNA3;; rkl) echo "WhateverXe AppleIntelTGLCompat";; esac; }
+  xneeds_of() { case "$1" in kbl) echo "Lilu VirtualSMC";; hda|navi2x|rdna2i|vegaapu|rdna3|rkl) echo Lilu;; esac; }
   XKD="$(dirname "$C")/Kexts"; XSRC=/Library/NullMoth/kexts
   xcount() { local i=0; while plutil -extract "Kernel.Add.$i.BundlePath" raw -o - "$C" >/dev/null 2>&1; do i=$((i + 1)); done; echo $i; }
   xidx() { local i=0 b; while b=$(plutil -extract "Kernel.Add.$i.BundlePath" raw -o - "$C" 2>/dev/null); do [ "${b##*/}" = "$1.kext" ] && { echo $i; return; }; i=$((i + 1)); done; }
@@ -2687,7 +3038,7 @@ if [ -n "${EXPER:-}" ]; then
   xenv_of() { case "$1" in gameprio) echo NVMTL_GAME_GPU_PRIORITY=1;; hwrt) echo NVK_HWRT_QUERY=1;; curves) echo NVK_CURVES=1;; tile) echo NVMTL_TILE_SHADING=1;; icb) echo NVMTL_GPU_ICB=1;; esac; }
   XWANT=","; if [ "$EXPER" != none ]; then
     for id in $(echo "$EXPER" | tr ',' ' '); do
-      [ -n "$(xargs_of "$id")$(xenv_of "$id")" ] || stop "unknown experimental feature '$id' - nothing changed"
+      [ -n "$(xargs_of "$id")$(xenv_of "$id")$(xkext_of "$id")" ] || stop "unknown experimental feature '$id' - nothing changed"
       XWANT="$XWANT$id,"
     done
   fi
@@ -2700,12 +3051,17 @@ if [ -n "${EXPER:-}" ]; then
     if has NVRAM.Add.$B.boot-args; then plutil -replace NVRAM.Add.$B.boot-args -string "$new" "$C"; else plutil -insert NVRAM.Add.$B.boot-args -string "$new" "$C"; fi
     for a in $(nvram boot-args 2>/dev/null | cut -f2-); do [ "$a" = "$2" ] || nv="$nv $a"; done
     [ "$1" = add ] && nv="$nv $2"; nvram_boot_args "${nv# }" || note "could not write boot-args to NVRAM or the OpenCore config"; }
+  # what was switched on here before (read first: a driver is only switched off again when this setup switched it on)
+  XHAD=","; XADDED=""
+  if [ -f "$XREC" ]; then while IFS= read -r l; do case "$l" in ON=*) XHAD="$XHAD${l#ON=},";; ARG=*) XADDED="$XADDED ${l#ARG=}";; esac; done < "$XREC"; fi
   # EFI drivers first: a refusal here must come before any boot argument is written to NVRAM
-  for id in kbl hda; do
-    k=$(xkext_of $id); i=$(xidx "$k")
+  for id in kbl hda navi2x rdna2i vegaapu rdna3 rkl; do
+    for k in $(xkext_of $id); do i=$(xidx "$k")
     case "$XWANT" in *,$id,*)
       for need in $(xneeds_of $id); do xon "$need" || { cp -p "$BKC" "$C"; stop "$k needs $need.kext loaded by OpenCore and this EFI does not load it - nothing changed"; }; done
       if [ -z "$i" ]; then   # an EFI built before 2.9: take the driver from the installed NVIDIA driver package
+        # the GPU drivers come only from a 1401 build (own_gpu.py places them); no installed package carries them
+        case "$id" in kbl|hda) ;; *) cp -p "$BKC" "$C"; stop "this EFI does not carry $k.kext: build the EFI again with 1401, which places it switched off for this graphics card - nothing changed";; esac
         # what goes into the EFI is loaded into the kernel: the copy comes only from a driver the installer placed
         # (root-owned, nobody else able to write it, no link anywhere in it)
         xtrusted() { [ -z "$(find "$1" \( -type l -o ! -user root -o -perm -002 -o -perm -020 \) -print -quit 2>/dev/null)" ]; }
@@ -2719,13 +3075,15 @@ if [ -n "${EXPER:-}" ]; then
         echo "CHANGE experimental: $k.kext copied into the EFI"
       fi
       xon "$k" || { plutil -replace "Kernel.Add.$i.Enabled" -bool true "$C" && echo "CHANGE experimental: $k.kext switched on in the EFI"; };;
-    *) if [ -n "$i" ] && xon "$k"; then plutil -replace "Kernel.Add.$i.Enabled" -bool false "$C" && echo "CHANGE experimental: $k.kext switched off in the EFI"; fi;;
+    # Off only for a feature this setup had switched on: the same kext can be in the EFI for another reason (WhateverXe
+    # is the Intel Xe driver of every Tiger/Alder/Raptor Lake Mac, and only Rocket Lake's experimental port asks for it
+    # here), and switching that off took the Mac's graphics driver away whenever any other feature was applied.
+    *) case "$XHAD" in *,$id,*) if [ -n "$i" ] && xon "$k"; then plutil -replace "Kernel.Add.$i.Enabled" -bool false "$C" && echo "CHANGE experimental: $k.kext switched off in the EFI"; fi;; esac;;
     esac
+    done
   done
-  XHAD=","; XADDED=""
-  if [ -f "$XREC" ]; then while IFS= read -r l; do case "$l" in ON=*) XHAD="$XHAD${l#ON=},";; ARG=*) XADDED="$XADDED ${l#ARG=}";; esac; done < "$XREC"; fi
   XNEWADDED=""
-  for id in kbl kblhid tgp igpuproxy xvt hybrid20 rtd3 aspm hda; do
+  for id in kbl kblhid tgp igpuproxy xvt hybrid20 rtd3 aspm hda navi2x rdna2i vegaapu rdna3 rkl; do
     case "$XWANT" in *,$id,*) w=1;; *) w=0;; esac; case "$XHAD" in *,$id,*) h=1;; *) h=0;; esac
     if [ $w = 1 ] && [ $h = 0 ]; then
       for a in $(xargs_of $id); do
@@ -2750,7 +3108,7 @@ if [ -n "${EXPER:-}" ]; then
       if [ -n "$XENVL" ]; then echo "# --- 1401 experimental ---"; for kv in $XENVL; do echo "$kv"; done; echo "# --- end 1401 experimental ---"; fi; } > "$XTMP" \
       && chmod "$(stat -f %Lp "$XCONF")" "$XTMP" && chown "$(stat -f %u:%g "$XCONF")" "$XTMP" && mv -f "$XTMP" "$XCONF" || { rm -f "$XTMP"; cp -p "$BKC" "$C"; stop "could not update the driver's knob file - nothing changed"; }
   fi
-  { for id in kbl kblhid tgp igpuproxy xvt hybrid20 rtd3 aspm hda gameprio hwrt curves tile icb; do case "$XWANT" in *,$id,*) echo "ON=$id";; esac; done
+  { for id in kbl kblhid tgp igpuproxy xvt hybrid20 rtd3 aspm hda navi2x rdna2i vegaapu rdna3 rkl gameprio hwrt curves tile icb; do case "$XWANT" in *,$id,*) echo "ON=$id";; esac; done
     for ia in $XADDED; do echo "ARG=$ia"; done; } > "$XREC.tmp" && mv -f "$XREC.tmp" "$XREC"
   [ "$XWANT" = "," ] && rm -f "$XREC"
   ok "experimental features updated - restart for them to take effect"
@@ -3020,9 +3378,35 @@ if [ $DRY = 0 ]; then
   rm -rf "$T"; T=""
 fi
 # SIP is read from the running system: a config value only counts once OpenCore has applied it at a boot.
-SIPON=0; csrutil status 2>/dev/null | grep -q 'status: enabled\.' && SIPON=1
+# The installer stops when SIP protects the system folders: fully on, or a custom setting that keeps Filesystem
+# Protections. Both are "write the SIP setting, restart, then install" here.
+SIPON=0; csrutil status 2>/dev/null | grep -qE 'status: enabled\.|Filesystem Protections: enabled' && SIPON=1
 
 step "Checking the OpenCore settings"
+# NMTrust.kext from this checked package goes into the EFI on macOS 26 (step 1 above): no setting changes with it. Its
+# kernel structure offsets were read for macOS 26 and 27; macOS 15 does not get it until measured there.
+TRUST=0; TRUSTK=""
+if [ "$(sw_vers -productVersion | cut -d. -f1)" = 26 ]; then
+  TT=$(mktemp -d /var/tmp/nullmoth-trust.XXXX) || stop "could not make a folder to read the package in"
+  if tar -xzf "$PKG" -C "$TT" 2>/dev/null && [ -f "$TT/pkgroot/Library/NullMoth/kexts/NMTrust.kext/Contents/MacOS/NMTrust" ] \
+     && [ -f "$TT/pkgroot/Library/NullMoth/kexts/NMTrust.kext/Contents/Info.plist" ] && [ ! -L "$TT/pkgroot/Library/NullMoth/kexts/NMTrust.kext" ]; then
+    TRUST=1; TRUSTK="$TT/pkgroot/Library/NullMoth/kexts/NMTrust.kext"
+  fi
+fi
+CSON=0; CSDROP=0
+# A Mac whose user switched code signing on (step 2) keeps it through a driver update: the three arguments are not added
+# again. Unless NMTrust is not in place in the running kernel (a macOS update it could not follow, or an EFI without it):
+# then this run puts the arguments back, so the next start has a desktop whatever NMTrust does.
+if [ -f "$CSREC" ]; then
+  if [ $TRUST = 1 ] && [ "$(nmtrust_n routed)" = 2 ]; then
+    w=""; for a in $WANT_ARGS; do case " $AMFI_ARGS " in *" $a "*) ;; *) w="$w $a";; esac; done; WANT_ARGS=${w# }
+    CSON=1
+    ok "code signing stays on (NMTrust is in place)"
+  else
+    note "NMTrust is not in place on this start, so code signing is switched off again as before 3.3"
+    CSDROP=1   # the record goes when this install has gone through (not in a preview, not when it stops)
+  fi
+fi
 EDITS=(); ADDED=""; REMOVED=""
 args=$(get NVRAM.Add.$B.boot-args); new=""
 for a in $args; do case " $DROP_ARGS " in *" $a "*) echo "CHANGE boot-args: remove $a (it hides the NVIDIA card)"; REMOVED="$REMOVED $a";; *) new="$new $a";; esac; done
@@ -3063,6 +3447,8 @@ KX="$(dirname "$C")/Kexts"; ADDK=(); FETCH=()
 # sent to rebuild an EFI that still lacked it (9 uploads, several chat reports). Setup now fetches them itself,
 # from the same pinned files 1401 builds with (p1401/mirror.json), and checks each SHA-256 before anything is changed.
 for k in Lilu.kext AMFIPass.kext; do
+  # code signing is on and AMFIPass went off with the arguments: it is not needed, and stays off
+  if [ "$k" = AMFIPass.kext ] && [ "${CSON:-0}" = 1 ] && grep -qx 'AMFIPASS=off' "$CSREC" 2>/dev/null; then continue; fi
   ki=$(kpos $k)
   # shellcheck disable=SC2206 # word splitting is wanted here: the value is a list of plain words
   [ -d "$KX/$k" ] || { FETCH+=($k); echo "CHANGE Kexts: add $k to $KX (downloaded, SHA-256 checked)"; }
@@ -3077,6 +3463,15 @@ for k in "${FETCH[@]+"${FETCH[@]}"}"; do fetch_kext $k "$KX"; done
 lp=$(kpos Lilu.kext); ap=$(kpos AMFIPass.kext)
 [ -n "$ap" ] && [ -n "$lp" ] && [ "$ap" -lt "$lp" ] && stop "AMFIPass.kext loads before Lilu.kext in Kernel -> Add; move it below Lilu in the config, then try again"
 NEEDAMFIPASS=$(( ${#ADDK[@]} + ${#FETCH[@]} ))
+NEEDTRUST=0
+if [ $TRUST = 1 ]; then
+  ti=$(kpos NMTrust.kext)
+  if [ ! -f "$KX/NMTrust.kext/Contents/MacOS/NMTrust" ] || ! cmp -s "$KX/NMTrust.kext/Contents/MacOS/NMTrust" "$TRUSTK/Contents/MacOS/NMTrust" \
+     || ! cmp -s "$KX/NMTrust.kext/Contents/Info.plist" "$TRUSTK/Contents/Info.plist"; then
+    NEEDTRUST=1; echo "CHANGE Kexts: NMTrust.kext from the driver package (code signing stays on; only the driver's own files are let through)"; fi
+  if [ -z "$ti" ]; then NEEDTRUST=1; echo "CHANGE Kernel -> Add: add NMTrust.kext after Lilu"
+  elif [ "$(get Kernel.Add.$ti.Enabled)" != true ]; then NEEDTRUST=1; echo "CHANGE Kernel -> Add: turn NMTrust.kext on"; fi
+fi
 # IntelBTPatcher can panic bluetoothd at every start ("IOGMD: not wired for the IODMACommand" with the kext in the
 # backtrace; upstream OpenIntelWireless/IntelBluetoothFirmware #486). Uploads: 24 such panics from 7 Tahoe
 # laptops, one restarting 10 times in 20 minutes. The kext only adds Bluetooth LE fixes; IntelBluetoothFirmware still
@@ -3250,10 +3645,10 @@ REFRESHTOOL=0; [ -n "$ti" ] && [ -f "$TOOL" ] && ! cmp -s "$TOOL" "$(dirname "$C
 NEEDONCE=0; [ -z "$(once_index)" ] && { NEEDONCE=1; echo "CHANGE boot picker: add \"$ONCE_NAME\" (start macOS or Recovery one time without the driver)"; }
 DROPLOGO=0; li=$(logo_index)
 [ -n "$li" ] && { DROPLOGO=1; echo "CHANGE boot logo: remove the NullMoth boot logo driver (no longer part of the driver)"; }
-[ ${#EDITS[@]} = 0 ] && [ ${#DELADD[@]} = 0 ] && [ $NEEDTOOL = 0 ] && [ $NEEDONCE = 0 ] && [ $DROPLOGO = 0 ] && [ $NEEDBLOCK = 0 ] && [ $NEEDAMFIPASS = 0 ] && ok "OpenCore already has every setting the driver needs"
+[ ${#EDITS[@]} = 0 ] && [ ${#DELADD[@]} = 0 ] && [ $NEEDTOOL = 0 ] && [ $NEEDONCE = 0 ] && [ $DROPLOGO = 0 ] && [ $NEEDBLOCK = 0 ] && [ $NEEDAMFIPASS = 0 ] && [ $NEEDTRUST = 0 ] && ok "OpenCore already has every setting the driver needs"
 
 if [ $SIPON = 1 ]; then
-  note "SIP is still fully on in this boot: only SIP, Secure Boot, boot arguments and the boot picker entry change now"
+  note "SIP still protects the system folders in this boot: only SIP, Secure Boot, boot arguments and the boot picker entry change now"
   KEEP=(); for e in "${EDITS[@]}"; do case "$e" in UEFI.Quirks.*|Booter.Quirks.*|Kernel.Block.*) ;; *) KEEP+=("$e");; esac; done
   EDITS=("${KEEP[@]+"${KEEP[@]}"}"); NEEDBLOCK=0
 fi
@@ -3286,6 +3681,16 @@ if [ $DRY = 0 ]; then
     if [ $k = Lilu.kext ]; then plutil -insert Kernel.Add.0 -json "$j" "$C" || fail=1
     else plutil -insert Kernel.Add -json "$j" -append "$C" || fail=1; fi
   done
+  if [ $NEEDTRUST = 1 ]; then
+    rm -rf "$KX/NMTrust.kext.nullmoth-new"
+    ditto "$TRUSTK" "$KX/NMTrust.kext.nullmoth-new" && rm -rf "$KX/NMTrust.kext" && mv "$KX/NMTrust.kext.nullmoth-new" "$KX/NMTrust.kext" || fail=1
+    ti=$(kpos NMTrust.kext)
+    if [ -z "$ti" ]; then
+      lp=$(kpos Lilu.kext)   # a Lilu plugin: straight after Lilu, for macOS 26 only (where its kernel offsets were read)
+      j='{"Arch":"x86_64","BundlePath":"NMTrust.kext","Comment":"NullMoth: code signing stays on, only the driver files are let through","Enabled":true,"ExecutablePath":"Contents/MacOS/NMTrust","MaxKernel":"25.99.99","MinKernel":"25.0.0","PlistPath":"Contents/Info.plist"}'
+      if [ -n "$lp" ]; then plutil -insert Kernel.Add.$((lp + 1)) -json "$j" "$C" || fail=1; else fail=1; fi
+    else plutil -replace Kernel.Add.$ti.Enabled -bool true "$C" || fail=1; fi
+  fi
   if [ ${#DELADD[@]} -gt 0 ]; then
     has NVRAM.Delete || plutil -insert NVRAM.Delete -dictionary "$C" || fail=1
     plutil -extract NVRAM.Delete.$B xml1 -o - "$C" >/dev/null 2>&1 || plutil -insert NVRAM.Delete.$B -array "$C" || fail=1
@@ -3376,6 +3781,30 @@ cp "$0" "$ST/nullmoth-setup.sh" && chmod 755 "$ST/nullmoth-setup.sh"
 cat > "$ST/nullmoth-recover.sh" <<'RS'
 #!/bin/bash
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
+# Code signing was switched on (setup --code-signing on) and NMTrust is not in place on this start: a macOS update whose
+# kernel it could not follow, or Lilu not loaded. macOS then refuses the driver's files and there is no desktop. The three
+# boot arguments go back and the Mac restarts once, so the next start has one. It restarts only when the record is gone
+# afterwards, so this cannot repeat.
+# NMTrust in place with no list is the same failure (nothing of the driver is let through). The list arrives with the
+# collection loaded early in the start, so it is given a minute before it counts as missing. A Safe Mode start loads
+# neither on purpose and is left alone.
+bad=0
+if [ -f /Library/NullMoth/codesign ] && [ "$(sysctl -n kern.safeboot 2>/dev/null)" != 1 ]; then
+  if [ "$(sysctl -n debug.nmtrust_routed 2>/dev/null)" != 2 ]; then bad=1
+  else
+    bad=1; i=0
+    while [ $i -lt 30 ]; do
+      h=$(sysctl -n debug.nmtrust_hashes 2>/dev/null); case "$h" in ''|*[!0-9]*) h=0;; esac
+      [ "$h" -ge 1 ] && { bad=0; break; }
+      sleep 2; i=$((i+1))
+    done
+  fi
+fi
+if [ $bad = 1 ]; then
+  { date; echo "code signing is on and NMTrust is not in place or has no list: switching it off again"
+    /bin/bash /Library/NullMoth/nullmoth-setup.sh --code-signing off; } >> /Library/NullMoth/recover.log 2>&1
+  if [ ! -f /Library/NullMoth/codesign ]; then sleep 2; /sbin/shutdown -r now; exit 0; fi
+fi
 V=7C436110-AB2A-4BBB-A880-FE41995C9F82:nullmoth-remove
 nvram "$V" >/dev/null 2>&1 || exit 0
 { date; /bin/bash /Library/NullMoth/nullmoth-setup.sh --remove; } >> /Library/NullMoth/recover.log 2>&1
@@ -3444,7 +3873,7 @@ fi
 phase_check_package() {
 # the app's test-driver switch runs setup without a package; 1.14 sent it through the package check
 # ("STOP package not found:", 4 uploads in the first hour of 1.14), so the switch did not work
-if [ -z "$USBMAP" ] && [ -z "$VERB" ] && [ -z "$EFIREAD" ] && [ -z "${GPUTEST:-}" ] && [ -z "${BACKLIGHT:-}" ] && [ -z "${HIDPI:-}" ] && [ -z "${HYBRID:-}" ] && [ -z "${RYZEN:-}" ] && [ -z "${GPUBOOST:-}" ] && [ -z "${EXPER:-}" ] && [ -z "${GAMEMODE:-}" ] && [ "${AUTOLOGINOFF:-0}" = 0 ] && [ -z "${GG:-}" ] && { [ -z "$UPD" ] || [ $INSTALL_THEN_PREPARE = 1 ]; }; then
+if [ -z "$USBMAP" ] && [ -z "$VERB" ] && [ -z "$EFIREAD" ] && [ -z "${GPUTEST:-}" ] && [ -z "${BACKLIGHT:-}" ] && [ -z "${HIDPI:-}" ] && [ -z "${HYBRID:-}" ] && [ -z "${RYZEN:-}" ] && [ -z "${GPUBOOST:-}" ] && [ -z "${EXPER:-}" ] && [ -z "${GAMEMODE:-}" ] && [ -z "${CODESIGN:-}" ] && [ "${AUTOLOGINOFF:-0}" = 0 ] && [ -z "${GG:-}" ] && { [ -z "$UPD" ] || [ $INSTALL_THEN_PREPARE = 1 ]; }; then
 # This driver is built for macOS 15 and 26 only and never installs anywhere else, whatever the app's page allowed (the
 # app refuses too, and the kexts refuse to start on any other Darwin).
 driver_os_ok "$(sw_vers -productVersion 2>/dev/null)" || stop "the driver is built for macOS 15 and 26; this Mac runs macOS $(sw_vers -productVersion 2>/dev/null). Nothing was changed"
@@ -3504,6 +3933,7 @@ phase_check_package
 [ -z "$CFG" ] && [ "$EFI" = auto ] && native_macpro && NATIVE=1
 phase_native
 if [ $DRY = 1 ]; then ok "dry run: the driver would install cleanly (nothing was changed)"; cleanup; echo "RESULT ok"; exit 0; fi
+[ "${CSDROP:-0}" = 0 ] || rm -f "$CSREC"
 
 phase_write_install_record
 phase_arm_recovery

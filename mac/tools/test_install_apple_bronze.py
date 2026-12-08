@@ -19,13 +19,14 @@ import test_install_apple_pc as base  # noqa: E402
 KIT_GGMACHO = os.environ.get("GGMACHO", "")
 BRONZE = os.environ.get("BRONZE", "")
 AMD = "com.apple.kext.AMD7000Controller com.apple.kext.AMDRadeonX4000 com.apple.kext.AMDSupport"
-ONEQ = "/usr/local/lib/nullmoth/amd_onequeue.dylib"
+ONEQ = "/Library/NullMoth/lib/amd_onequeue.dylib"   # root-only (it loads into the window server)
 FAILS = base.FAILS
 
 
 def setup(td, bronze_bytes):
     pay, sysv, data, ext, km = base.world(td)
     p = os.path.join(pay, "payload")
+    # a payload made before the move keeps the helpers at the old place: the installer must still find them
     for f in ("usr/local/lib/nullmoth/amdil_rtfix.dylib", "usr/local/lib/nullmoth/amd_onequeue.dylib",
               "usr/local/lib/nullmoth/rbdest.dylib"):
         base.touch(os.path.join(p, f))
@@ -64,7 +65,8 @@ def main():
         lc = subprocess.run(["otool", "-L", bx], capture_output=True, text=True).stdout if placed else ""
         arm("the measured Metal driver is placed with amd_onequeue as a load command", rc == 0 and ONEQ in lc, out[-1500:] + lc)
         arm("both helpers are placed", all(os.path.exists(os.path.join(data, f.lstrip("/"))) for f in
-            (ONEQ, "/usr/local/lib/nullmoth/rbdest.dylib")), out[-800:])
+            (ONEQ, "/Library/NullMoth/lib/rbdest.dylib")), out[-800:])
+        arm("nothing is installed under /usr/local/lib/nullmoth", not os.path.exists(os.path.join(data, "usr/local/lib/nullmoth/rbdest.dylib")))
         env = open(os.path.join(data, "Library/NullMoth/a2x/env")).read()
         arm("the widget host's CPU-renderer line is removed and other lines are kept",
             "NotificationCenter" not in env and "Dock RB_DISABLE_GPU=0" in env, env)

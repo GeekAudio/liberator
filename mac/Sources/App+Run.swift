@@ -9,6 +9,23 @@ import WebKit
 import UniformTypeIdentifiers
 
 extension App {
+    /// Local AI on macOS 27, opt-in: Hackintosh-cuda by GeekAudio (llama.cpp through CUDA on the NVIDIA driver), carried
+    /// in the kit's driver package. A yes passes --local-ai to setup; the kit's driver installer only stages it in
+    /// /Library/NullMoth/ai, and the user installs it for their account on macOS 27 after the restart. Nothing is
+    /// downloaded for it here.
+    func askLocalAI() -> Bool {
+        // Only asked when the machine has a card the macOS 27 NVIDIA driver runs (the same list Golden Gate's card_supported
+        // reads, nvidia_gsp_ids.json: Turing through Blackwell). Any other NVIDIA device (an older card, a card's HDMI audio
+        // function) gets no NVIDIA package on macOS 27, so Local AI would only be left out after the user said yes.
+        guard let ids = table["ids"] as? [String: Any],
+              pciIds().contains(where: { $0.vendor == 0x10de && ids[String(format: "%04X", $0.device)] != nil }) else { return false }
+        let a = NSAlert()
+        a.messageText = "Also set up Local AI on macOS 27?"
+        a.informativeText = "Local AI runs language models such as Qwen3-8B on this PC's NVIDIA graphics card, with Hackintosh-cuda by GeekAudio (llama.cpp running on the NullMoth driver). It comes with the macOS 27 support files, so nothing more is downloaded now. Liberator places it in /Library/NullMoth/ai. After macOS 27 starts with the driver, open Terminal and run /Library/NullMoth/ai/ai_install.sh to install it for your account; it runs a short graphics test. The models are downloaded separately. It needs an NVIDIA card that the driver runs."
+        a.addButton(withTitle: "Set up Local AI"); a.addButton(withTitle: "Not now")
+        return a.runModal() == .alertFirstButtonReturn
+    }
+
     func run(mode: String, pkg: String, efi: String, extra: [String], expectedSha: String? = nil) {
         guard ["dry", "install", "remove", "usbmap", "verbose", "tahoe", "tahoecancel", "goldengate"].contains(mode),
               !runningSetup, pendingDownload == nil else { return }
@@ -33,6 +50,8 @@ extension App {
             a.addButton(withTitle: "Send once after it boots"); a.addButton(withTitle: "Don't send")
             reachedDesktopConsent = a.runModal() == .alertFirstButtonReturn
         }
+        // Local AI is opt-in and only the kit's: asked for an install on macOS 27 (the one-button Golden Gate run asks too).
+        let localAI = kitInstall && mode == "install" && askLocalAI()
         let log: URL
         do {
             let directory = try SavedReports.session(in: logs.appendingPathComponent("Reports"))
@@ -86,7 +105,7 @@ extension App {
         switch mode {
         case "remove": args = ["--remove"]
         case "usbmap", "verbose", "tahoecancel", "goldengate": args = extra
-        case _ where kitInstall: args = OSGate.kitArguments(mode: mode, kit: kit)
+        case _ where kitInstall: args = OSGate.kitArguments(mode: mode, kit: kit) + (localAI ? ["--local-ai"] : [])
         default:
             args = ["--pkg", pkg, "--sha", expectedSha ?? Package.sha256, "--tool", res.appendingPathComponent("NullMothSafe.efi").path,
                     "--app", Bundle.main.executablePath ?? ""]

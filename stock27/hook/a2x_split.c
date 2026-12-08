@@ -159,6 +159,9 @@ a2x_split_derive(vnode_t vp, uint8_t *b)
 	if (*(const uint64_t *)(b + A2X_CSB_START) != 0 || *(const uint32_t *)(b + A2X_CSB_FIRSTLEVEL) != 0) {
 		return 2;
 	}
+	/* csb_mem_size is the blob's own size, counted from kaddr + csb_mem_offset: xnu reads the same region as
+	 * [kaddr + csb_mem_offset, + csb_mem_size) (bsd/kern/ubc_subr.c, cs_validate_hash: blob_addr = kaddr +
+	 * csb_mem_offset; upper_bound = lower_bound + csb_mem_size). So every bound below is msize from sb, unchanged. */
 	const uint8_t *sb = kaddr + moff;
 	if (msize < 12 || a2x_be32(sb) != 0xfade0cc0u) {
 		return 3;
@@ -182,7 +185,9 @@ a2x_split_derive(vnode_t vp, uint8_t *b)
 	if (ver >= 0x20300 && cdlen >= 0x40 && (a2x_be32(cd + 0x38) | a2x_be32(cd + 0x3c)) != 0) {
 		return 8;               /* codeLimit64 */
 	}
-	if (climit == 0 || n16 != (climit + 16383u) >> 14) {
+	/* 64-bit: a codeLimit within 16K of 4 GiB wrapped the 32-bit sum to a few pages, so n16 could be 0, the
+	 * 16K verification loop below ran zero times and a derived directory was linked for a file nothing checked */
+	if (climit == 0 || (uint64_t)n16 != ((uint64_t)climit + 16383u) >> 14) {
 		return 9;
 	}
 	if ((uint64_t)hoff + (uint64_t)n16 * hsz != cdlen || hoff < 44 || (uint64_t)nspec * hsz > hoff) {
@@ -204,7 +209,7 @@ a2x_split_derive(vnode_t vp, uint8_t *b)
 		}
 	}
 	const uint8_t *d = sb + doff;
-	uint32_t n4 = (climit + 4095u) >> 12;
+	uint32_t n4 = (uint32_t)(((uint64_t)climit + 4095u) >> 12);
 	if (a2x_be32(d) != 0xfade0c02u) {
 		return 12;
 	}

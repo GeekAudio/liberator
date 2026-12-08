@@ -15,8 +15,10 @@ D26 = (25, 0, 0)    # macOS 26
 
 
 class Spoof(unittest.TestCase):
-    def test_table_is_dortanias_lexa_id_and_no_guess(self):
-        self.assertEqual(amd_gpu.AMD_SPOOFS, {0x699F: 0x67FF})
+    def test_table_holds_dortanias_lexa_id_and_only_same_die_or_lexa_entries(self):
+        # the table grew on purpose (same-die siblings of chips Apple accelerates, every Lexa id), never a guess
+        self.assertEqual(amd_gpu.AMD_SPOOFS[0x699F], 0x67FF)
+        self.assertEqual(amd_gpu.AMD_SPOOFS, {**amd_gpu.SAME_DIE_SPOOFS, **amd_gpu.CROSS_DIE_SPOOFS})
 
     def test_the_6650_xt_is_never_spoofed_because_it_works_in_the_field(self):
         cfg = {}
@@ -40,9 +42,11 @@ class Spoof(unittest.TestCase):
         self.assertEqual(policy._apply_amd_spoof(cfg, gpus, D15), [])
         self.assertEqual(list(cfg["DeviceProperties"]["Add"]), [PATH])
 
-    def test_macos_26_is_left_alone_until_a_report_shows_metal(self):
+    def test_lexa_gets_its_spoof_on_macos_26_too_but_not_on_27(self):
+        # macOS 26.7.1 keeps every Lexa path, so the macOS 15 spoof applies on 26; 27 has no Lexa evidence yet (control)
+        self.assertEqual(policy._apply_amd_spoof({}, {"x": card("699F")}, D26), [(PATH, "699F", "67FF")])
         cfg = {}
-        self.assertEqual(policy._apply_amd_spoof(cfg, {"x": card("699F")}, D26), [])
+        self.assertEqual(policy._apply_amd_spoof(cfg, {"x": card("699F")}, (26, 0, 0)), [])
         self.assertEqual(cfg, {})
 
     def test_an_nvidia_card_in_the_scan_means_no_spoof(self):

@@ -26,6 +26,7 @@ func json(_ o: Any) -> String {
 final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDelegate, URLSessionDownloadDelegate {
     var window: NSWindow!
     var web: WKWebView!
+    var webLock: WebLock?
     var table: [String: Any] = [:]
     var seenUsb: [String: Set<String>] = [:]
     var usbTimer: Timer?
@@ -39,6 +40,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
         cfg.userContentController.add(self, name: "nm")
         web = WKWebView(frame: .zero, configuration: cfg)
         web.uiDelegate = self
+        webLock = WebLock(root: res); web.navigationDelegate = webLock   // only the bundled pages, see WebLock
         // The web view keeps its own background on. With it off, the window showed only the animated sky layers on
         // the NVIDIA driver (#646, RTX 2080, 3.0): a see-through web view's base layer was never put on screen, while
         // the same page in an opaque web view drew completely. The page paints its own background, so nothing
@@ -89,7 +91,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
     }
 
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
-        guard let b = m.body as? [String: Any], let act = b["act"] as? String else { return }
+        guard webLock?.trusted(m) == true, let b = m.body as? [String: Any], let act = b["act"] as? String else { return }
         switch act {
         case "scan": DispatchQueue.global().async { self.send("scan", self.scan()) }
         case "download": download()
@@ -137,6 +139,13 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
         case "xe": run(mode: "verbose", pkg: "", efi: b["efi"] as? String ?? "auto", extra: ["--xe", (b["on"] as? Bool ?? false) ? "on" : "off"])
         // AMD Radeon RX 9070 / 9070 XT through AMDRadeonRDNA4 (setup --rdna4): setup downloads the author's release itself
         case "rdna4": run(mode: "verbose", pkg: "", efi: b["efi"] as? String ?? "auto", extra: ["--rdna4", (b["on"] as? Bool ?? false) ? "on" : "off"])
+        // macOS's code-signing checks back on, or off again (setup --code-signing on|off); setup checks the proof itself
+        case "codesign": run(mode: "verbose", pkg: "", efi: b["efi"] as? String ?? "auto", extra: ["--code-signing", (b["on"] as? Bool ?? false) ? "on" : "off"])
+        // older cards Apple dropped: AMD GCN 1-3, NVIDIA Kepler, Maxwell/Pascal, Intel HD 4000-Iris Pro 6200 (setup --gpukit kit:on|off)
+        case "gpukit":
+            guard let kit = b["kit"] as? String, ["amdgcn", "kepler", "legacyrm", "inteligpu"].contains(kit) else {
+                send("run", ["state": "end", "mode": "verbose", "ok": false, "why": "That driver kit is not known; nothing was changed."]); break }
+            run(mode: "verbose", pkg: "", efi: b["efi"] as? String ?? "auto", extra: ["--gpukit", kit + ":" + ((b["on"] as? Bool ?? false) ? "on" : "off")])
         // Motorcomm YT6801 Ethernet: the author's own DriverKit release, fetched from the author, opened for the user to approve
         case "yt6801":
             let op = b["op"] as? String ?? "check"
@@ -241,6 +250,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
                 r.informativeText = "After macOS 27 first reaches its desktop, it can send one small summary to nullmothsystems.com - the macOS version, this PC's model and processor, the graphics cards, whether the display and the driver came up, and how long the start took. If a start does not reach the desktop, the next start can send that start's own display and driver log lines, at most three times. Names, serial numbers and addresses are taken out. Nothing else is collected and nothing is sent later."
                 r.addButton(withTitle: "Send"); r.addButton(withTitle: "Don't send")
                 if r.runModal() == .alertFirstButtonReturn { extra.append("--report-consent") }
+                // Local AI on macOS 27 (opt-in, the kit's driver package carries it): staged by the finish step on a yes.
+                if askLocalAI() { extra.append("--local-ai") }
                 // An archive of this build's kit that is already in Downloads is used instead of downloading it again;
                 // setup checks it against the pin either way.
                 let name = GoldenGate.pinValue(App.goldenGatePin() ?? "", "name")

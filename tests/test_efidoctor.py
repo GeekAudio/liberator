@@ -33,8 +33,56 @@ def report(root, platform="Laptop", cpu="AMD"):
 
 
 class Doctor(unittest.TestCase):
-    def test_hand_built_laptop_efi_is_diagnosed_then_fixed(self):
+    def setUp(self):
+        # never the network: the driver packages come from a stub that refuses, unless a test hands one in
+        from unittest import mock
+        from p1401 import mirror
+        p = mock.patch.object(mirror, "fetch", side_effect=OSError("no network in tests")); p.start(); self.addCleanup(p.stop)
+
+    def test_a_user_efi_gets_nullmoth_s_driver_for_its_card_switched_off(self):
+        from unittest import mock
+        from p1401 import own_gpu
+        from tests.test_own_gpu import package
         with tempfile.TemporaryDirectory() as t:
+            cfgp = make(t, ["Lilu.kext"])
+            rep = os.path.join(t, "Report.json")
+            json.dump({"Motherboard": {"Platform": "Desktop"}, "CPU": {"Manufacturer": "AMD"},
+                       "GPU": {"RX 6600": {"Manufacturer": "AMD", "Device Type": "Discrete GPU", "Device ID": "1002-73FF"},
+                               "RX 6500 XT": {"Manufacturer": "AMD", "Device Type": "Discrete GPU", "Device ID": "1002-743F"}}}, open(rep, "w"))
+            dry = efidoctor.check(t, rep, [], fix=False, macos="26")
+            self.assertTrue(any("Navi2xEnabler.kext, switched off" in x for x in dry["would_fix"]), dry)
+            self.assertFalse(dry["ok"])
+            self.assertEqual([x for x in dry["would_fix"] if "nullmoth-driver" in x and "Navi2x" not in x], [])
+            data, pin = package()
+            with mock.patch.object(own_gpu, "PACKAGE", pin), mock.patch("p1401.mirror.fetch", return_value=data):
+                done = efidoctor.check(t, rep, [], fix=True, macos="26")
+            add = plistlib.load(open(cfgp, "rb"))["Kernel"]["Add"]
+            self.assertEqual([(k["BundlePath"], k["Enabled"]) for k in add], [("Lilu.kext", True), ("Navi2xEnabler.kext", False)])
+            self.assertTrue(done["ok"], done)
+            self.assertTrue(efidoctor.check(t, rep, [], fix=False, macos="26")["ok"])      # placed once, not again
+
+    def test_a_driver_that_cannot_be_fetched_is_a_problem_not_a_fix(self):
+        with tempfile.TemporaryDirectory() as t:
+            make(t, ["Lilu.kext"])
+            rep = os.path.join(t, "Report.json")
+            json.dump({"Motherboard": {"Platform": "Desktop"}, "CPU": {"Manufacturer": "AMD"},
+                       "GPU": {"RX 6500 XT": {"Manufacturer": "AMD", "Device Type": "Discrete GPU", "Device ID": "1002-743F"}}}, open(rep, "w"))
+            done = efidoctor.check(t, rep, [], fix=True, macos="26")     # setUp's stub refuses the download
+            self.assertFalse(done["ok"]); self.assertTrue(any("Navi2xEnabler.kext could not be added" in p for p in done["problems"]), done)
+
+    def test_macos_15_user_efi_gets_no_tahoe_only_gpu_driver(self):
+        with tempfile.TemporaryDirectory() as t:
+            make(t, ["Lilu.kext"])
+            rep = os.path.join(t, "Report.json")
+            json.dump({"Motherboard": {"Platform": "Desktop"}, "CPU": {"Manufacturer": "AMD"},
+                       "GPU": {"RX 6500 XT": {"Manufacturer": "AMD", "Device Type": "Discrete GPU", "Device ID": "1002-743F"}}}, open(rep, "w"))
+            self.assertTrue(efidoctor.check(t, rep, [], fix=False, macos="24")["ok"])
+
+    def test_hand_built_laptop_efi_is_diagnosed_then_fixed(self):
+        from unittest import mock
+        from p1401 import own_experimental
+        # NullMoth's own drivers have their own arms; this one is about the config rules
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(own_experimental, "wanted", return_value=[]):
             cfgp = make(t, ["WhateverGreen.kext", "Lilu.kext"])
             log = os.path.join(t, "opencore-1.txt"); open(log, "w").write("AAPL: #[EB.MM.AKM|!] Err(0xE)\n")
             before = open(cfgp, "rb").read()
@@ -93,3 +141,30 @@ class Doctor(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnEfiTo27(unittest.TestCase):
+    """Liberator: a user's own macOS 26 EFI (the app's copy) made into macOS 27 startup files by the v3 kit."""
+
+    def test_the_kit_turns_a_users_efi_into_27_and_a_missing_kit_stops_it(self):
+        import contextlib, io, shutil  # noqa: E401
+        from tests.test_v3_macos27 import Fixture
+        tmp = tempfile.mkdtemp(prefix="doc27-")
+        try:
+            f = Fixture(tmp)
+            rep = os.path.join(tmp, "Report.json"); json.dump(f.report, open(rep, "w"))
+            from unittest import mock
+            from p1401 import v3_macos27
+            # Apple's own files are fetched exactly as a 27 build fetches them (unit-isolated here: no Apple installer)
+            with mock.patch.object(v3_macos27, "fetch_missing", return_value=None) as fm, \
+                 contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = efidoctor.main([f.efi, "--v3-kit", f.kit_path, "--report", rep])
+            self.assertEqual(rc, 0, out.getvalue()[-500:])
+            self.assertEqual(fm.call_args.args[1:3], ("", ""))      # the build's defaults: the environment decides
+            names = [k["BundlePath"] for k in f.built()["Kernel"]["Add"]]
+            self.assertIn("A2XACPIPlatform.kext", names)          # a macOS 27-only piece of the kit is now in the EFI
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = efidoctor.main([f.efi, "--v3-kit", os.path.join(tmp, "no-kit-here"), "--report", rep])
+            self.assertEqual(rc, 1); self.assertIn("problem: macOS 27:", out.getvalue())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)

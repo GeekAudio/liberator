@@ -32,7 +32,7 @@ KDK_URL_BASE="https://github.com/dortania/KdkSupportPkg/releases/download"   # <
 KDK_NEED_GB=9                          # chosen: the image (1.2 GB) plus its opened package (5.5 GB) plus room to work
 TBUILD=""; TVER=""                     # this Tahoe's build and version (read below when a kit is needed)
 KDK_INSTALLED=/Library/Developer/KDKs  # where installed kits live
-PKGUTIL=/usr/sbin/pkgutil; HDIUTIL=/usr/bin/hdiutil; CURL=/usr/bin/curl
+PKGUTIL=/usr/sbin/pkgutil; HDIUTIL=/usr/bin/hdiutil; CURL=/usr/bin/curl; CODESIGN=/usr/bin/codesign
 # test-hook-begin
 KMUTIL=/usr/bin/kmutil
 TROOT=""; TDATA=""; TCRYPT=""            # this Mac's Tahoe when it is not the running system (see below)
@@ -46,7 +46,7 @@ while [ $# -gt 0 ]; do case "$1" in
   # test-hook-begin
   --kmutil) KMUTIL=${2:-}; shift;; --tahoe-ext) TAHOE_EXT=${2:-}; shift;; --tahoe-root) TROOT=${2:-}; shift;; --model) MODEL=${2:-}; shift;; --gfx-ids) GFXIDS=${2:-}; shift;;
   --tahoe-build) TBUILD=${2:-}; shift;; --tahoe-version) TVER=${2:-}; shift;; --kdk-installed) KDK_INSTALLED=${2:-}; shift;;
-  --pkgutil) PKGUTIL=${2:-}; shift;; --hdiutil) HDIUTIL=${2:-}; shift;; --curl) CURL=${2:-}; shift;;
+  --pkgutil) PKGUTIL=${2:-}; shift;; --hdiutil) HDIUTIL=${2:-}; shift;; --curl) CURL=${2:-}; shift;; --codesign) CODESIGN=${2:-}; shift;;
   # test-hook-end
   *) echo "STOP unknown option $1"; exit 2;; esac; shift; done
 # >>> common.sh kitsay
@@ -162,11 +162,17 @@ KERNEL="$SYS/System/Library/Kernels/kernel"
 P="$PAYLOAD/payload"; MAN="$PAYLOAD/MANIFEST"
 IL=System/Library/Extensions/AMDShared.bundle/Contents/PlugIns/libAMDIL902.dylib
 IL_SIZE=18187216
-HOOK=/usr/local/lib/nullmoth/amdil_rtfix.dylib
+HOOK=/Library/NullMoth/lib/amdil_rtfix.dylib
 # The Metal driver for this card family. Its Tahoe copy (with the legacy Metal support a root patch adds) is the only
 # build the two drawing helpers below were measured with.
 BRONZE=AMDMTLBronzeDriver.bundle; BRONZE_SIZE=4092848
-ONEQ=/usr/local/lib/nullmoth/amd_onequeue.dylib; RBD=/usr/local/lib/nullmoth/rbdest.dylib
+ONEQ=/Library/NullMoth/lib/amd_onequeue.dylib; RBD=/Library/NullMoth/lib/rbdest.dylib
+# These three load into the window server and every Metal program, so they live where only root can write. They were
+# in /usr/local/lib/nullmoth, which Intel Homebrew (and the apps' own Homebrew set-up) gives to the user: replacing one
+# ran that user's code inside the window server. A kit payload made before this keeps them at the old place; they are
+# read from there and installed here (psrc), and the old copies are removed.
+OLDLIB=/usr/local/lib/nullmoth
+psrc() { if [ -f "$P$1" ]; then printf '%s' "$P$1"; else printf '%s' "$P$OLDLIB/${1##*/}"; fi; }
 
 rel() { case "$1" in "$SYS"/*) echo "S:${1#"$SYS"}";; *) echo "D:${1#"$DATA"}";; esac; }
 abs() { case "$1" in S:*) echo "$SYS${1#S:}";; D:*) echo "$DATA${1#D:}";; esac; }
@@ -274,6 +280,12 @@ say "package files match MANIFEST"
 if [ -n "${TAHOE_EXT:-}" ]; then read -r -a DIRS <<< "$TAHOE_EXT"
 elif [ -n "$TROOT" ]; then DIRS=("$TROOT/System/Library/Extensions"); [ -n "$TDATA" ] && DIRS+=("$TDATA/Library/Extensions")
 else DIRS=(/System/Library/Extensions /Library/Extensions); fi
+# The macOS 26 AMD GCN 1-3 set (1401's package/amdgcn: Apple's macOS 12 drivers, kexts renamed com.nullmoth.legacy.*) keeps
+# its Metal, OpenGL and video bundles in Tahoe's /Library/GPUBundles, and its kexts name them there. TAHOE_GB is a test
+# override.
+if [ -n "${TAHOE_GB:-}" ]; then GBDIR=${TAHOE_GB:-}
+elif [ -n "$TROOT" ]; then GBDIR=${TDATA:+$TDATA/Library/GPUBundles}
+else GBDIR=/Library/GPUBundles; fi
 for f in "$KERNEL" "$BOOTKC" "$SYSKC"; do [ -f "$f" ] || die "the macOS 27 volume has no ${f##*/}: lay down macOS 27 and its kernel collections first"; done
 if [ -z "$GFXIDS" ]; then
   in27=$("$KMUTIL" inspect -B "$BOOTKC" -S "$SYSKC" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /^com\./) print $i}' | sort -u)
@@ -296,7 +308,9 @@ PLATFORM_OWNED="com.apple.driver.AppleACPIPlatform com.apple.driver.AppleAPIC co
 kept=""; left=""
 for id in $GFXIDS; do
   case " $(echo $PLATFORM_OWNED) " in *" $id "*) left="$left $id"; continue;; esac
-  case "$id" in com.nullmoth.*) left="$left $id"; continue;; esac
+  # Apple's own GCN code under the GCN set's renamed identifiers is carried like any Apple driver; NullMoth's own drivers
+  # (the test graphics driver among them) still come from the kit only.
+  case "$id" in com.nullmoth.legacy.*) kept="$kept $id"; continue;; com.nullmoth.*) left="$left $id"; continue;; esac
   kept="$kept $id"
 done
 GFXIDS=${kept# }
@@ -314,10 +328,25 @@ kext_of() {   # the folder of the kext with bundle ID $1
 NL='
 '
 VENDORS=""; KEXTPATHS=""; CARRY=""
+# 1401's Intel HD 4000 / Haswell / Broadwell set (driver repo package/inteligpu: Apple's macOS 12 drivers, Apple's own
+# identifiers) keeps its two kexts per generation in Tahoe's /Library/Extensions and its Metal, OpenGL and video bundles
+# in /Library/GPUBundles. Its kexts are told apart from Tahoe's own Intel drivers, and from a root patch's copies in
+# /System/Library/Extensions (which bring their bundles there, the AppleIntel vendor path below), by folder name and
+# place. INTEL_ACCEL lists the set's accelerators that are carried.
+INTEL_ACCEL=""
+intel_set_kext() {   # $1 = kext folder; 0 when it is one of the set's six kexts outside /System/Library/Extensions
+  case "$1" in */System/Library/Extensions/*) return 1;; esac
+  case "${1##*/}" in
+    AppleIntelHD4000Graphics.kext|AppleIntelHD5000Graphics.kext|AppleIntelBDWGraphics.kext) INTEL_ACCEL="$INTEL_ACCEL ${1##*/}"; return 0;;
+    AppleIntelFramebufferCapri.kext|AppleIntelFramebufferAzul.kext|AppleIntelBDWGraphicsFramebuffer.kext) return 0;;
+  esac
+  return 1; }
 is_gfx() { case "$1" in *Graphics*|*Framebuffer*|*AMD*|*ATI*|*Radeon*|*Accelerat*|*GPU*|*Display*|*MCCS*|*nvidia*|*NVDA*|*GeForce*) return 0;; esac; return 1; }
 for id in $GFXIDS; do [ $PC = 1 ] && ! is_gfx "$id" && continue
   k=$(kext_of "$id") || continue; KEXTPATHS="$KEXTPATHS$k$NL"; CARRY="$CARRY $id"
-  case "$id" in *AMD*) VENDORS="$VENDORS AMD";; *AppleIntel*Graphics*|*AppleIntel*Framebuffer*) VENDORS="$VENDORS AppleIntel";; *nvidia*|*NVDA*|*GeForce*) VENDORS="$VENDORS GeForce NVDA";; esac; done
+  # The Intel set's kexts do not pull Tahoe's /System AppleIntel*.bundle (Kaby Lake and newer): nothing on these chips
+  # uses them, and Tahoe's AppleIntelGraphicsShared.bundle holds libigc.dylib under the same name as the set's own.
+  case "$id" in *AMD*) VENDORS="$VENDORS AMD";; *AppleIntel*Graphics*|*AppleIntel*Framebuffer*) intel_set_kext "$k" || VENDORS="$VENDORS AppleIntel";; *nvidia*|*NVDA*|*GeForce*) VENDORS="$VENDORS GeForce NVDA";; esac; done
 [ -n "$CARRY" ] || die "found no driver of this machine's Tahoe to carry over. Nothing was changed"
 # A Mac whose keyboard and trackpad sit on the SPI bus has neither at the login window unless one SPI driver is carried
 # from its Tahoe or is already in macOS 27's own collections. Said before anything is changed, not found at first boot.
@@ -354,6 +383,46 @@ if [ "$NOCODE_N" -gt 0 ]; then
 fi
 # an array, like DIRS: these paths are on a Tahoe volume that is often named "Mac OS"
 BUNDLES=(); for d in "${DIRS[@]}"; do for v in $(echo $VENDORS | tr ' ' '\n' | sort -u); do for b in "$d"/$v*.bundle; do [ -d "$b" ] && BUNDLES+=("$b"); done; done; done
+# The GCN set's bundles go to macOS 27's /Library/GPUBundles, where its kexts look (AGM / AGG are its short links).
+GBUNDLES=()
+if [ -n "$GBDIR" ] && printf '%s\n' $CARRY | grep -q '^com\.nullmoth\.legacy\.'; then
+  for b in "$GBDIR"/AMD*.bundle "$GBDIR"/AGM.bundle "$GBDIR"/AGG.bundle; do [ -e "$b" ] && GBUNDLES+=("$b"); done
+  [ ${#GBUNDLES[@]} -gt 0 ] || say "note: the AMD GCN set's kexts are carried but its bundles were not found in $GBDIR"
+fi
+# 1401's Kepler set (package/kepler: Apple's macOS 11 GeForce drivers) keeps its Metal, OpenGL, video and compiler pieces in
+# Tahoe's /Library/GPUBundles too (GeForce*.bundle and GeForceKepler/), and GeForce.kext names them there.
+if [ -n "$GBDIR" ] && printf '%s\n' $CARRY | grep -qx 'com\.apple\.GeForce'; then
+  n0=${#GBUNDLES[@]}
+  for b in "$GBDIR"/GeForce*.bundle "$GBDIR"/GeForceKepler; do [ -e "$b" ] && GBUNDLES+=("$b"); done
+  [ ${#GBUNDLES[@]} -gt "$n0" ] || say "note: the Kepler set's GeForce.kext is carried but its bundles were not found in $GBDIR"
+fi
+# 1401's Intel HD 4000 / Haswell / Broadwell set: each accelerator names its Metal, OpenGL and video bundles as
+# ../../../Library/GPUBundles/<name> (package/inteligpu/intel_fix.py), and those load the set's own
+# AppleIntelGraphicsShared.bundle and its GPUCompiler 3802 copy, IntelLegacyGPUCompiler/, from there (intel_paths.py).
+# The same per-generation list install-inteligpu.sh (gen_bundles) places on Tahoe goes to macOS 27's /Library/GPUBundles.
+# Each bundle and each compiler library must pass codesign -v, the check that installer made before placing them: one
+# that fails would be loaded into macOS 27's window server, so the run stops before anything is changed.
+if [ -n "$INTEL_ACCEL" ]; then
+  if [ -z "$GBDIR" ]; then say "note: the Intel HD 4000 - Broadwell set's kexts are carried but no Tahoe /Library/GPUBundles was given: no Metal or OpenGL on macOS 27"
+  else
+    want=""; miss=""; ngb=0
+    for a in $INTEL_ACCEL; do a=${a%.kext}
+      case "$a" in AppleIntelHD4000Graphics) v=AppleIntelIVBVA;; AppleIntelHD5000Graphics) v=AppleIntelHSWVA;; *) v=AppleIntelBDWGraphicsVAME;; esac
+      want="$want ${a}MTLDriver.bundle ${a}GLDriver.bundle ${a}VADriver.bundle $v.bundle"; done
+    for b in $(printf '%s\n' $want AppleIntelGraphicsShared.bundle IntelLegacyGPUCompiler | awk '!seen[$0]++'); do
+      if [ ! -d "$GBDIR/$b" ]; then miss="$miss $b"; continue; fi
+      if [ "$b" = IntelLegacyGPUCompiler ]; then
+        nd=0; for f in "$GBDIR/$b"/*.dylib; do [ -f "$f" ] || continue; nd=$((nd + 1))
+          "$CODESIGN" -v "$f" >/dev/null 2>&1 || die "the Intel set's $b/${f##*/} fails its code-signature check, so it is not carried: turn the set off and on again in 1401 on this Tahoe. Nothing was changed"; done
+        [ "$nd" -gt 0 ] || { miss="$miss $b(no libraries)"; continue; }
+      else
+        "$CODESIGN" -v "$GBDIR/$b" >/dev/null 2>&1 || die "the Intel set's $b fails its code-signature check, so it is not carried: turn the set off and on again in 1401 on this Tahoe. Nothing was changed"
+      fi
+      GBUNDLES+=("$GBDIR/$b"); ngb=$((ngb + 1)); done
+    say "Intel HD 4000 - Broadwell set:$INTEL_ACCEL carried with $ngb of its bundles for macOS 27's /Library/GPUBundles"
+    [ -z "$miss" ] || say "note: the Intel HD 4000 - Broadwell set's kexts are carried but these were not found in $GBDIR:$miss (the display works; Metal and OpenGL need them)"
+  fi
+fi
 # MAC-M3: a Mac whose only graphics (or whose display graphics) is an Ivy Bridge, Haswell or Broadwell Intel chip runs macOS 26
 # on that chip's older Metal driver, which Tahoe itself no longer carries: it is there only if the user ran the graphics
 # patch on this Tahoe. Without it there is nothing to carry for the display, so stop here, before anything is changed.
@@ -554,7 +623,7 @@ elif [ -n "$src" ]; then say "this Tahoe's AMD shader compiler is another build;
 #    blend modes that read the picture underneath a copy of it. It only acts on a shader file whose SHA-256 it knows.
 # The driver is changed only when it is the measured build; one already carrying the helper is left as it is.
 BRONZEIT=0; BRONZE_NEW=""
-if [ "$HOOKIT" = 1 ] && [ -f "$P$ONEQ" ] && [ -f "$P$RBD" ]; then
+if [ "$HOOKIT" = 1 ] && [ -f "$(psrc "$ONEQ")" ] && [ -f "$(psrc "$RBD")" ]; then
   for b in ${BUNDLES[@]+"${BUNDLES[@]}"}; do
     [ "${b##*/}" = "$BRONZE" ] || continue
     bx="$b/Contents/MacOS/AMDMTLBronzeDriver"
@@ -588,7 +657,7 @@ if mount | grep -F " on $SYS (" | grep -q 'read-only'; then
   /sbin/mount -uw "$SYS" 2>/dev/null
   mount | grep -F " on $SYS (" | grep -q 'read-only' && die "the macOS 27 system volume is read-only and could not be made writable"
 fi
-mkdir -p "$STATE" "$KEPT" || die "could not make $STATE"; touch "$ADDED"
+mkdir -p "$STATE" "$KEPT" || die "could not make $STATE"; chmod 700 "$KEPT"; touch "$ADDED" # root only: a kept original keeps its set-id bit, and an old set-id copy must not stay runnable after Apple patches the one in place
 # From Tahoe: record what it has loaded, so a later run on macOS 27 (a newer kit) carries the same drivers.
 [ -z "$TROOT" ] && [ -z "$TAHOE_EXT" ] && kmutil showloaded --list-only 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /^com\./) print $i}' | sort -u > "$STATE/tahoe-loaded.list.new" && [ -s "$STATE/tahoe-loaded.list.new" ] && mv -f "$STATE/tahoe-loaded.list.new" "$STATE/tahoe-loaded.list"; rm -f "$STATE/tahoe-loaded.list.new"
 keep() { local r k; [ -e "$1" ] || [ -L "$1" ] || return 0; r=$(rel "$1"); k="$KEPT/${r%%:*}${r#*:}"
@@ -634,19 +703,30 @@ spotlight_fix() {
 main() {
 spotlight_fix
 # The helpers go in before the driver that loads them: a driver naming a missing library does not load at all.
-if [ "$BRONZEIT" = 1 ]; then put "$P$RBD" "$DATA$RBD" 755; put "$P$ONEQ" "$DATA$ONEQ" 755
+mkdir -p "$DATA/Library/NullMoth/lib" || die "could not make /Library/NullMoth/lib"
+chown root:wheel "$DATA/Library/NullMoth" "$DATA/Library/NullMoth/lib" 2>/dev/null; chmod 755 "$DATA/Library/NullMoth" "$DATA/Library/NullMoth/lib"
+if [ "$BRONZEIT" = 1 ]; then put "$(psrc "$RBD")" "$DATA$RBD" 755; put "$(psrc "$ONEQ")" "$DATA$ONEQ" 755
   # the window server helper keeps the screen's buffers in step; it recognises them by this surface name
   mkdir -p "$DATA/Library/NullMoth" && printf 'CoreDisplay Scanout\n' > "$DATA/Library/NullMoth/amd-ringsync" || die "could not write the screen-buffer setting"
 fi
 for b in ${BUNDLES[@]+"${BUNDLES[@]}"}; do
   [ -n "$BRONZE_NEW" ] && [ "${b##*/}" = "$BRONZE" ] && b=$BRONZE_NEW
   put "$b" "$SYS/System/Library/Extensions/${b##*/}" 755; done
+for b in ${GBUNDLES[@]+"${GBUNDLES[@]}"}; do put "$b" "$DATA/Library/GPUBundles/${b##*/}" 755; done
 while IFS= read -r ip; do [ -n "$ip" ] && [ -f "$WORK/dscx$ip" ] && put "$WORK/dscx$ip" "$SYS$ip" 755; done <<< "$FROMCACHE"
-if [ "$HOOKIT" = 1 ]; then put "$WORK/libAMDIL902.dylib" "$SYS/$IL" 755; put "$P$HOOK" "$DATA$HOOK" 755; fi
+if [ "$HOOKIT" = 1 ]; then put "$WORK/libAMDIL902.dylib" "$SYS/$IL" 755; put "$(psrc "$HOOK")" "$DATA$HOOK" 755; fi
+# the copies an earlier install left where a user can replace them
+for o in amdil_rtfix.dylib amd_onequeue.dylib rbdest.dylib; do rm -f "$DATA$OLDLIB/$o"; done
+rmdir "$DATA$OLDLIB" 2>/dev/null || true
 put "$P/Library/Extensions/NMXAudio.kext" "$DATA/Library/Extensions/NMXAudio.kext" 755
 # the speaker choice and the wired-port address request are a Mac's: a PC keeps its own outputs and network setup
-for f in usr/local/libexec/nullmoth/audsel usr/local/libexec/nullmoth/netup.sh; do
-  [ $PC = 1 ] && continue; put "$P/$f" "$DATA/$f" 755; done
+# They are placed under /Library/NullMoth/libexec, never /usr/local: netup runs as a root job and audsel in every user's
+# session, and Intel Homebrew (or 1401's "Set up Homebrew") can give /usr/local to one user, who could then put their own
+# program at the path. Copies an earlier package placed in /usr/local are taken away.
+for f in audsel netup.sh; do
+  [ $PC = 1 ] && continue; put "$P/usr/local/libexec/nullmoth/$f" "$DATA/Library/NullMoth/libexec/$f" 755
+  rm -f "$DATA/usr/local/libexec/nullmoth/$f"; done
+rmdir "$DATA/usr/local/libexec/nullmoth" 2>/dev/null || true
 # The CPU-renderer helper (RB_DISABLE_GPU) is left out where the AMD shader fix goes in. With amdil_rtfix the AMD
 # GPU path draws icons, the menu bar, System Settings and the Dock correctly, while the CPU renderer leaves the menu
 # bar empty and widgets speckled (measured on a Mac Pro 6,1, macOS 27.2). A copy left by an earlier package is removed.

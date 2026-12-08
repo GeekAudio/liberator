@@ -71,7 +71,10 @@ class A2XVTdMapper : public IOMapper {
     OSDeclareDefaultStructors(A2XVTdMapper);
 public:
     bool setupFromDMAR(const uint8_t *dmar, uint32_t len);
+#pragma clang diagnostic push   // IOKit PCI family in a kext: see the note above translate()
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
     bool translate(IOPCIDevice *dev);
+#pragma clang diagnostic pop
     void report(void);
 
     virtual bool initHardware(IOService *provider) APPLE_KEXT_OVERRIDE { return true; }
@@ -260,7 +263,7 @@ bool A2XVTdMapper::setupFromDMAR(const uint8_t *b, uint32_t len)
         if (type == 0 && slen >= 16 && fUnits < 8) {
             VTUnit &u = fUnit[fUnits];
             u.base = 0;
-            for (int i = 7; i >= 0; i--) u.base = (u.base << 8) | b[off + 8 + i];
+            for (int i = 7; i >= 0; i--) u.base = (u.base << 8) | b[off + 8 + (uint32_t)i];
             IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(u.base, 0x1000, kIODirectionInOut);
             u.map = md ? md->map(kIOMapInhibitCache) : NULL;
             if (md) md->release();
@@ -360,9 +363,13 @@ bool A2XVTdMapper::setupFromDMAR(const uint8_t *b, uint32_t len)
     return true;
 }
 
+// The IOKit PCI family is the PCI interface a kernel extension has. The SDK's "Use PCIDriverKit" deprecation
+// names a user-space framework a kext cannot use, so it is silenced for this PCI code only.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 bool A2XVTdMapper::translate(IOPCIDevice *dev)
 {
-    uint32_t bus = dev->getBusNumber(), df = (dev->getDeviceNumber() << 3) | dev->getFunctionNumber();
+    uint32_t bus = dev->getBusNumber(), df = ((uint32_t)dev->getDeviceNumber() << 3) | (uint32_t)dev->getFunctionNumber();
     if (bus > 255 || df > 255) return false;
     uint64_t *e = fCtx[bus] + df * 2;
     IOInterruptState is = IOSimpleLockLockDisableInterrupt(fLock);
@@ -380,6 +387,7 @@ bool A2XVTdMapper::translate(IOPCIDevice *dev)
     dev->setProperty("iommu-parent", this);
     return true;
 }
+#pragma clang diagnostic pop
 
 int64_t A2XVTdMapper::allocIOVA(uint64_t pages, uint64_t align)
 {
@@ -458,7 +466,7 @@ IOReturn A2XVTdMapper::iovmMapMemory(IOMemoryDescriptor *md, uint64_t off, uint6
             if (want != phys && OSIncrementAtomic(&fMismatch) < 4)
                 IOLog("ACPI: VT-d map: page %llu list 0x%llx descriptor 0x%llx\n", i, phys, want);
         }
-        fPTE[first + i] = phys ? (phys | perm | fSnp) : 0;   // no memory (IOMapperIOVMAlloc): filled later by iovmInsert
+        fPTE[(uint64_t)first + i] = phys ? (phys | perm | fSnp) : 0;   // no memory (IOMapperIOVMAlloc): filled later by iovmInsert
     }
     flush(&fPTE[first], pages * 8);
     if (fCaching) { is = IOSimpleLockLockDisableInterrupt(fLock); invalidateAll(false); IOSimpleLockUnlockEnableInterrupt(fLock, is); }
@@ -560,6 +568,10 @@ static int A2XVTdUSBAllowed(void)
     return allowed;
 }
 
+// The IOKit PCI family is the PCI interface a kernel extension has. The SDK's "Use PCIDriverKit" deprecation
+// names a user-space framework a kext cannot use, so it is silenced for this PCI code only.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 static bool A2XVTdPublished(void *, void *, IOService *svc, IONotifier *)
 {
     IOPCIDevice *d = OSDynamicCast(IOPCIDevice, svc);
@@ -581,6 +593,7 @@ static bool A2XVTdPublished(void *, void *, IOService *svc, IONotifier *)
           d->getFunctionNumber(), id & 0xFFFF, id >> 16, cls, ok ? "maps through the VT-d window" : "NOT translated");
     return true;
 }
+#pragma clang diagnostic pop
 
 // Called once from A2XACPIPlatformExpert::start after IOPlatformExpert::start and before any PCI nub exists.
 // false = nothing was changed beyond what translation-off already does; the caller turns translation off.

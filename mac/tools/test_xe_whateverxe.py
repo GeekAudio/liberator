@@ -94,6 +94,8 @@ def run(mode, kexts, folders=("Lilu.kext",), dev="9A49", ver="15.8.1", bootargs=
               'get() { plutil -extract "$1" raw -o - "$C" 2>/dev/null; }\n'
               'step() { echo "STEP $*"; }; ok() { echo "OK $*"; }; note() { echo "NOTE $*"; }; ro_why() { :; }\n'
               'cleanup() { :; }; stop() { echo "STOP $*"; exit 3; }\n'
+              # code signing was never switched on in these cases: the real function then does nothing
+              'codesign_leave() { :; }\n'
               + s[s.index("csr_of() {"):s.index("\n", s.index("csr_data() {"))] + "\n"
               + block)
     env = dict(os.environ, PATH=b + ":" + os.environ["PATH"])
@@ -208,10 +210,18 @@ class Xe(unittest.TestCase):
         self.assertIn("not one WhateverXe supports", self.assert_untouched(dev="3E92"))
 
     def test_old_macos_is_refused(self):
-        self.assertIn("15.8 or later", self.assert_untouched(ver="15.7.4"))
+        self.assertIn("15.8", self.assert_untouched(ver="15.7.4"))
+
+    def test_sequoia_15_9_is_refused(self):
+        # the graphics package's policy admits Sequoia only before 15.9 (v0.4.6 tools/policy.json)
+        self.assertIn("not 15.9 or later", self.assert_untouched(ver="15.9"))
 
     def test_tahoe_before_26_7_is_refused(self):
         self.assertIn("26.7 or later", self.assert_untouched(ver="26.6.2"))
+
+    def test_macos_27_is_refused(self):
+        # WhateverXe Graphics v0.4.6 admits Tahoe only up to, not including, 27 (its tools/policy.json)
+        self.assertIn("26.7 or later", self.assert_untouched(ver="27.0"))
 
     def test_the_nmx_intel_test_driver_blocks_it(self):
         self.assertIn("turn it off first", self.assert_untouched(bootargs="-nmxintel keepsyms=1"))

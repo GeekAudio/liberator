@@ -20,8 +20,12 @@ carries (LICENSE-AMDRadeonRDNA4.txt). The kext claims only the two Navi 48 devic
 """
 
 # The two Navi 48 PCI device IDs the kext hooks (src/plugin.cpp): 0x7550 RX 9070/9070 XT, 0x7551 R9700. Upper-case
-# "VENDOR-DEVICE" to match the scan and upstream pci_data. Navi 44 (RX 9060) is NOT handled by this kext and is not here.
+# "VENDOR-DEVICE" to match the scan and upstream pci_data.
 NAVI48_IDS = ["1002-7550", "1002-7551"]
+# Navi 44 (RX 9060 XT / RX 9060, 0x7590): the pinned 0.5.0 kext claims it too (src/plugin.cpp isOurDevice, kNavi44) and carries
+# its firmware set (gc_12_0_0 / psp_14_0_2 / smu_14_0_2); its author lists it as experimental, run by users only (README:
+# one RX 9060 XT reached the accelerated desktop, another stops at WindowServer). Offered as experimental, with its own notice.
+NAVI44_IDS = ["1002-7590"]
 
 KEXT = "AMDRadeonRDNA4"
 
@@ -29,45 +33,54 @@ KEXT = "AMDRadeonRDNA4"
 # release hosts them; mirror.json records the same url -> {sha256,size} so a GitHub-blocked network gets them from the
 # nullmothsystems.com mirror, byte-verified. If the host is unreachable and the bytes are not in the mirror manifest,
 # the kext is simply not added (apply_kexts is fail-safe) - the RX 9070 still installs on the firmware framebuffer.
-# 0.4.0 is the author's own release (tag commit below): the kext now carries its own Metal accelerator, and
-# its user-space driver (Metal, OpenGL, Vulkan) is a package the 1401 Mac app installs after the first start
-# (setup --rdna4 on), because it goes into /Library/GPUBundles of the installed system, not onto the EFI.
-COMMIT = "9d9eecb19320577fa9760351f7a7ce900597492d"
+COMMIT = "46310422da175493ecb1198cc0410781b78334eb"   # tag v0.5.0
 PACKAGE = {
-    "version": "0.4.0",
-    "url": "https://github.com/RX4Darwin/AMDRadeonRDNA4.kext/releases/download/v0.4.0/AMDRadeonRDNA4-0.4.0-RELEASE.zip",
-    "sha256": "a63d8b4123408f5148c1d9504632865a0a69bc7bdb8fc29e191d6fe09fa0e246",
-    "size": 56907926,
+    "version": "0.5.0",
+    # the author's own release (RX4Darwin, BSD-3), built by them with `make PVGPU=1 RELEASE=RELEASE` from tag v0.5.0; pinned by
+    # SHA-256 (their SHA256SUMS lists the same) and size. The zip also carries the installer package the Mac app installs.
+    "url": "https://github.com/RX4Darwin/AMDRadeonRDNA4.kext/releases/download/v0.5.0/AMDRadeonRDNA4-0.5.0-RELEASE.zip",
+    "sha256": "8b3b51b125231d5bcc130a32ecf791d2b9598e5a7c00b9cc8f478c6cd0dbcbff",
+    "size": 61819076,
 }
 
 NOTICE = (
     "Graphics: AMD Radeon RX 9070 (RDNA 4 / Navi 48) - macOS has no built-in driver, so this build adds the community "
-    "AMDRadeonRDNA4 driver (RX4Darwin, BSD-3, release 0.4.0): real resolutions over EDID, up to four displays, and its "
-    "own Metal accelerator. After the first start, open the 1401 app and turn on \"AMD Radeon RX 9070\" to install its "
-    "Metal, OpenGL and Vulkan driver (until then the desktop is not accelerated). It is experimental. If the screen "
-    "stays dark, add rdna4-off=1 to the boot arguments in the OpenCore picker; to install on the plain firmware "
-    "framebuffer instead, remove AMDRadeonRDNA4.kext from the EFI."
+    "AMDRadeonRDNA4 driver 0.5.0 (RX4Darwin, BSD-3, from its author's release). It drives the display at once; after macOS "
+    "starts, open 1401 and turn on \"AMD RDNA 4 graphics\": that installs the driver's Metal package (full acceleration, "
+    "hardware video, its author's tested settings), then restart. Tested by its author on macOS 26.6.2 and 15.8.2. If a "
+    "start hangs, boot once with rdna4-off=1 and send the report."
 )
 
 
+NOTICE_NAVI44 = (
+    "Graphics: AMD Radeon RX 9060 (RDNA 4 / Navi 44) - EXPERIMENTAL. macOS has no built-in driver; this build adds the "
+    "community AMDRadeonRDNA4 driver 0.5.0 (RX4Darwin, BSD-3), which supports this card experimentally: its author has not "
+    "run it on an RX 9060, users have (one reached the accelerated desktop, another stopped at the window server). After "
+    "macOS starts, open 1401 and turn on \"AMD RDNA 4 graphics\" for its Metal package, then restart. If a start hangs, "
+    "boot once with rdna4-off=1 (the card then runs on the firmware framebuffer) and send the report."
+)
+
+
+def _ids(hardware_report):
+    return {(props.get("Device ID") or "").upper() for props in (hardware_report.get("GPU") or {}).values()
+            if isinstance(props, dict)}
+
+
 def applies(hardware_report):
-    """True when the scan found a Navi 48 GPU this kext handles."""
-    for props in (hardware_report.get("GPU") or {}).values():
-        if isinstance(props, dict) and (props.get("Device ID") or "").upper() in NAVI48_IDS:
-            return True
-    return False
+    """True when the scan found an RDNA 4 GPU this kext handles (Navi 48, or Navi 44 experimentally)."""
+    return bool(_ids(hardware_report) & set(NAVI48_IDS + NAVI44_IDS))
 
 
 def register():
-    """Add the AMDRadeonRDNA4 kext to the loaded engine's dataset, fetched from the author's release by direct URL +
-    SHA-256. Idempotent. Importable only after the engine is on sys.path."""
+    """Add the AMDRadeonRDNA4 kext to the loaded engine's dataset, fetched by direct URL + SHA-256 (no GitHub release
+    exists). Idempotent. Importable only after the engine is on sys.path."""
     from Scripts.datasets import kext_data  # noqa: PLC0415
 
     if KEXT in kext_data.kext_index_by_name:
         return
     k = kext_data.KextInfo(
         name=KEXT,
-        description="AMD RDNA 4 (RX 9070 / Navi 48) driver with its own Metal accelerator - community, experimental",
+        description="AMD RDNA 4 (RX 9070 / Navi 48) driver 0.5.0 - community (RX4Darwin), display + Metal with its package",
         category="Graphics",
         requires_kexts=["Lilu"],   # a Lilu plugin: loads after Lilu.kext
         min_darwin_version=(20, 0, 0),  # built against the macOS 11 (Big Sur) KPI
@@ -79,29 +92,30 @@ def register():
 
 
 def apply_kexts(ocpe, customization, macos_version, notices, experimental=False):
-    """Turn on AMDRadeonRDNA4 when the machine has a Navi 48 GPU AND the user opted into experimental drivers, and add
-    the honest notice. Fail-safe: any problem is reported as a notice, never raised, so it can never turn a good build
+    """Turn on AMDRadeonRDNA4 when the machine has an RDNA 4 GPU it handles AND the user opted into experimental drivers,
+    and add the honest notice. Fail-safe: any problem is reported as a notice, never raised, so it can never turn a good build
     into a failed one (the card still installs on the firmware framebuffer without the kext).
 
-    Off by default: this is a community display driver, unproven on most of the cards it claims, and it takes over the
-    screen. A machine that would have installed on the firmware framebuffer could end up with no picture at all, which
-    is a worse failure than having no acceleration."""
+    The kext alone drives the display; the Mac app installs the driver's own package (Metal) after macOS starts.
+    Off by default in Liberator: the driver's author tests macOS 15 and 26, not 27, and a driver that takes over the screen
+    and fails leaves no picture at all, which is worse than the firmware framebuffer.
+    """
     try:
         if not applies(customization):
             return
         if not experimental:
-            notices.append("Graphics: AMD Radeon RX 9070 (RDNA 4 / Navi 48) - macOS has no built-in driver. This build "
-                           "installs on the firmware framebuffer (desktop and apps work, no acceleration). An "
-                           "experimental community display driver (AMDRadeonRDNA4, BSD-3) exists and is NOT included; "
-                           "to try it, turn on \"Include experimental drivers\" and build again, or, on macOS 15 or "
-                           "26 after the first start, open the 1401 app and turn on \"AMD Radeon RX 9070\" (it adds the "
-                           "driver and its Metal package on that Mac).")
+            notices.append("Graphics: AMD Radeon RX 9070 / RX 9060 (RDNA 4) - macOS has no built-in driver. This build "
+                           "installs on the firmware framebuffer (desktop and apps work, no acceleration). The community "
+                           "driver AMDRadeonRDNA4 0.5.0 (RX4Darwin, BSD-3) is NOT included: its author tests macOS 15 and "
+                           "26, not 27. To try it, turn on \"Include experimental drivers\" and build again, or after the "
+                           "first start open the app and turn on \"AMD RDNA 4 graphics\" (it adds the driver and its "
+                           "Metal package on that Mac).")
             return
         from Scripts.datasets import kext_data  # noqa: PLC0415
         idx = kext_data.kext_index_by_name.get(KEXT)
         if idx is None:
             return
         ocpe.k.check_kext(idx, macos_version)
-        notices.append(NOTICE)
+        notices.append(NOTICE if _ids(customization) & set(NAVI48_IDS) else NOTICE_NAVI44)
     except Exception as e:  # noqa: BLE001 - a GPU add-on must never break the whole build
         notices.append(f"AMD RDNA 4 display driver could not be applied: {type(e).__name__}: {e}")

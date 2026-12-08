@@ -305,7 +305,7 @@ static void *wait_for_class(void *arg) {
 }
 __attribute__((constructor)) static void amd_onequeue_init(void) {
     // Every other program gets the drawing library's helper, which decides for itself whether it has work to do.
-    if (strcmp(getprogname(), "WindowServer")) dlopen("/usr/local/lib/nullmoth/rbdest.dylib", RTLD_NOW | RTLD_LOCAL);
+    if (strcmp(getprogname(), "WindowServer")) dlopen("/Library/NullMoth/lib/rbdest.dylib", RTLD_NOW | RTLD_LOCAL);
     if (strcmp(getprogname(), "WindowServer") && !getenv("AMD_ONEQUEUE_TEST")) return;   // the variable is for the oracle
     if (getenv("AMD_ONEQUEUE_OFF")) return;
     if (install()) return;

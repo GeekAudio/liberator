@@ -24,12 +24,27 @@ extension App {
         let words = Set(listing.split(whereSeparator: { $0.isWhitespace }).map(String.init))
         return expected.intersection(words).count
     }
-    // the Intel GPUs WhateverXe 0.8.6 selects a backend for (its docs/device-selection.md); setup checks the same list
+    // the Intel GPUs WhateverXe 0.8.7 selects a backend for (its docs/device-selection.md); setup checks the same list
     static let xeIds: Set<String> = ["9A40", "9A49", "9A59", "9A60", "9A68", "9A70", "9A78", "9AC0", "9AC9", "9AD9", "9AF8", "46D0", "46D1", "46D2",
         "46D3", "46D4", "4626", "4628", "462A", "46A0", "46A1", "46A2", "46A3", "46A6", "46A8", "46AA", "46B0", "46B1",
         "46B2", "46B3", "46C0", "46C1", "46C2", "46C3", "A720", "A7A0", "A7A8", "A7AA", "A7AB", "A721", "A7A1", "A7A9",
         "A7AC", "A7AD", "4680", "4682", "4688", "468A", "468B", "4690", "4692", "4693", "A780", "A781", "A782", "A783",
         "A788", "A789", "A78A", "A78B"]
+    /// The older-card kit (setup --gpukit; driver repo package/<kit>) for a GPU, or "": the same ranges as each kit's installer.
+    static func gpuKit(vendor: String, device: String) -> String {
+        guard let d = Int(device, radix: 16) else { return "" }
+        func r(_ lo: Int, _ hi: Int) -> Bool { d >= lo && d <= hi }
+        switch vendor {
+        case "1002": return r(0x6780, 0x67BF) || r(0x6800, 0x683F) || r(0x6600, 0x666F) || r(0x6920, 0x693F) || r(0x7300, 0x730F) ? "amdgcn" : ""
+        case "10DE": return r(0x0FC0, 0x103F) || r(0x1180, 0x11FF) || r(0x1280, 0x12FF) ? "kepler" : r(0x1340, 0x1D7F) ? "legacyrm" : ""
+        case "8086": return intelLegacyIds.contains(device) ? "inteligpu" : ""
+        default: return ""
+        }
+    }
+    /// The ids Apple's macOS 12 HD 4000, HD 5000 (Haswell) and Broadwell accelerators match (package/inteligpu installs those).
+    static let intelLegacyIds: Set<String> = ["0152", "0156", "0162", "0166", "0412", "0A26", "0A2E", "0D22", "0D26", "0BD1", "0BD2",
+        "0BD3", "1602", "1606", "160A", "160B", "160D", "160E", "1612", "1616", "161A", "161B", "161D", "161E", "1622", "1626", "162A",
+        "162B", "162D", "162E", "1632", "1636", "163A", "163B", "163D", "163E"]
     static func scanMac(_ table: [String: Any]) -> [String: Any] {
         let ids = table["ids"] as? [String: String] ?? [:], tested = table["tested"] as? [String] ?? []
         let gpus: [[String: Any]] = pciDisplays().map { g in
@@ -39,7 +54,8 @@ extension App {
             r["supported"] = nv && ids[dev] != nil; r["tested"] = nv && tested.contains(dev)
             r["xe"] = g["vendor"] as? String == "8086" && App.xeIds.contains(dev.uppercased())
             // Navi 48 (RX 9070 XT / 9070 / 9070 GRE, Radeon AI PRO R9700): the cards AMDRadeonRDNA4 0.4.0 supports; setup checks the same
-            r["rdna4"] = g["vendor"] as? String == "1002" && ["7550", "7551"].contains(dev.uppercased())
+            r["rdna4"] = g["vendor"] as? String == "1002" && ["7550", "7551", "7590"].contains(dev.uppercased())
+            r["gpukit"] = App.gpuKit(vendor: g["vendor"] as? String ?? "", device: dev.uppercased())   // the older-card kit for it (setup --gpukit)
             return r
         }
         let os = ProcessInfo.processInfo.operatingSystemVersion
@@ -47,12 +63,32 @@ extension App {
             .split(separator: "\t").dropFirst().first.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
         let shown = sh("/usr/bin/kmutil", ["showloaded", "--list-only"])
         let kexts = loadedDriverComponentCount(shown)
+        // WhateverXe's state for the page's first-start banner: the loaded version, and whether its graphics package (the second
+        // step, which gives Metal) is installed; pkgutil only runs when WhateverXe is loaded
+        let xeLoaded: String = shown.split(separator: "\n").lazy.compactMap { l -> String? in
+            guard let a = l.range(of: "org.b00t0x.WhateverXe ("), let b = l[a.upperBound...].firstIndex(of: ")") else { return nil }
+            return String(l[a.upperBound..<b]) }.first ?? ""
+        let xePkg = !xeLoaded.isEmpty && sh("/usr/sbin/pkgutil", ["--pkgs"]).split(separator: "\n").contains { $0.hasPrefix("org.b00t0x.WhateverXe.") }
         // itlwm (not AirportItlwm) joins Wi-Fi through its HeliPort app, never the menu bar: 322 of 1,559 Macs that
         // reached the desktop loaded it and reported "no Wi-Fi interface".
         let itlwmNeedsHeliPort = shown.contains("com.zxystd.itlwm ") && !shown.contains("com.zxystd.AirportItlwm")
             && !FileManager.default.fileExists(atPath: "/Applications/HeliPort.app")
         let fm = FileManager.default
         let files = fm.fileExists(atPath: "/Library/GPUBundles/NVMTLDriver.bundle") && fm.fileExists(atPath: "/Library/Extensions/NVRM.kext")
+        // the older-card kits already turned on (setup --gpukit writes gpukit-<kit>-efi once its kit is in and its EFI set)
+        let gpukitsOn = ["amdgcn", "kepler", "legacyrm", "inteligpu"].filter { fm.fileExists(atPath: "/Library/NullMoth/gpukit-\($0)-efi") || fm.fileExists(atPath: "/Library/NullMoth/gpukit-\($0)-efi.pending") }
+        // Code signing (setup --code-signing): NMTrust reports through sysctl whether it is in place in the running kernel,
+        // has the installer's file list and has let the driver's files through. "on" = the user switched it on and it is
+        // running; "pending" = switched on, waiting for the restart; "broken" = switched on and NMTrust not running.
+        // "ready" (the offer to switch it on) is never set here: the macOS 26 driver and its settings are the 1401 app's,
+        // and macOS 27, which this app moves the Mac to, starts from the same OpenCore and needs code signing off (setup
+        // refuses "on" beside it too). A Mac switched on by 1401 is shown here and can be switched off before the move.
+        let nmt = ["routed", "hashes", "allowed"].map { Int(sh("/usr/sbin/sysctl", ["-n", "debug.nmtrust_\($0)"]).trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0 }
+        let bootArgs = " " + sh("/usr/sbin/sysctl", ["-n", "kern.bootargs"]).trimmingCharacters(in: .whitespacesAndNewlines) + " "
+        let amfiOff = bootArgs.contains(" amfi_get_out_of_my_way=0x1 ") || bootArgs.contains(" amfi=0x80 ")
+        let csRecord = fm.fileExists(atPath: "/Library/NullMoth/codesign")
+        let codesign: [String: Any] = ["ready": false, "on": csRecord && !amfiOff && nmt[0] == 2, "pending": csRecord && amfiOff,
+                                       "broken": csRecord && !amfiOff && nmt[0] != 2, "listed": nmt[1]]
         var arch = "x86_64"
         #if arch(arm64)
         arch = "arm64"
@@ -72,7 +108,7 @@ extension App {
             return String(format: "10DE:%04X", d & 0xffff)
         }
         return ["macos": "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)", "major": os.majorVersion, "minor": os.minorVersion, "arch": arch,
-                "gpus": gpus, "opencore": oc, "kexts": kexts, "files": files, "metal": metal.names, "metalSource": metal.source,
+                "gpus": gpus, "opencore": oc, "kexts": kexts, "xeLoaded": xeLoaded, "xePkg": xePkg, "gpukitsOn": gpukitsOn, "codesign": codesign, "files": files, "metal": metal.names, "metalSource": metal.source,
                 "packages": findPackages(), "version": Package.version, "installedDriverVersion": recordedDriverVersion(), "vmdOrRaid": App.hasVmdOrRaid(), "experimentalOn": Experimental.on(record: (try? String(contentsOfFile: "/Library/NullMoth/experimental", encoding: .utf8)) ?? ""), "autologinByApp": FileManager.default.fileExists(atPath: "/private/var/db/.nullmoth-autologin"), "driverOsMajor": recordedDriverOsMajor().map { $0 as Any } ?? NSNull(), "safemode": safe,
                 "record": fm.fileExists(atPath: "/Library/NullMoth/state"), "crashes": driverCrashes().map(\.lastPathComponent),
                 "translated": sysctl("sysctl.proc_translated") == "1", "gpuHiding": hiding, "hiddenNvidia": hiddenNvidia,
@@ -149,7 +185,13 @@ extension App {
                 text = "\(name) may now use the microphone and camera" + (failed.isEmpty ? " and record the screen." : " (not: \(failed.joined(separator: ", "))).")
                     + " Quit and reopen \(name) if it is running."
             } else {
-                text = "Could not allow \(name): \(j["why"] as? String ?? (r.timedOut ? "the helper did not answer" : "macOS refused the change"))."
+                // With code signing on, macOS stops this helper (it claims a permission only Apple's programs may have) and
+                // asks for the microphone, camera and screen recording itself, as on any Mac: nothing needs granting here.
+                let args = " " + sh("/usr/sbin/sysctl", ["-n", "kern.bootargs"]).trimmingCharacters(in: .whitespacesAndNewlines) + " "
+                let amfiOn = !args.contains(" amfi_get_out_of_my_way=0x1 ") && !args.contains(" amfi=0x80 ")
+                text = (j["why"] == nil && !r.timedOut && amfiOn)
+                    ? "Not needed on this Mac: code signing is on, so macOS asks for the microphone, camera and screen recording itself when \(name) wants them."
+                    : "Could not allow \(name): \(j["why"] as? String ?? (r.timedOut ? "the helper did not answer" : "macOS refused the change"))."
             }
             DispatchQueue.main.async { self.send("tccStatus", ["text": text, "ok": j["ok"] as? Bool ?? false]) }
         }

@@ -47,9 +47,10 @@ class GpuPassNotice(unittest.TestCase):
         notes = run({"AMD Radeon RX 9070 XT": amd("7550")})
         self.assertFalse(any(n.startswith("Graphics:") for n in notes), notes)
 
-    def test_rdna4_navi44_still_gets_the_generic_notice(self):
+    def test_navi44_is_left_to_the_rdna4_driver_pass_too(self):
+        # Navi 44 (RX 9060) now gets the RDNA 4 kext experimentally (amd_rdna4.NAVI44_IDS): the GPU pass skips it as well.
         notes = run({"AMD Radeon RX 9060": amd("7590")})
-        self.assertTrue(any(n.startswith("Graphics:") and "RDNA 4" in n for n in notes), notes)
+        self.assertFalse(any(n.startswith("Graphics:") for n in notes), notes)
 
     def test_native_card_is_confirmed_supported(self):
         notes = run({"AMD Radeon RX 6800": amd("73BF")})
@@ -70,7 +71,7 @@ class RaphaelGraniteRidgeRoute(unittest.TestCase):
         for dev in ("164E", "13C0"):
             notes = amd_gpu.notes({"GPU": {"AMD Radeon Graphics": {"Device ID": "1002-" + dev}}})
             self.assertEqual(len(notes), 1, dev)
-            self.assertIn("in progress", notes[0], dev)
+            self.assertIn("bring-up kit", notes[0], dev)     # a route (NullMoth's RDNA 2 iGPU kit), not a dead end
             self.assertIn("basic display", notes[0], dev)
             self.assertNotIn("NootedRed kext supports", notes[0], dev)
             self.assertIn("2 graphics compute units", notes[0], dev)

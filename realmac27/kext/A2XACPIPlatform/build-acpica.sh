@@ -4,7 +4,7 @@
 set -u
 A=$(cd "$(dirname "$0")" && pwd); cd "$A"
 KINC="$(xcrun --show-sdk-path)/System/Library/Frameworks/Kernel.framework/Headers"
-CF=(-arch x86_64 -mkernel -nostdinc -fno-builtin -O2 -std=gnu11 -DKERNEL -DACPI_XNU_KERNEL
+CF=(-arch x86_64 -mmacosx-version-min=27.0 -mkernel -nostdinc -fno-builtin -O2 -std=gnu11 -DKERNEL -DACPI_XNU_KERNEL
     -I"$KINC" -I"$A/acpica/source/include" -w)
 mkdir -p obj; rm -f obj/*.o libacpica.a build.log
 n=0; f=0

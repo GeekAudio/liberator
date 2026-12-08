@@ -105,6 +105,7 @@ enum ReachedDesktop {
             s += "AMDRadeonRDNA4: Metal package \(pkg ? "installed" : "not installed"), kext \(kx ? "loaded" : "not loaded")\n"
         }
         s += metalPluginLine(ioreg: sh("/usr/sbin/ioreg", ["-r", "-c", "NVAccel", "-d", "1", "-l", "-w0"])) + "\n"
+        s += videoEncodeLine() + "\n"
         s += "1401 Mac \(app)\n"
         s += "OpenCore: \(oc)\n"
         s += "display modes: \(displayModes())\n"
@@ -112,6 +113,8 @@ enum ReachedDesktop {
         for line in loadedKextLines() { s += line + "\n" }
         s += "boot guard: " + bootGuardLine() + "\n"
         s += nvrmStateLine() + "\n"
+        s += nvrmProbeLine() + "\n"
+        s += nvrmDisplayLine(nvrm: sh("/usr/sbin/ioreg", ["-r", "-c", "NVRM", "-lw0"])) + "\n"
         if ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 { s += macos27DisplayLine() + "\n" }
         for line in featureLines() { s += line + "\n" }
         s += displayAdaptersLine() + "\n"
@@ -194,7 +197,8 @@ enum ReachedDesktop {
     }
 
     static func featureLines(profiler: String, hid: String, showloaded: String, defaultRoute: String,
-                             pci: String = "", usb: String = "") -> [String] {
+                             pci: String = "", usb: String = "",
+                             pkgs: () -> String = { sh("/usr/sbin/pkgutil", ["--pkgs"]) }) -> [String] {
         let radios = radioIds(pci: pci, usb: usb)
         func idsSuffix(_ ids: [String]?, _ key: String) -> String {
             guard let ids = ids else { return " \(key)=unknown" }
@@ -285,6 +289,12 @@ enum ReachedDesktop {
             }
         }
         lines.append("third-party kexts loaded: " + (third.isEmpty ? (showloaded.isEmpty ? "unknown" : "none") : third.sorted().joined(separator: ", ")))
+        // WhateverXe (Intel Xe) gives Metal only after its graphics package is installed on a second run; 18 of 72 iGPU-only
+        // reports with WhateverXe 0.8 loaded showed no Metal and nothing said whether that package was there.
+        if third.contains(where: { $0.hasPrefix("org.b00t0x.WhateverXe ") }) {
+            let xe = pkgs().split(separator: "\n").filter { $0.hasPrefix("org.b00t0x.WhateverXe.") }
+            lines.append("WhateverXe graphics package: " + (xe.isEmpty ? "not installed" : "installed (" + xe.joined(separator: ", ") + ")"))
+        }
         return lines
     }
 
@@ -353,6 +363,39 @@ enum ReachedDesktop {
             + "model published \(named), autogo \(autogo), boot hold \(hold)" + (bar.isEmpty ? "" : "; " + bar.joined(separator: ", "))
     }
 
+    /// What NVRM decided about each NVIDIA card (the "nvrm-probe" property NVRM 3.3 leaves on the card's PCI entry):
+    /// accepted, started, refused by NVIDIA's RM, driver off, or a start that stopped part way. 642 reports on 3.x had NVRM
+    /// loaded and the card unclaimed with nothing saying why. A card with no verdict was never offered to NVRM at all
+    /// (another driver holds it, or an older NVRM that does not record one).
+    static func nvrmProbeLine() -> String {
+        return nvrmProbeLine(pci: sh("/usr/sbin/ioreg", ["-r", "-c", "IOPCIDevice", "-lw0"]))
+    }
+    static func nvrmProbeLine(pci: String) -> String {
+        var verdicts: [String] = []
+        for entry in pci.components(separatedBy: "+-o ").dropFirst() where entry.contains("\"vendor-id\" = <de100000>")
+            && (entry.contains("\"class-code\" = <00000300>") || entry.contains("\"class-code\" = <00800300>") || entry.contains("\"class-code\" = <00020300>")) {
+            var verdict = "no verdict (never offered to NVRM, or an NVRM older than 3.3)"
+            for line in entry.split(separator: "\n") where line.contains("\"nvrm-probe\" = \"") {
+                let v = line.components(separatedBy: "\"nvrm-probe\" = \"")[1]
+                verdict = String(v.prefix(while: { $0 != "\"" }))
+            }
+            verdicts.append(verdict)
+        }
+        return "NVRM probe: " + (verdicts.isEmpty ? "no NVIDIA display device" : verdicts.enumerated().map { "card \($0.offset + 1) \($0.element)" }.joined(separator: "; "))
+    }
+
+    /// NVRM's display bring-up result ("nvrm-display": heads published, accelerator, AGDC, K5, IOP), so a "boot hold
+    /// display PARTIAL" (Metal withheld) names the piece that did not arm. Two RTX 2060 reports on 3.x were PARTIAL
+    /// with nothing saying which.
+    static func nvrmDisplayLine(nvrm: String) -> String {
+        guard nvrm.contains("<class NVRM,") else { return "NVRM display: -" }
+        for line in nvrm.split(separator: "\n") where line.contains("\"nvrm-display\" = \"") {
+            let v = line.components(separatedBy: "\"nvrm-display\" = \"")[1]
+            return "NVRM display: " + String(v.prefix(while: { $0 != "\"" }))
+        }
+        return "NVRM display: not reported"
+    }
+
     /// Whether the NVIDIA accelerator offers its Metal plugin at report time. On a laptop whose panel is on the other GPU
     /// the accelerator withholds MetalPluginName until its headless check puts it back; with the name there and still no
     /// Metal device, macOS refused the plugin itself. ~220 hybrid laptops reported "Metal device: no" with the driver
@@ -361,6 +404,33 @@ enum ReachedDesktop {
         guard ioreg.contains("<class NVAccel,") else { return "NVIDIA Metal plugin offered: no accelerator" }
         let named = ioreg.split(separator: "\n").contains { $0.contains("\"MetalPluginName\" = ") }
         return "NVIDIA Metal plugin offered: " + (named ? "yes (MetalPluginName set)" : "no (MetalPluginName withheld)")
+    }
+
+    /// Whether screen recording and streaming get a hardware video encoder. Read after the Metal device exists, so the
+    /// driver plugin has registered its encoders in this process. Without one, macOS encodes on the CPU and recording or
+    /// streaming lags (a GTX 1650 report, 12-05). Codec, hardware or not, and the encoder's own name only.
+    static func videoEncodeLine() -> String {
+        typealias ListFn = @convention(c) (CFDictionary?, UnsafeMutablePointer<Unmanaged<CFArray>?>) -> OSStatus
+        guard let vt = dlopen("/System/Library/Frameworks/VideoToolbox.framework/VideoToolbox", RTLD_LAZY),
+              let sym = dlsym(vt, "VTCopyVideoEncoderList") else { return "video encode: unknown (no VideoToolbox)" }
+        var out: Unmanaged<CFArray>?
+        let st = unsafeBitCast(sym, to: ListFn.self)(nil, &out)
+        guard st == 0, let list = out?.takeRetainedValue() as? [[String: Any]] else { return "video encode: unknown (VideoToolbox \(st))" }
+        return videoEncodeLine(encoders: list)
+    }
+
+    static func videoEncodeLine(encoders: [[String: Any]]) -> String {
+        func fourcc(_ v: Any?) -> UInt32 { (v as? NSNumber)?.uint32Value ?? 0 }
+        func part(_ label: String, _ code: UInt32) -> String {
+            let mine = encoders.filter { fourcc($0["CodecType"]) == code }
+            if let hw = mine.first(where: { ($0["IsHardwareAccelerated"] as? Bool) == true }) {
+                let name = (hw["EncoderName"] as? String ?? hw["DisplayName"] as? String ?? "?")
+                    .replacingOccurrences(of: "\n", with: " ")
+                return "\(label) hardware (\(name.prefix(80)))"
+            }
+            return mine.isEmpty ? "\(label) none" : "\(label) software only"
+        }
+        return "video encode: " + part("H.264", 0x6176_6331) + "; " + part("HEVC", 0x6876_6331)   // 'avc1', 'hvc1'
     }
 
     static func bootGuardLine() -> String {

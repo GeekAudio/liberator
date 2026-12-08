@@ -27,7 +27,7 @@ class SourceFixes(unittest.TestCase):
 
     def test_a_hosted_guest_gets_its_own_process_path_and_its_children_do_not(self):  # B7B-5, CAR-B7-5
         pre, disp, host = source("interp/a2xpre.c"), source("interp/a2xdispatch.c"), source("interp/host.c")
-        self.assertIn('setenv("CFProcessPath", argv[1], 1);', pre)
+        self.assertIn('setenv("CFProcessPath", guest, 1);', pre)       # guest = argv[1], or its checked path when set-id
         self.assertIn('setenv("CFProcessPath", guest, 1)', disp)
         self.assertIn('setenv("CFProcessPath", guest, 1) != 0 || setenv("A2X_GUEST", guest, 1) != 0', host)
         self.assertIn("CFProcessPath names THIS guest and must not reach a program it starts", host)

@@ -28,6 +28,7 @@
 #include <sys/mman.h>
 #include <pthread.h>
 #include "a64slot.h"
+#include "a2x_setid.h"
 
 enum { RAX = 0, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R15 };
 #define SLOT 32
@@ -1356,10 +1357,12 @@ static void nopfill(uint8_t *p, int n) {
 /* THE PATCHABLE LABEL: a 5-byte NOP at offset 0 of a 32-byte-aligned slot. Consolidation replaces exactly these
       five bytes with `jmp skill` in one aligned 8-byte store (the other three bytes are rewritten with themselves). */
 static const uint8_t LABNOP[5] = {0x0f, 0x1f, 0x44, 0x00, 0x00};
-/* SLOT_MAPFILE=<path>: where generated code came from, for a sampling profiler (images and skills) */
+/* SLOT_MAPFILE=<path>: where generated code came from, for a sampling profiler (images and skills). Never in a set-id
+   process: the caller names the file and the process would create or truncate it with the program's rights (the set-id
+   guard drops SLOT_* too; this holds even if a path reaches here before it). */
 static FILE *mapf(void) {
     static FILE *f; static int tried;
-    if (!tried) { tried = 1; const char *p = getenv("SLOT_MAPFILE"); if (p) f = fopen(p, "w"); }
+    if (!tried) { tried = 1; const char *p = getenv("SLOT_MAPFILE"); if (p && !a2x_setid_process()) f = fopen(p, "w"); }
     return f;
 }
 #define CNT_NEVER 0x7fffffffu
@@ -1699,8 +1702,9 @@ static int consolidate_in(uint64_t fb, uint64_t fl, const uint64_t *exec, int co
         if (pass == 1) { E t; t.n = 0; t.va = SK_BASE + at; jmp_to(&t, endt); memcpy(p + at, t.buf, (size_t)t.n); }
     }
     memset(&X, 0, sizeof X);
-    if (getenv("SLOT_DUMP_SKILL")) {                                    /* debug: the skill as an assembler file */
-        FILE *df = fopen(getenv("SLOT_DUMP_SKILL"), "w");
+    FILE *df = 0;                                                       /* debug: the skill as an assembler file */
+    if (getenv("SLOT_DUMP_SKILL") && !a2x_setid_process()) df = fopen(getenv("SLOT_DUMP_SKILL"), "w");   /* as SLOT_MAPFILE */
+    if (df) {
         for (size_t k = 0; k < n; k++) {
             fprintf(df, "i%zu:\n", k);
             for (uint64_t b2 = off[k]; b2 < off[k + 1]; b2++) fprintf(df, "  .byte 0x%02x\n", p[b2]);
