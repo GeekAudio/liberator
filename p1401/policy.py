@@ -792,6 +792,27 @@ def apply(config_path, result, policy):
         cfg["UEFI"]["Quirks"]["ResizeGpuBars"] = -1
         change("nullmoth-installer-bar", "", "ResizeAppleGpuBars=0", "keeps the installer's screen alive on a Resizable BAR NVIDIA card")
 
+    # 3a. AMDRadeonRDNA4 (RX 9070, amd_rdna4): its author's EFI rules (efi.sh, release 0.5.0). A VRAM BAR above 1 GiB gets no
+    # address from macOS, so ResizeAppleGpuBars outside 0-10 leaves a Resizable BAR card without a desktop; the kexts that
+    # also claim the card go off; AMFI must let its unsigned Metal bundle load unless AMFIPass is on.
+    kadd = cfg["Kernel"]["Add"]
+    rdna4 = any(k.get("BundlePath") == "AMDRadeonRDNA4.kext" and k.get("Enabled") for k in kadd)
+    if rdna4:
+        q = cfg["Booter"]["Quirks"]
+        bar = q.get("ResizeAppleGpuBars", -1)
+        if not (isinstance(bar, int) and 0 <= bar <= 10):
+            q["ResizeAppleGpuBars"] = 10
+            change("rdna4-bar", str(bar), "ResizeAppleGpuBars=10", "AMDRadeonRDNA4: a VRAM BAR above 1 GiB gets no address in macOS (its efi.sh)")
+        for k in kadd:
+            if k.get("BundlePath") in ("WhateverGreen.kext", "NootRX.kext", "RDNA4FB.kext", "Navi48Bringup.kext") and k.get("Enabled"):
+                k["Enabled"] = False
+                change("rdna4-claimers-off", k["BundlePath"], "Enabled=False", "AMDRadeonRDNA4 drives the card; a second driver claiming it is turned off (its efi.sh)")
+        amfipass = any(k.get("BundlePath") == "AMFIPass.kext" and k.get("Enabled") for k in kadd)
+        bargs = (nv.get("boot-args") or "").split()
+        if not amfipass and "amfi_get_out_of_my_way=0x1" not in bargs:
+            nv["boot-args"] = " ".join(bargs + ["amfi_get_out_of_my_way=0x1"])
+            change("rdna4-amfi", "", "amfi_get_out_of_my_way=0x1", "AMDRadeonRDNA4's Metal bundle is not Apple-signed (its README)")
+
     # 3b. Intel BE200/BE201 Wi-Fi 7 (community.py AirportItlwm-*-BE200): its README says 802.11ax needs itlwm_he=1. Added only
     # when that kext is in the build, so no other machine ever gets the flag.
     be = [k for k in (cfg.get("Kernel", {}).get("Add") or []) if k.get("Enabled") and str(k.get("BundlePath", "")).startswith("AirportItlwm-") and str(k.get("BundlePath", "")).endswith("-BE200.kext")]
@@ -813,6 +834,8 @@ def apply(config_path, result, policy):
         want, why = nv.get("csr-active-config"), "OCLP root patches need SIP lowered (the user was told, and chose it)"
     elif voodoo:
         want, why = SIP_VOODOOHDA, "VoodooHDA on Tahoe loads from /Library/Extensions (Dortania: csr 03000000)"
+    elif rdna4:
+        want, why = SIP_VOODOOHDA, "AMDRadeonRDNA4's Metal bundle lives in /Library/GPUBundles (its README: csr 03000000)"
     else:
         want, why = SIP_ON, "nothing this machine uses needs SIP lowered"
     if not driver and nv.get("csr-active-config") != want:

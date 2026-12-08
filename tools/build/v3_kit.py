@@ -88,10 +88,15 @@ TRY_27 = ["VoodooPS2Controller.kext", "VoodooPS2Keyboard.kext", "VoodooPS2Trackp
           "BrightnessKeys.kext", "IntelSnowMausi.kext"]
 # Not on any macOS 27 list, so it stops at macOS 26 with every other unknown kext: ECEnabler patches Apple's ACPI
 # platform driver, and macOS 27 runs on the kit's own platform driver, so it has nothing to patch there.
-# Drivers the kit holds at macOS 26 by default, that link on macOS 27 and that a user may turn on there to try.
-# AppleALC and WhateverGreen are not offered: macOS 27 has no AppleHDA and no Apple AMD or Intel graphics driver
-# for them to patch, so turning them on could only add risk.
-MAY_27 = ["SMCSuperIO.kext", "NVMeFix.kext"]
+# Drivers the kit holds at macOS 26 by default, that link on macOS 27 and that a user may turn on there to try. This list
+# is the one kit/v3-kit.json carries (tests/test_may27_matches_repo.py keeps the two equal): input, Wi-Fi, Bluetooth, audio
+# and AMD power drivers a 1401 machine already runs. None is on by default. AppleALC finds no AppleHDA on macOS 27 and
+# stays inert unless a later build ships one; it is offered so a machine's own setup can still be tried as it is.
+# WhateverGreen is not offered: macOS 27 has no Apple AMD or Intel graphics driver for it to patch.
+MAY_27 = ["SMCSuperIO.kext", "VoodooPS2Controller.kext", "VoodooI2C.kext", "VoodooI2CHID.kext", "VoodooI2CELAN.kext",
+          "VoodooI2CSynaptics.kext", "VoodooI2CFTE.kext", "VoodooI2CAtmelMXT.kext", "NVMeFix.kext", "AppleALC.kext",
+          "AppleALCU.kext", "itlwm.kext", "IntelBluetoothFirmware.kext", "IntelBTPatcher.kext", "BlueToolFixup.kext",
+          "BrcmPatchRAM2.kext", "BrcmPatchRAM3.kext", "BrcmFirmwareData.kext", "AMDRyzenCPUPowerManagement.kext"]
 KNOWN_27 = ["Lilu.kext", "VirtualSMC.kext", "SMCProcessor.kext", "AppleMCEReporterDisabler.kext", "USBToolBox.kext",
             "RTL812xLucy.kext",
             "LucyRTL8125Ethernet.kext", "IntelMausi.kext", "IntelMausiEthernet.kext", "AppleIGC.kext", "AppleIGB.kext", "IntelLucy.kext",

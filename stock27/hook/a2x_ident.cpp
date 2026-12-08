@@ -296,14 +296,6 @@ static struct sysctl_oid a2x_board_id_oid = {
 static char a2x_model[32], a2x_brand[64];
 static int a2x_identity_set;
 
-static int
-a2x_sysctl_str(char *v, struct sysctl_req *req)
-{
-	if (req->newptr != USER_ADDR_NULL)
-		return EPERM;
-	return SYSCTL_OUT(req, v, strlen(v) + 1);
-}
-
 static bool a2x_plain(const char *t, size_t n, const char *extra)
 {
 	for (size_t i = 0; i < n; i++) {

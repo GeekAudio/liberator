@@ -116,14 +116,14 @@ def main():
         arm("on a PC the linked collection holds the graphics driver and the audio driver, not the processor driver",
             rc == 0 and CFL in inside and "com.nullmoth.NMXAudio" in inside and CPUPM not in inside, out + inside)
         arm("on a PC the Mac's speaker and wired-address helpers are not placed",
-            not os.path.exists(os.path.join(data, "usr/local/libexec/nullmoth/audsel"))
+            not os.path.exists(os.path.join(data, "Library/NullMoth/libexec/audsel"))
             and not os.path.exists(os.path.join(data, "Library/LaunchDaemons/com.nullmoth.netup.plist"))
             and not os.path.exists(os.path.join(data, "Library/LaunchAgents/com.nullmoth.audsel.plist")), out)
         arm("on a PC the CPU-renderer helper and the graphics bundle are placed",
             os.path.exists(os.path.join(data, "Library/LaunchAgents/com.nullmoth.rbcpu.agent.plist"))
             and os.path.isdir(os.path.join(sysv, "System/Library/Extensions/AppleIntelKBLGraphicsMTLDriver.bundle")), out)
         rc, out, sysv, data = run(os.path.join(td, "e"), "--apply", kind="mac", model="iMac19,1")
-        arm("control: on a real Mac the speaker helper is placed", rc == 0 and os.path.exists(os.path.join(data, "usr/local/libexec/nullmoth/audsel")), out)
+        arm("control: on a real Mac the speaker helper is placed", rc == 0 and os.path.exists(os.path.join(data, "Library/NullMoth/libexec/audsel")), out)
     print("all passed" if not FAILS else f"{len(FAILS)} failed")
     return 1 if FAILS else 0
 

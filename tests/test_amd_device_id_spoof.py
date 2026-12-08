@@ -39,9 +39,12 @@ class AmdSpoof(unittest.TestCase):
         self.assertEqual(add, {PATH: {"device-id": bytes.fromhex("ff670000")}})
         self.assertIn("amd-device-id-spoof", rules)
 
-    def test_lexa_is_left_alone_on_macos_26_until_a_report_shows_metal(self):
+    def test_lexa_gets_its_spoof_on_macos_26_too(self):
+        # macOS 26.7.1 keeps every Lexa path (caps rows 6980-699F, Polaris12 SMC/MC firmware), so the cross-die spoof that
+        # is field-proven on macOS 15 is applied on 26 as well (one macOS 26 report showing Metal is still wanted).
         add, rules, _, _ = build({"Radeon RX 550": card("699F")}, macos="25.0.0")
-        self.assertEqual((add, "amd-device-id-spoof" in rules), ({}, False))
+        self.assertTrue(add)
+        self.assertIn("amd-device-id-spoof", rules)
 
     def test_rx_6650_xt_is_never_spoofed_because_the_field_shows_it_working(self):
         for macos in ("24.6.0", "25.0.0"):

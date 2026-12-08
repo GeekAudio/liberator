@@ -269,7 +269,7 @@ if mount | grep -F " on $SYS (" | grep -q 'read-only'; then
   /sbin/mount -uw "$SYS" 2>/dev/null
   mount | grep -F " on $SYS (" | grep -q 'read-only' && die "the macOS 27 system volume is read-only and could not be made writable"
 fi
-mkdir -p "$STATE" "$KEPT" || die "could not make $STATE"; touch "$ADDED"
+mkdir -p "$STATE" "$KEPT" || die "could not make $STATE"; chmod 700 "$KEPT"; touch "$ADDED" # root only: a kept original keeps its set-id bit, and an old set-id copy must not stay runnable after Apple patches the one in place
 keep() {  # $1 = a path about to be replaced: kept once, the first time only
   local r k; [ -e "$1" ] || [ -L "$1" ] || return 0
   case "$1" in "$SYS"/*) r="S${1#"$SYS"}";; *) r="D${1#"$DATA"}";; esac; k="$KEPT/$r"

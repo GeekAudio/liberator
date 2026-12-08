@@ -26,7 +26,7 @@ void A2XDumpVectorCounts(void)
     int n = 0, off = 0;
     for (int v = 0; v < 256 && off < (int)sizeof line - 32; v++) {
         if (gA2XVecCount[v]) {
-            off += snprintf(line + off, sizeof line - off, " %02x:%u/%u", v, gA2XVecCount[v], gA2XVecClaimed[v]);
+            off += snprintf(line + off, sizeof line - (size_t)off, " %02x:%u/%u", v, gA2XVecCount[v], gA2XVecClaimed[v]);
             n++;
         }
     }
@@ -223,7 +223,7 @@ bool A2XCPUInterruptController::initController(IOService *platform, const UInt32
     }
 
     // The source count is also the kernel's maximum CPU count (ml_set_max_cpus).
-    if (IOCPUInterruptController::initCPUInterruptController(fCPUCount, fCPUCount) != kIOReturnSuccess) return false;
+    if (IOCPUInterruptController::initCPUInterruptController((int)fCPUCount, (int)fCPUCount) != kIOReturnSuccess) return false;
 
     fBootCPU = fCPU[0];
 
@@ -325,6 +325,10 @@ static volatile UInt64 gA2XKicks[8];
 static UInt32 gA2XKickUS = 0;
 #include <IOKit/pci/IOPCIDevice.h>
 static UInt32 gA2XKickTick;
+// The IOKit PCI family is the PCI interface a kernel extension has. The SDK's "Use PCIDriverKit" deprecation
+// names a user-space framework a kext cannot use, so it is silenced for this PCI code only.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 // Thread context (the kick's own thread call): every display function with MSI enabled, its vector and destination.
 static void A2XKickScan(void)
 {
@@ -374,6 +378,7 @@ static void A2XKickScan(void)
     }
     __atomic_store_n(&gA2XKickN, n, __ATOMIC_RELEASE);
 }
+#pragma clang diagnostic pop
 static void A2XKickFire2(thread_call_param_t, thread_call_param_t)
 {
     if ((gA2XKickTick++ % (1000000 / gA2XKickUS + 1)) == 0) A2XKickScan();   // about once a second

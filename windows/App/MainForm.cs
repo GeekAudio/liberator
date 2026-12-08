@@ -81,7 +81,7 @@ namespace A1401
         readonly LinkLabel doctorLink = new LinkLabel();
         readonly LinkLabel firmwareLink = new LinkLabel();
         readonly ListView facts = new ListView();
-        bool busy, scanned, built, written, listing, showingPrerequisites;
+        bool busy, scanned, built, written, listing, showingPrerequisites, ownEfi;   // ownEfi: the stick gets the user's own EFI
         // The newest 1401 when this one is older (startup check), else null. 61% of a day's 170 failed writes came
         // from versions whose bugs were already fixed (1.1.0 alone: 59), so an old 1401 updates before it builds anything.
         string mustUpdate;

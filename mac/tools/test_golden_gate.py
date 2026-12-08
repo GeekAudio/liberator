@@ -497,7 +497,7 @@ with tempfile.TemporaryDirectory() as td:
         '[ "$1" = apple ] && [ -n "${EFIKIND:-}" ] && [ "$EFIKIND" != mac ] && return 1' not in open(SCRIPT).read(), "")
     arm("the kit's Apple package is selected by the graphics path for a real Mac, and the driver installer is told the machine kind",
         'case "$GFX" in apple|test) khas "driver_$GFX.dir"' in open(SCRIPT).read()
-        and open(SCRIPT).read().count('GG_EFIKIND=$(is_mac_efi && echo mac || echo pc)') == 2
+        and open(SCRIPT).read().count('GG_EFIKIND=$(is_mac_efi && echo mac || echo pc)') == 3   # finish's two runs + the Maxwell/Pascal copy's dry run
         and open(SCRIPT).read().count('GG_EFIKIND=$(machine_kind)') == 2, "")  # finish reads the config; local asks the running system
     # On macOS 27 (local) the startup partition is not opened: the loaded drivers say which kind of machine this is
     def kind_with(loaded):
@@ -1858,7 +1858,7 @@ echo "$me $mode" >> "@LOG@"
     arm("setup hands a macOS 27 install to the local step only with a kit, before any disk is looked at or a package opened, and confirms only for apply",
         0 < setup_src.index('[ "$(id -u)" = 0 ] ||') < v3i < setup_src.index("driver_os_ok() {") < setup_src.index('step "Checking the driver package"')
         and '[ "$ggst" = absent ] || [ -f "${GGKIT:-}/v3-kit.json" ] || { echo "STOP macOS 27 is not offered by this build of 1401. Nothing was changed"' in setup_src[v3i:v3end]
-        and 'if [ "$V3I" = apply ]; then /bin/bash "$GGS" local --kit "$GGKIT" --confirm; v3rc=$?; else /bin/bash "$GGS" local --kit "$GGKIT"; exit $?; fi\n  [ $v3rc = 0 ] || exit $v3rc' in setup_src[v3i:v3end]
+        and 'if [ "$V3I" = apply ]; then /bin/bash "$GGS" local --kit "$GGKIT" ${GGAI:+--local-ai yes} --confirm; v3rc=$?; else /bin/bash "$GGS" local --kit "$GGKIT" ${GGAI:+--local-ai yes}; exit $?; fi\n  [ $v3rc = 0 ] || exit $v3rc' in setup_src[v3i:v3end]
         and "--pkg" not in setup_src[v3i:v3end] and "$PKG" not in setup_src[v3i:v3end])
     # The macOS 27 update first gets this build's kit when the one on the Mac is another release's - only for a real
     # install (a check only says so), only when the kit script says "other", and checked against the pin either way.
@@ -1866,7 +1866,7 @@ echo "$me $mode" >> "@LOG@"
     arm("a macOS 27 install gets this build's kit first when the Mac's kit is another release's or missing, and only for apply",
         '[ "$ggst" = other ] || [ "$ggst" = absent ]; then' in fetch
         and fetch.index('= absent ]; then') < fetch.index('if [ "$V3I" = apply ]; then\n      echo "STEP Getting the macOS 27 kit')
-        < fetch.index('"$GGK" get --file "$ggf"') < fetch.index('/bin/bash "$GGS" local --kit "$GGKIT" --confirm')
+        < fetch.index('"$GGK" get --file "$ggf"') < fetch.index('/bin/bash "$GGS" local --kit "$GGKIT" ${GGAI:+--local-ai yes} --confirm')
         and 'Install gets this build\'s kit first' in fetch)
     # Start reports name their kit: the tag is read from the pin beside setup ($HERE was never set, so it was empty).
     arm("setup reads the kit tag for finish from the pin beside it",
@@ -2005,7 +2005,10 @@ echo "$me $mode" >> "@LOG@"
     kc = kc[:kc.index("\n}\n")]
     arm("every kit script is run from the private copy and never from the startup partition: four runs in finish, four in local, and the lay-down and the collections maker (also when finish refreshes the collections) through one helper",
         '"$ROOT/$DRIVER/$inst"' not in script and script.count('/bin/bash "$PAY/$inst"') == 4 and script.count('/bin/bash "$SPAY/$sinst"') == 4
-        and script.count('/bin/bash "$LDIR/$linst"') == 1 and script.count('/bin/bash "$@"') == 1 and script.count("/bin/bash ") == 10
+        and script.count('/bin/bash "$LDIR/$linst"') == 1 and script.count('/bin/bash "$@"') == 1 and script.count("/bin/bash ") == 11
+        # the eleventh: the Maxwell/Pascal copy's installer dry run, from the root-only private folder, after its own check
+        and 'w="$PRIV/legacy"; out="$w/driver"' in script
+        and 0 < script.index('tree_trusted "$out"') < script.index('/bin/bash "$out/$inst" --payload "$out"')
         and script.count('SPAY="$KIT/$sdir"') == 1 and script.count('PAY="$KIT/$ddir"') == 1
         and script.count('KC_LDIR="$KIT/$d"') == 1 and script.count('LDIR="$KIT/$d"') == 2 and kit_runs == 16
         and kc.count('run_kit "$KM"') == 2 and kc.count('KM="$KC_LDIR/make-kernel-collections.sh"') == 1 and "/bin/bash" not in kc
@@ -2015,9 +2018,9 @@ echo "$me $mode" >> "@LOG@"
         script.count('tree_trusted "$KIT" || stop "the private copy of the v3 kit changed') >= 12)
     fin = script[script.index("\nfinish)"):script.index("\nlocal)")]
     order = [fin.index(x) for x in ('"$SPAY/$sinst" --payload "$SPAY" --system "$SYS" --data "$DATA" --esp "$ROOT" --dry-run',
-                                    '"$PAY/$inst" --payload "$PAY" --system "$SYS" --data "$DATA" --esp "$ROOT" --dry-run',
+                                    '"$PAY/$inst" --payload "$PAY" --system "$SYS" --data "$DATA" --esp "$ROOT" ${AIARGS[@]+"${AIARGS[@]}"} --dry-run',
                                     '"$SPAY/$sinst" --payload "$SPAY" --system "$SYS" --data "$DATA" --esp "$ROOT" --apply',
-                                    '"$PAY/$inst" --payload "$PAY" --system "$SYS" --data "$DATA" --esp "$ROOT" --apply')]
+                                    '"$PAY/$inst" --payload "$PAY" --system "$SYS" --data "$DATA" --esp "$ROOT" ${AIARGS[@]+"${AIARGS[@]}"} --apply')]
     arm("in the script both dry runs come before either real run, and the system package before the driver", order == sorted(order), order)
 
 _table = re.search(r'^IDENTITY_TABLE="([^"]*)"$', open(SCRIPT).read(), re.M)

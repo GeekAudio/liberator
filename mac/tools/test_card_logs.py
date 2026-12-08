@@ -109,6 +109,8 @@ with tempfile.TemporaryDirectory(prefix="nullmoth-card-log-tests-") as directory
     start, stop = 'collect_recent_logs() {', 'if [ -n "$COLLECT" ]; then'
     assert source.count(start) == source.count(stop) == 1
     helper = start + source.split(start, 1)[1].split(stop, 1)[0]
+    # collect_recent_logs copies through copy_plain (the link-safe copy): the real one goes with it
+    helper = source[source.index("copy_plain() {"):source.index(start)] + helper
     helper = helper.replace("\nmain() {\n", "\n").replace("\nphase_collect_logs() {\n", "\n")  # the script's main() opens between the helper and the section after it
     volume = tmp / "NO NAME"
     volume.mkdir()

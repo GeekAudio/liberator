@@ -291,6 +291,9 @@ extension App {
     func updateApp() {
         let fail: (String) -> Void = { self.send("appupd", ["state": "error", "why": $0]) }
         guard let l = latestApp else { return fail("check for updates first") }
+        // An older Liberator is signed too: a release page that names one as the latest must not become an install. The page
+        // hides the button for it; this is the check that does not depend on the page.
+        guard App.newer(l.version, than: appVersion) else { return fail(L10n.format("Liberator %@ is not newer than this one (%@)", l.version, appVersion)) }
         let alert = NSAlert()
         alert.messageText = L10n.text("Install the official Liberator update?")
         alert.informativeText = L10n.text("The official update replaces this app with the upstream build, which may not include these Chinese translations.")

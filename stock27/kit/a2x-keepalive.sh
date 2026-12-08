@@ -150,7 +150,7 @@ if [ "$(sysctl -n a2xa.adopt_enable 2>/dev/null)" = "1" ]; then
         say "runtime availability notification failed; pending executables may remain deferred"
     fi
 fi
-CHG=/usr/local/lib/nullmoth/charging-init.dylib
+CHG=/Library/NullMoth/lib/charging-init.dylib   # never /usr/local: Homebrew gives it to the user, and this goes into a root daemon
 CHG_SHA=fb85e81074793f628eb7252a1fbec66059cd5b57cbee093f7f2c31706520959b
 if [ -f "$CHG" ] && [ "$(/usr/bin/shasum -a 256 "$CHG" | awk '{print $1}')" = "$CHG_SHA" ]; then
     if /bin/launchctl print system/com.apple.ospredictiond 2>/dev/null | grep -A3 '"com.apple.OSIntelligence.charging"' | grep -q 'active = 1'; then

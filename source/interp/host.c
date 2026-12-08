@@ -3704,7 +3704,7 @@ static int exe_guest_wanted(const char *path) { return exe_arm64_only(path) || a
 static int map_guest_libcxx(uint64_t *next_slide, int trace) {
     if (g_libcxx_guest || A2X_DBGENV("ARM2X86_NO_GUEST_LIBCXX")) return 0;
     const char *lp = A2X_DBGENV("ARM2X86_GUEST_LIBCXX");
-    if (!lp) lp = "/usr/local/lib/arm2x86/libc++.1.0.dylib";
+    if (!lp) lp = "/Library/NullMoth/lib/arm2x86/libc++.1.0.dylib";   /* root-only: it is mapped into every hosted process */
     struct stat ls;
     if (stat(lp, &ls)) {
         fprintf(stderr, "[host] guest libc++ %s not found — libc++ stays NATIVE and std::string crossing it is "
@@ -5390,6 +5390,7 @@ static void a2x_early_bootstrap(void) {
  * programmable blending, the desktop widget host (NotificationCenter) draws its widgets with block-shaped garbage on
  * the GPU renderer and correctly with "NotificationCenter RB_DISABLE_GPU=1", while the menu bar and Dock need the GPU
  * renderer to draw at all. A missing or unreadable file changes nothing. */
+#include "a2x_setid.h"
 static void a2x_guest_env(const char *guest) {
     /* Graphics without framebuffer read: the drawing library's GPU renderer draws blocks there, its CPU renderer is
        right. The installer marks such a machine with this file; a line in the env file below still decides for one
@@ -5405,6 +5406,8 @@ static void a2x_guest_env(const char *guest) {
         char *eq = strchr(kv, '=');
         if (!eq || eq == kv) continue;
         *eq = 0;
+        /* a set-id program gets no host knob from here either: the set-id guard dropped them before this runs */
+        if (a2x_setid_process() && a2x_setid_dropped(kv)) continue;
         setenv(kv, eq + 1, 1);
     }
     fclose(f);
@@ -5453,7 +5456,32 @@ static int a2x_one_exec(int *argcp, char ***argvp) {
     return 1;
 }
 
+#include "a2x_setid.h"
+/* Set-id launch (a2x_setid.h): the caller chooses nothing. Every knob goes, A2X_GUEST and A2X_ARGV_SHIFT with them,
+   and the guest is the kernel's argv[1] ([interpreter, program, args...], built by the exec hook), which must be a
+   root-owned program in root-owned folders and the set-id program itself. From its resolved path the guard sets what
+   the early-start library sets for a guest the kernel started here, so the guest runs in this process: a second exec
+   into another host would be set-id again with nothing it may trust but its own argv, which no longer names the guest.
+   WAS: the guest came from the caller's A2X_GUEST whenever it was set, and any root-owned file passed, so
+   `A2X_GUEST=/bin/bash A2X_ARGV_SHIFT=1 sudo` ran a root shell. */
+static void a2x_setid_guard(int argc, char **argv) {
+    static char rp[PATH_MAX];
+    if (!a2x_setid_process()) return;
+    if (!a2x_setid_choose_guest(argc, argv, rp)) {
+        fprintf(stderr, "a2xhost: refusing to run set-id %s: not the set-id program, or not a root-owned file in root-owned folders\n",
+                argc >= 2 && argv[1] ? argv[1] : "(none)");
+        _exit(126);
+    }
+    argv[1] = rp;
+    if (setenv("CFProcessPath", rp, 1) != 0 || setenv("A2X_GUEST", rp, 1) != 0 || setenv("A2X_ARGV_SHIFT", "1", 1) != 0) {
+        fprintf(stderr, "a2xhost: setenv failed: %s\n", strerror(errno)); _exit(4);
+    }
+    *_NSGetArgc() = argc - 1;                           /* CoreFoundation/Foundation snapshot these */
+    *_NSGetArgv() = argv + 1;
+}
+
 int main(int argc, char **argv, char **envp) {
+    a2x_setid_guard(argc, argv);
     a2x_early_bootstrap();
     a2x_one_exec(&argc, &argv);
     /* The early-start library set this process up for a guest the kernel started here directly. It moved the

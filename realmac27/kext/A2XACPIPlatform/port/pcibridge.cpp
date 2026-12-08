@@ -14,6 +14,7 @@
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/pci/IOPCIBridge.h>
+#include <IOKit/IOUserClient.h>
 #include <IOKit/acpi/IOACPIPlatformDevice.h>
 #include <architecture/i386/pio.h>
 extern "C" boolean_t PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_arg);
@@ -23,6 +24,10 @@ extern "C" {
 }
 #include "confollow.h"
 
+// The IOKit PCI family is the PCI interface a kernel extension has. The SDK's "Use PCIDriverKit" deprecation
+// names a user-space framework a kext cannot use, so it is silenced for this PCI code only.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 // IOPCIFamily 27 keeps the shared host-bridge data in IOPCIHostBridge (probe sets it, configure
 // publishes it to reserved->hostBridgeData) and IOPCIBridge::configOp dereferences it.
 // The class is exported but not in the SDK header; it adds no virtuals and is 0xb8 bytes.
@@ -38,6 +43,7 @@ public:
     virtual void free(void) override;
     virtual bool configure(IOService *provider) override;
 };
+#pragma clang diagnostic pop
 static_assert(sizeof(IOPCIHostBridge) == 0xb8, "IOPCIHostBridge size in IOPCIFamily 27");
 
 class A2XACPIPCI : public IOPCIHostBridge
@@ -256,7 +262,7 @@ void A2XACPIPCI::hideBridgeFromConfigurator(void)
             static char tree[6144]; int o = 0;
             UInt32 bn = rawRead32(s, 0x18);
             UInt32 sec = (bn >> 8) & 0xff, sub = (bn >> 16) & 0xff;
-            o += snprintf(tree + o, sizeof tree - o, "%x:%x.%x bus %02x-%02x;", bus, dev, fn, sec, sub);
+            o += snprintf(tree + o, sizeof tree - (size_t)o, "%x:%x.%x bus %02x-%02x;", bus, dev, fn, sec, sub);
             for (UInt32 b = sec; b && b <= sub && b <= fBusMax && o < (int)sizeof tree - 160; b++)
                 for (UInt32 d = 0; d < 32 && o < (int)sizeof tree - 160; d++)
                     for (UInt32 f = 0; f < 8 && o < (int)sizeof tree - 160; f++) {
@@ -264,14 +270,14 @@ void A2XACPIPCI::hideBridgeFromConfigurator(void)
                         UInt32 tid = rawRead32(t, 0x00);
                         if ((tid & 0xffff) == 0xffff) { if (f == 0) break; continue; }
                         UInt32 th = rawRead32(t, 0x0c), tc = rawRead32(t, 0x08);
-                        o += snprintf(tree + o, sizeof tree - o, " %x:%x.%x %04x:%04x c%06x h%02x", b, d, f,
+                        o += snprintf(tree + o, sizeof tree - (size_t)o, " %x:%x.%x %04x:%04x c%06x h%02x", b, d, f,
                                       tid & 0xffff, tid >> 16, tc >> 8, (th >> 16) & 0xff);
                         if (((th >> 16) & 0x7f) == 1) {
                             UInt32 tb = rawRead32(t, 0x18);
-                            o += snprintf(tree + o, sizeof tree - o, " b%02x-%02x-%02x m%08x p%08x", tb & 0xff,
+                            o += snprintf(tree + o, sizeof tree - (size_t)o, " b%02x-%02x-%02x m%08x p%08x", tb & 0xff,
                                           (tb >> 8) & 0xff, (tb >> 16) & 0xff, rawRead32(t, 0x20), rawRead32(t, 0x24));
-                        } else o += snprintf(tree + o, sizeof tree - o, " bar0 %08x", rawRead32(t, 0x10));
-                        o += snprintf(tree + o, sizeof tree - o, ";");
+                        } else o += snprintf(tree + o, sizeof tree - (size_t)o, " bar0 %08x", rawRead32(t, 0x10));
+                        o += snprintf(tree + o, sizeof tree - (size_t)o, ";");
                         if (f == 0 && !((th >> 16) & 0x80)) break;
                     }
             setProperty("a2x-hidden-tree", tree);
@@ -619,6 +625,10 @@ UInt32 A2XACPIPCI::heldFix(IOPCIAddressSpace space, UInt8 dword, UInt32 v) const
     return dword == 0x00 ? ((v & 0xffff) | 0xfffe0000u) : (0xff000000u | (v & 0xff));
 }
 
+// The IOKit PCI family is the PCI interface a kernel extension has. The SDK's "Use PCIDriverKit" deprecation
+// names a user-space framework a kext cannot use, so it is silenced for this PCI code only.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 IOReturn A2XACPIPCI::releaseHold(UInt32 key)
 {
     key = 0x80000000u | (key & 0xff1f07);
@@ -649,11 +659,16 @@ IOReturn A2XACPIPCI::releaseHold(UInt32 key)
     found->release();
     return kIOReturnSuccess;
 }
+#pragma clang diagnostic pop
 
 IOReturn A2XACPIPCI::setProperties(OSObject *properties)
 {
     OSDictionary *d = OSDynamicCast(OSDictionary, properties);
     OSNumber *n = d ? OSDynamicCast(OSNumber, d->getObject("a2x-release")) : NULL;
+    // Any process can send setProperties to a registry entry (IORegistryEntrySetCFProperties), so starting drivers on a
+    // function held back by an a2x_pcihold boot-arg is for administrators only.
+    if (n && IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess)
+        return kIOReturnNotPrivileged;
     if (n) return releaseHold(n->unsigned32BitValue());
     return IOPCIHostBridge::setProperties(properties);
 }

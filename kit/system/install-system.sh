@@ -55,7 +55,8 @@ run() { if [ "$MODE" = "--apply" ]; then "$@"; else echo "  would run: $*"; fi; 
 # first install, for uninstall; these are the ones each later install replaced). The folder is named at the end.
 RUNBK=$(r /Library/NullMoth/backups)/system-$(date +%Y%m%d-%H%M%S); RUNBK_USED=0
 backup_current() { local dst=$1 src=$2 rel; [ -f "$dst" ] && [ ! -L "$dst" ] || return 0; cmp -s "$dst" "$src" && return 0
-  rel=${dst#"$SYS"}; rel=${rel#"$DATA"}; mkdir -p "$RUNBK$(dirname "$rel")" && cp -p "$dst" "$RUNBK$rel" && RUNBK_USED=1; }
+  rel=${dst#"$SYS"}; rel=${rel#"$DATA"}; mkdir -p "$RUNBK$(dirname "$rel")" && chmod 700 "$(dirname "$RUNBK")" "$RUNBK" \
+    && cp -p "$dst" "$RUNBK$rel" && RUNBK_USED=1; }   # root-only folder: replaced programs keep their set-id bits
 place() { local mode=$1 src=$2 dst=$3
   if [ "$MODE" != "--apply" ]; then echo "  would place: $dst"; return 0; fi
   backup_current "$dst" "$src" || die "could not keep a copy of $dst before replacing it"
@@ -109,7 +110,8 @@ if [ "$MODE" = "--uninstall" ]; then
     [ -f "$(r "$f")" ] && { [ -z "$SYS" ] && launchctl bootout system "$f" 2>/dev/null; rm -f "$(r "$f")"; }
   done
   rm -rf "$(r /Library/NullMoth/cacheset)" "$(r /Library/NullMoth/cacheset.stamp)"
-  rm -rf "$(r /usr/libexec/a2x)" "$(r /Library/NullMoth/bringup)" "$(r /usr/local/libexec/a2x-keepalive.sh)" "$(r /usr/local/lib/arm2x86)"
+  rm -rf "$(r /usr/libexec/a2x)" "$(r /Library/NullMoth/bringup)" "$(r /usr/local/libexec/a2x-keepalive.sh)" "$(r /usr/local/libexec/a2x-userapps.sh)" "$(r /usr/local/lib/arm2x86)"
+  rm -rf "$(r /Library/NullMoth/libexec)" "$(r /Library/NullMoth/lib/charging-init.dylib)" "$(r /usr/local/lib/nullmoth/charging-init.dylib)"
   if [ -f "$STATE/added.list" ]; then
     while IFS= read -r p; do [ -n "$p" ] || continue; [ -e "$ORIG$p" ] || rm -f "$(r "$p")"; done < "$STATE/added.list"
     rm -f "$STATE/added.list"
@@ -137,7 +139,8 @@ if mount | grep -F " on $SYSMNT (" | grep -q 'read-only'; then
   if [ "$MODE" = "--apply" ]; then /sbin/mount -uw "$SYSMNT" 2>/dev/null; mount | grep -F " on $SYSMNT (" | grep -q 'read-only' && die "the system volume is read-only and could not be made writable"; say "system volume remounted writable"
   else echo "  the system volume is read-only: --apply will remount it writable"; fi
 fi
-[ "$MODE" = "--apply" ] && { mkdir -p "$ORIG" || die "cannot create $STATE"; chmod 755 "$STATE"; }
+[ "$MODE" = "--apply" ] && { mkdir -p "$ORIG" || die "cannot create $STATE"; chmod 755 "$STATE"; chmod 700 "$ORIG"
+  [ -d "$(dirname "$RUNBK")" ] && chmod 700 "$(dirname "$RUNBK")"; } # root only: a kept original keeps its set-id bit, and an old set-id copy must not stay runnable after Apple patches the one in place
 
 echo "== 2. the interpreter in /usr/libexec/a2x"
 SIGNED=$(mktemp "$NM_WORK/host.XXXXXX")
@@ -173,8 +176,12 @@ place 755 "$HERE/a2x/a2xroute" "$(r /usr/libexec/a2x/a2xroute)"
 place 755 "$HERE/a2x/mkroute.sh" "$(r /usr/libexec/a2x/mkroute.sh)"
 place 755 "$HERE/a2x/a2xhost-mac.unsigned" "$(r /usr/libexec/a2x/a2xhost-mac.unsigned)"
 place 755 "$HERE/a2x/a2xhost-cat.unsigned" "$(r /usr/libexec/a2x/a2xhost-cat.unsigned)"
-run mkdir -p "$(r /usr/local/lib/arm2x86)"
-place 755 "$HERE/a2x/libc++.1.0.dylib" "$(r /usr/local/lib/arm2x86/libc++.1.0.dylib)"
+# the arm64 libc++ every hosted process maps: root-owned (it was in /usr/local/lib/arm2x86, which Homebrew gives the user)
+run mkdir -p "$(r /Library/NullMoth/lib/arm2x86)"
+run chown root:wheel "$(r /Library/NullMoth)" "$(r /Library/NullMoth/lib)" "$(r /Library/NullMoth/lib/arm2x86)"
+run chmod 755 "$(r /Library/NullMoth)" "$(r /Library/NullMoth/lib)" "$(r /Library/NullMoth/lib/arm2x86)"
+place 755 "$HERE/a2x/libc++.1.0.dylib" "$(r /Library/NullMoth/lib/arm2x86/libc++.1.0.dylib)"
+run rm -rf "$(r /usr/local/lib/arm2x86)"
 
 place 755 "$HERE/a2x/libcsfill.dylib" "$(r /usr/libexec/a2x/libcsfill.dylib)"
 # Find My: the builder of arm64 library copies, its list, and the start-up step that runs it (a2x-keepalive.sh)
@@ -197,7 +204,10 @@ fi
 done
 
 echo "== 3. boot-time bring-up"
-run mkdir -p "$(r /Library/NullMoth/bringup)" "$(r /usr/local/libexec)" "$(r /Library/LaunchDaemons)"
+# The two root jobs' scripts and the library put into a root daemon live under /Library/NullMoth, never /usr/local:
+# Intel Homebrew (and 1401's own "Set up Homebrew") gives /usr/local/lib and often /usr/local itself to the user, who
+# could then rename a folder and put their own script or library at the path a root job runs or loads.
+run mkdir -p "$(r /Library/NullMoth/bringup)" "$(r /Library/NullMoth/libexec)" "$(r /Library/LaunchDaemons)"
 # Interpreter stop reports: any process adds one, nothing but root reads, replaces or deletes. Root-owned, sticky,
 # write+search for everyone (1733) - never the world-writable 1777 an earlier build left behind.
 # /var/tmp is writable by everyone: a link or a file someone else put at this name is refused, never followed.
@@ -219,9 +229,11 @@ for f in nvload.sh ws-gate.sh lw-gate.sh cryptex-place.sh start-report.sh spotli
   place 755 "$HERE/bringup/$f" "$(r "/Library/NullMoth/bringup/$f")"
 done
 [ -f "$HERE/libexec/a2x-keepalive.sh" ] || die "kit has no libexec/a2x-keepalive.sh"
-place 755 "$HERE/libexec/a2x-keepalive.sh" "$(r /usr/local/libexec/a2x-keepalive.sh)"
+place 755 "$HERE/libexec/a2x-keepalive.sh" "$(r /Library/NullMoth/libexec/a2x-keepalive.sh)"
 [ -f "$HERE/libexec/a2x-userapps.sh" ] || die "kit has no libexec/a2x-userapps.sh"
-place 755 "$HERE/libexec/a2x-userapps.sh" "$(r /usr/local/libexec/a2x-userapps.sh)"
+place 755 "$HERE/libexec/a2x-userapps.sh" "$(r /Library/NullMoth/libexec/a2x-userapps.sh)"
+# copies an earlier kit ran from /usr/local are taken away (the jobs above name the new place)
+run rm -f "$(r /usr/local/libexec/a2x-keepalive.sh)" "$(r /usr/local/libexec/a2x-userapps.sh)"
 for p in com.nullmoth.a2xarm.plist com.nullmoth.a2xuserapps.plist com.nullmoth.bringup.auxload.plist com.nullmoth.keepdisplayawake.boot.plist com.nullmoth.startreport.plist com.nullmoth.spotlightown.plist; do
   [ -f "$HERE/daemons/$p" ] || die "kit has no $p"
   /usr/bin/plutil -lint "$HERE/daemons/$p" >/dev/null || die "$p does not parse"
@@ -271,10 +283,15 @@ CHG="$HERE/lib/charging-init.dylib"
 chgsum=$(/usr/bin/shasum -a 256 "$CHG" | awk '{print $1}')
 [ ${#chgsum} = 64 ] || die "could not take the checksum of lib/charging-init.dylib"
 [ "$(sed -n 's/^CHG_SHA=//p' "$HERE/libexec/a2x-keepalive.sh")" = "$chgsum" ] || die "libexec/a2x-keepalive.sh names another checksum than lib/charging-init.dylib has ($chgsum); the start-up script would not use it"
-add 755 "$CHG" /usr/local/lib/nullmoth/charging-init.dylib
+add 755 "$CHG" /Library/NullMoth/lib/charging-init.dylib
 if [ "$MODE" = "--apply" ]; then
-  d=$(r /usr/local/lib/nullmoth)
-  chown root:wheel "$d" && chmod 755 "$d" && [ "$(stat -f '%u:%g %Lp' "$d")" = "0:0 755" ] || die "/usr/local/lib/nullmoth is not root:wheel 755"
+  # each folder from /Library down to the library: root-owned and writable by nobody else (it goes into a root daemon)
+  d=$(r /Library/NullMoth/lib)
+  chown root:wheel "$d" && chmod 755 "$d" || die "/Library/NullMoth/lib could not be made root:wheel 755"
+  for x in /Library/NullMoth/lib /Library/NullMoth /Library; do d=$(r "$x")
+    [ ! -L "$d" ] && [ "$(stat -f %u "$d")" = 0 ] && [ $(( 0$(stat -f %Lp "$d") & 022 )) -eq 0 ] || die "$x can be changed by someone other than root"
+  done
+  rm -f "$(r /usr/local/lib/nullmoth/charging-init.dylib)"
 fi
 
 echo "== 3b. the window server and the login window start through the gates"

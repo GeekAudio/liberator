@@ -188,6 +188,7 @@ namespace A1401
             }
             if (page == 2 && !built)
             {
+                ownEfi = false;
                 busy = true; next.Enabled = false; log.Clear();
                 efiDir = Path.Combine(Engine.Work, "efi");
                 var rep = Path.Combine(scanDir, "Report.json"); var acpi = Path.Combine(scanDir, "ACPI");
@@ -272,7 +273,7 @@ namespace A1401
                 // plug the stick in here, after the build, and erasing it deletes that log. WAS: AMD PCs that stopped in
                 // boot.efi were rebuilt with the same settings every time, because their log never reached the build.
                 var picked = d.Letters.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries).Select(l => l + "\\").ToList();
-                if (StickBootLogs(picked).Any(f => !buildLogFiles.Contains(f)))
+                if (!ownEfi && StickBootLogs(picked).Any(f => !buildLogFiles.Contains(f)))
                 {
                     stickRoots.Clear(); stickRoots.AddRange(picked);
                     Say(Loc.T("This stick holds the log of a start that did not finish. Building again with it before the stick is erased."));

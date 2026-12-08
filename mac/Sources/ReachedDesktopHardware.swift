@@ -65,10 +65,14 @@ extension ReachedDesktop {
 
     static func audioHardwareLine() -> String {
         audioHardwareLine(pci: sh("/usr/sbin/ioreg", ["-r", "-c", "IOPCIDevice", "-d", "1", "-a"]),
-                          codecs: sh("/usr/sbin/ioreg", ["-r", "-c", "IOHDACodecDevice", "-d", "1", "-a"]))
+                          codecs: sh("/usr/sbin/ioreg", ["-r", "-c", "IOHDACodecDevice", "-d", "1", "-a"]),
+                          nmx: sh("/usr/sbin/ioreg", ["-r", "-c", "NMXAudioDevice", "-d", "1", "-a"]))
     }
 
-    static func audioHardwareLine(pci: String, codecs: String) -> String {
+    /// Codecs are counted from Apple's HDA (IOHDACodecDevice) and from NullMoth's NMXAudio, which publishes one
+    /// NMXAudioDevice per codec output ("NMXAudioDevice:NVIDIA (0x00ad) (HDMI/DP 8ch)") and no IOHDACodecDevice. Counting
+    /// only Apple's made 10,546 3.x reports with working NVIDIA HDMI audio read "codecs none attached".
+    static func audioHardwareLine(pci: String, codecs: String, nmx: String = "") -> String {
         func plist(_ s: String) -> [[String: Any]]? {
             guard !s.isEmpty, let d = s.data(using: .utf8) else { return nil }
             return (try? PropertyListSerialization.propertyList(from: d, format: nil)) as? [[String: Any]]
@@ -87,7 +91,7 @@ extension ReachedDesktop {
         }
         // UNVERIFIED on hardware: the registry key that carries a codec's subsystem id. The first present of these is read;
         // when none is, only the vendor:device id is printed, as before.
-        let cod = (plist(codecs) ?? []).compactMap { c -> String? in
+        var cod = (plist(codecs) ?? []).compactMap { c -> String? in
             guard let v = le(c["IOHDACodecVendorID"]) else { return nil }
             var id = String(format: "%04X:%04X", v >> 16, v & 0xffff)
             if let sub = ["IOHDACodecSubsystemID", "IOHDACodecSubsystemId", "IOHDASubsystemID"].lazy.compactMap({ le(c[$0]) }).first {
@@ -95,6 +99,15 @@ extension ReachedDesktop {
             }
             return id
         }
+        // NMXAudio: "NMXAudioDevice:<codec> (<output>)" -> "NMXAudio <codec>", counted per output
+        var nmxCount: [String: Int] = [:]
+        for d in plist(nmx) ?? [] {
+            guard let m = d["IOAudioDeviceModelID"] as? String, m.hasPrefix("NMXAudioDevice:") else { continue }
+            var name = String(m.dropFirst("NMXAudioDevice:".count))
+            if let r = name.range(of: " (", options: .backwards), name.hasSuffix(")") { name = String(name[..<r.lowerBound]) }
+            nmxCount["NMXAudio " + name, default: 0] += 1
+        }
+        cod += nmxCount.map { $0.value > 1 ? "\($0.key) x\($0.value)" : $0.key }
         // Audio functions that are not HD Audio controllers (class 0x0401: the DSP / Smart Sound function of a PC whose BIOS
         // runs the audio in DSP mode). Listed with their class so "hidden HDA" is told from "no audio hardware".
         let dsp = devs.filter { (le($0["class-code"]) ?? 0) >> 8 == 0x0401 }.map { d in

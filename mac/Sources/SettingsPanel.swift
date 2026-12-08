@@ -20,6 +20,7 @@ final class SettingsPanel: NSObject, WKScriptMessageHandler {
         return true
     }
 
+    private var lock: WebLock?
     private init(_ c: DriverSettings.Catalog) { catalog = c }
 
     private func open(_ res: URL) {
@@ -27,6 +28,7 @@ final class SettingsPanel: NSObject, WKScriptMessageHandler {
         cfg.userContentController.addUserScript(WKUserScript(
             source: L10n.webScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let w = WKWebView(frame: .zero, configuration: cfg)
+        lock = WebLock(root: res); w.navigationDelegate = lock   // only the bundled page, see WebLock
         let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 720), styleMask: [.titled, .closable, .miniaturizable, .resizable],
                            backing: .buffered, defer: false)
         win.title = L10n.text("Driver settings"); win.contentView = w; win.isReleasedWhenClosed = false; win.center()
@@ -86,7 +88,7 @@ final class SettingsPanel: NSObject, WKScriptMessageHandler {
 
     // MARK: messages from the page
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
-        guard let b = m.body as? [String: Any], let act = b["act"] as? String else { return }
+        guard lock?.trusted(m) == true, let b = m.body as? [String: Any], let act = b["act"] as? String else { return }
         switch act {
         case "load":
             DispatchQueue.global().async { let g = GpuFacts.read(); self.reply("load", self.loadPayload(gpus: g)) }

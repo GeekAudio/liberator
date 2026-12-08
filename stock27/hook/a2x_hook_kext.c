@@ -237,7 +237,7 @@ a2x_verify(void)
 		const uint8_t *p = a2x_rt(A2X_VMADDR_RESUME_OK);
 		int32_t displacement;
 		memcpy(&displacement, p + 3, sizeof(displacement));
-		uintptr_t target = (uintptr_t)(p + 7) + (intptr_t)displacement;
+		uintptr_t target = (uintptr_t)(p + 7) + (uintptr_t)(intptr_t)displacement;
 		if (p[0] != 0x48 || p[1] != 0x8d || p[2] != 0x05 ||
 		    target != (uintptr_t)&__stack_chk_guard) {
 			A2X_LOG("REFUSING: resume epilogue does not reference the resolved stack cookie");

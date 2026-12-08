@@ -68,15 +68,18 @@ class Renumbered(unittest.TestCase):
 
     def number(self, ps_out):
         with patch.object(usbwriter.platform, "system", return_value="Windows"), \
-             patch.object(usbwriter, "_ps", return_value=ps_out):
+             patch.object(usbwriter, "_ps", return_value=ps_out), patch.object(usbwriter.time, "sleep"):
             return usbwriter.current_number(self.DISK)
 
     def test_a_new_number_is_followed(self):
         self.assertEqual(self.number("NUMBER=5\n"), 5)
 
-    def test_when_nothing_identifies_the_stick_the_picked_number_stays(self):
-        self.assertEqual(self.number(""), 3)
-        self.assertEqual(self.number("NUMBER=\n"), 3)
+    def test_when_nothing_identifies_the_stick_the_write_stops(self):
+        # the picked number may name another disk after a renumbering: it is never erased unchecked
+        # (tests/test_usb_disk_renumbered.py holds the arms that fail on the old guessing writer)
+        for out in ("", "NUMBER=\n"):
+            with self.assertRaises(usbwriter.UsbError):
+                self.number(out)
 
     def test_off_windows_the_number_is_unchanged(self):
         with patch.object(usbwriter.platform, "system", return_value="Linux"):

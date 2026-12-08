@@ -34,6 +34,10 @@
 # usage: nullmoth-golden-gate.sh <step> --root <mounted startup partition> --kit <v3 kit> [--confirm] [--kit-model]
 # --kit-model (stage): keep the model the kit sets instead of the model for this kind of machine; the second attempt
 # when macOS 27 does not start with that model.
+# --legacy-nvidia: the user asked for the experimental Maxwell/Pascal driver. A machine whose only NVIDIA cards are
+# Maxwell or Pascal (device id 1340-1d7f) then passes preflight and stages as an NVIDIA machine when the kit's driver
+# package carries the Maxwell/Pascal collection, and the driver installer gets GG_LEGACY_NVIDIA=1. Never chosen by
+# detection alone. Setup's --gg-legacy-nvidia passes it in the environment.
 # test-hook-begin
 # In this source only, and removed from the copy the app carries (build.sh, tools/strip_test_hooks.py): options
 # that replace what the script would measure on this Mac, so the tests can stand in for another PC.
@@ -51,6 +55,8 @@
 # runs add --dry-run and the real runs add --apply: an installer changes nothing unless it is told to. Order: system
 # dry run, driver dry run, system, driver. A dry run must not need the other package installed. Finish refuses when
 # either package is missing.
+# --local-ai yes (the user's answer to the app's question) adds --local-ai to both driver runs, and only for the NVIDIA
+# driver package: it stages Local AI, which the user installs for their account on macOS 27 after the restart.
 # The local step runs the same four in the same order with --payload alone: an installer given no --system and
 # --data works on the macOS it is started from, and macOS 27 cannot open the startup partition.
 set -u
@@ -91,6 +97,7 @@ STEP=${1:-}; [ $# -gt 0 ] && shift
 ROOT=""; KIT=""; CONFIRM=0; DRVOFF=""; DRVON=""; MAJOR=""; GPUS=""; GPUS_GIVEN=0; GPUS_ARG=0; DISK_GB=""; DEVIDS=""; DEVIDS_GIVEN=0; ESPFREE=""; ESPBACKUP_GIVEN=""
 PCITREE=""; DISPLAYS=""; DISPLAYS_GIVEN=0; APPLEIDS=""; APPLEIDS_GIVEN=0
 ACCELTREE=""                            # a saved device tree, in place of reading this machine's (tests)
+DRVROOT=""                              # a folder standing for / where driver folders are read (tests)
 DISKUTIL=/usr/sbin/diskutil; TOOLS=""
 KITMODEL=0; CPUV=""; LAPTOP=""; ACCOUNT=""
 # --startlog yes: the startup log. The macOS 27 startup files get the boot arguments that make a failed start say why (the
@@ -98,16 +105,21 @@ KITMODEL=0; CPUV=""; LAPTOP=""; ACCOUNT=""
 # for, and made again without it on the next stage or refresh. Never the take-the-screen argument a Mac froze on.
 STARTLOG=""; STARTLOG_ARGS="-v debug=0x104"
 REPORT=""; KITTAG=""   # --report yes|no: the owner's answer about start reports from macOS 27; --kit-tag: the kit's release
+LOCALAI=""; AIARGS=()  # --local-ai yes|no: the user's answer about Local AI on macOS 27 (only the exact word yes asks)
 # Every step's lines also go to one log on this macOS: a step that stopped can be read afterwards, Send logs takes
 # it, and the app shows its last line while a long step runs. Kept under 1 MB: past that the older half is dropped.
 STEPLOG=/Library/NullMoth/golden-gate/steps.log
 MODELGIVEN=""; HYBRID=0
+# the Maxwell/Pascal choice: --legacy-nvidia, or GG_LEGACY_NVIDIA=1 from setup (--gg-legacy-nvidia)
+LEGNV=0; [ "${GG_LEGACY_NVIDIA:-}" = 1 ] && LEGNV=1
 while [ $# -gt 0 ]; do case "$1" in
   --root) ROOT=${2:-}; shift;; --kit) KIT=${2:-}; shift;; --confirm) CONFIRM=1;; --kit-model) KITMODEL=1;;
   --bring-account) ACCOUNT=${2:-}; shift;; --size-gb) SIZE_GB=${2:-}; shift;;
   --report) REPORT=${2:-}; shift;; --startlog) STARTLOG=${2:-}; shift;; --kit-tag) KITTAG=${2:-}; shift;;
+  --local-ai) LOCALAI=${2:-}; shift;;
   --off) DRVOFF=${2:-}; shift;; --on) DRVON=${2:-}; shift;;
   --hybrid-igpu) HYBRID=1;;   # opt-in only (B7B-10): see not_for_this. Nothing detects a hybrid laptop and turns this on.
+  --legacy-nvidia) LEGNV=1;;  # opt-in only: the experimental Maxwell/Pascal driver (see the usage above)
   # test-hook-begin
   --macos-major) MAJOR=${2:-}; shift;; --gpu-id) GPUS="$GPUS ${2:-}"; GPUS_GIVEN=1; GPUS_ARG=1; shift;; --pci-tree) PCITREE=${2:-}; shift;; --accel-tree) ACCELTREE=${2:-}; shift;;
   --disk-free-gb) DISK_GB=${2:-}; shift;; --esp-free-kb) ESPFREE=${2:-}; shift;; --esp-backup) ESPBACKUP_GIVEN=${2:-}; shift;; --device-id) DEVIDS="$DEVIDS ${2:-}"; DEVIDS_GIVEN=1; shift;;
@@ -397,6 +409,65 @@ nvidia_ids() {   # device IDs of the NVIDIA cards on the PCI bus, upper-case
     /"device-id" = </ { s = $0; sub(/.*</, "", s); sub(/>.*/, "", s); d = s }
     END { flush() }'
 }
+# >>> common.sh legacynv
+# legacynv_pick <asked for: 1 or anything else> <NVIDIA device ids, four hex digits each...>: prints "legacy", or
+# "standard: <why>". The Maxwell/Pascal collection is chosen only when the user asked for it, a Maxwell or Pascal card is
+# present (device id 1340-1d7f, the bridge's own range), and no card the standard driver takes (1e00 and up) is in the
+# machine too: the two resource managers are never put together. Kepler (below 1340) and Volta (1d80-1dff) never count.
+legacynv_pick() {
+  local opt=$1 id n lg="" std=""; shift
+  for id in "$@"; do
+    printf '%s' "$id" | grep -Eq '^[0-9A-Fa-f]{4}$' || continue
+    n=$((16#$id))
+    if [ "$n" -ge $((16#1340)) ] && [ "$n" -lt $((16#1d80)) ]; then lg=${lg:-$id}
+    elif [ "$n" -ge $((16#1e00)) ]; then std=${std:-$id}; fi
+  done
+  if [ -z "$lg" ]; then echo "standard: no Maxwell or Pascal card"
+  elif [ "$opt" != 1 ]; then echo "standard: the Maxwell/Pascal card $lg is here and its experimental driver was not asked for"
+  elif [ -n "$std" ]; then echo "standard: the card $std that the standard driver takes is in this machine too, and the Maxwell/Pascal driver is never combined with it"
+  else echo legacy; fi
+}
+# legacynv_ids: the device ids of the NVIDIA cards on the PCI bus, upper-case, one per line
+legacynv_ids() {
+  ioreg -c IOPCIDevice -r -d 1 -l -w 0 2>/dev/null | awk '
+    function flush() { if (v == "de100000" && d != "") print toupper(substr(d, 3, 2) substr(d, 1, 2)); v = ""; d = "" }
+    /\+-o / { flush() }
+    /"vendor-id" = </ { s = $0; sub(/.*</, "", s); sub(/>.*/, "", s); v = s }
+    /"device-id" = </ { s = $0; sub(/.*</, "", s); sub(/>.*/, "", s); d = s }
+    END { flush() }'
+}
+# <<< common.sh legacynv
+# legacy_wanted: the user asked for the Maxwell/Pascal driver and this machine is one it is for (GPUS read first)
+legacy_wanted() { [ "$LEGNV" = 1 ] && [ "$(legacynv_pick 1 $GPUS)" = legacy ]; }
+# legacy_in_kit: the kit's NVIDIA driver package carries the Maxwell/Pascal collection ready made (MANIFEST-legacy and
+# payload-legacy), or the bridge and the maker that build it on this machine (legacy/NVRMLegacy.kext, legacy-27.sh)
+legacy_in_kit() { local d; d=$(kv driver.dir) || return 1; case "$d" in ''|*/*|.*) return 1;; esac
+  { [ -f "$KIT/$d/MANIFEST-legacy" ] && [ -d "$KIT/$d/payload-legacy" ]; } \
+    || { [ -d "$KIT/$d/legacy/NVRMLegacy.kext" ] && [ -f "$KIT/$d/legacy-27.sh" ] && [ ! -L "$KIT/$d/legacy-27.sh" ]; }; }
+# legacy_prepare (finish, from macOS 26, after the macOS 27 kernel collections are this kit's): when the Maxwell/Pascal
+# driver was asked for and this machine is one it is for, the package's maker downloads NVIDIA's web driver (checked
+# against its pin), sets its OS lock to the macOS 27 build and links the collection with this macOS's kmutil, into a
+# private copy of the driver package; the driver installer then runs from that copy (PAY), after a dry run of it
+# passed. Any failure is one line and the standard driver is installed instead: GG_LEGACY_NVIDIA is taken back and the
+# driver installer runs from the kit's own package, so macOS 27 never starts without a display driver.
+legacy_off() { note "Maxwell/Pascal driver: $1. The standard driver is installed instead"; unset GG_LEGACY_NVIDIA; LEGNV=0; }
+legacy_prepare() {
+  local w out
+  [ "$LEGNV" = 1 ] && [ "$dkey" = driver ] || return 0
+  [ $GPUS_GIVEN = 1 ] || GPUS=$(nvidia_ids)
+  legacy_wanted || { legacy_off "this machine is not one it is for ($(legacynv_pick 1 $GPUS | sed 's/^standard: //'))"; return 0; }
+  if [ -f "$PAY/MANIFEST-legacy" ] && [ -d "$PAY/payload-legacy" ]; then ok "the kit carries the Maxwell/Pascal collection"; return 0; fi
+  [ -f "$PAY/legacy-27.sh" ] && [ ! -L "$PAY/legacy-27.sh" ] && [ -d "$PAY/legacy/NVRMLegacy.kext" ] || { legacy_off "this kit carries no Maxwell/Pascal bridge"; return 0; }
+  step "Making the Maxwell/Pascal collection for macOS 27 (downloads NVIDIA's web driver from NVIDIA, 64 MB)"
+  w="$PRIV/legacy"; out="$w/driver"
+  { rm -rf "$w" && mkdir -m 700 "$w"; } || { legacy_off "no private work folder"; return 0; }
+  run_kit "$PAY/legacy-27.sh" --payload "$PAY" --system "$SYS" --out "$out"
+  [ "$RC" = 0 ] && [ -f "$out/MANIFEST-legacy" ] && tree_trusted "$out" || { legacy_off "the collection could not be made"; rm -rf "$w"; return 0; }
+  GG_EFIKIND=$(is_mac_efi && echo mac || echo pc) /bin/bash "$out/$inst" --payload "$out" --system "$SYS" --data "$DATA" --esp "$ROOT" --dry-run >/dev/null 2>&1 \
+    || { legacy_off "the driver installer refused the collection that was made"; rm -rf "$w"; return 0; }
+  PAY=$out
+  ok "the Maxwell/Pascal collection is made; the driver is installed with it"
+}
 # Graphics other than NVIDIA. macOS 27 has no Intel-side graphics drivers of its own, so each chip needs a package
 # in the kit, and there are two kinds: chips Apple's own drivers in this macOS run (every real Intel Mac that starts
 # macOS 26 without added drivers, and the Radeon cards Apple shipped), and chips 1401's test drivers run on a PC
@@ -433,9 +504,13 @@ apple_graphics_ids() {  # VVVV:DDDD of every AMD, Intel and older NVIDIA chip a 
   # Older NVIDIA chips (Kepler: iMac14,x, MacBookPro11,3) run on Tahoe only through the NVIDIA kexts OpenCore Legacy
   # Patcher's root patch puts back (GeForce*, NVDA*); without them in this list such a Mac had no graphics path at all
   # and was refused, though it is a 2013+ Mac like any other.
-  for k in /System/Library/Extensions/AMD*.kext /System/Library/Extensions/AppleIntel*Graphics*.kext \
-           /System/Library/Extensions/GeForce*.kext /System/Library/Extensions/NVDA*.kext \
-           /Library/Extensions/GeForce*.kext /Library/Extensions/NVDA*.kext; do
+  # 1401's Intel HD 4000 / Haswell / Broadwell set (package/inteligpu) puts Apple's macOS 12 accelerators in
+  # /Library/Extensions, not /System: read there too, so a Tahoe that has the set installed but not yet running (no
+  # restart since) still stages on the apple path. accelerated_ids catches it once Tahoe runs it.
+  for k in "$DRVROOT"/System/Library/Extensions/AMD*.kext "$DRVROOT"/System/Library/Extensions/AppleIntel*Graphics*.kext \
+           "$DRVROOT"/System/Library/Extensions/GeForce*.kext "$DRVROOT"/System/Library/Extensions/NVDA*.kext \
+           "$DRVROOT"/Library/Extensions/GeForce*.kext "$DRVROOT"/Library/Extensions/NVDA*.kext \
+           "$DRVROOT"/Library/Extensions/AppleIntel*Graphics*.kext; do
     [ -f "$k/Contents/Info.plist" ] && plutil -p "$k/Contents/Info.plist" 2>/dev/null
   done | grep -oE '0x[0-9A-Fa-f]{4}(1002|8086|10[dD][eE])' | awk '{ print toupper(substr($0, 7, 4) ":" substr($0, 3, 4)) }' | sort -u
 }
@@ -844,11 +919,21 @@ packages_or_stop() {   # the kit's two packages, in its private copy: PAY/inst t
   case "$inst" in ''|*/*|.*) stop "the v3 kit carries no driver package. Nothing was changed";; esac
   PAY="$KIT/$ddir"
   [ -d "$PAY" ] && [ ! -L "$PAY" ] && [ -f "$PAY/$inst" ] && [ ! -L "$PAY/$inst" ] || stop "the v3 kit carries no driver package. Nothing was changed"
+  # the Maxwell/Pascal choice reaches the NVIDIA driver's installer only, through its environment (GG_LEGACY_NVIDIA=1, as
+  # GG_EFIKIND): the other packages' installers never see it
+  if [ "$LEGNV" = 1 ] && [ "$dkey" = driver ]; then export GG_LEGACY_NVIDIA=1; else unset GG_LEGACY_NVIDIA; fi
   sdir=$(kv system.dir); sinst=$(kv system.installer)
   case "$sdir" in ''|*/*|.*) stop "the v3 kit carries no system package. Nothing was changed";; esac
   case "$sinst" in ''|*/*|.*) stop "the v3 kit carries no system package. Nothing was changed";; esac
   SPAY="$KIT/$sdir"
   [ -d "$SPAY" ] && [ ! -L "$SPAY" ] && [ -f "$SPAY/$sinst" ] && [ ! -L "$SPAY/$sinst" ] || stop "the v3 kit carries no system package. Nothing was changed"
+}
+# ai_args: the driver installer's --local-ai when the user asked for Local AI. Only the NVIDIA driver package carries it
+# (it runs on the NVIDIA card); on a PC staged for Apple's or the test graphics drivers it is said once and left out.
+ai_args() {
+  AIARGS=(); [ "$LOCALAI" = yes ] || return 0
+  if [ "$dkey" = driver ]; then AIARGS=(--local-ai)
+  else note "Local AI runs on an NVIDIA card that the driver takes; this PC gets the $dkey package, so Local AI is left out"; fi
 }
 
 # ---- the kit applied to one OC folder: the same changes, in the same order, as p1401/v3_macos27.py apply() ----
@@ -956,6 +1041,9 @@ stage_path() {
   local g d; GFX=""
   [ $GPUS_GIVEN = 1 ] || GPUS=$(nvidia_ids)
   for g in $GPUS; do card_supported "$(upper "$g")" && { GFX=nvidia; return 0; }; done
+  # a Maxwell/Pascal card with its driver asked for is an NVIDIA machine (its Tahoe may run it on NVIDIA's web driver,
+  # which would otherwise read as Apple's own graphics)
+  legacy_wanted && { GFX=nvidia; return 0; }
   if [ $DISPLAYS_GIVEN = 0 ] && [ $GPUS_GIVEN = 0 ]; then DISPLAYS=$(display_ids); fi
   if [ $APPLEIDS_GIVEN = 0 ] && [ $GPUS_GIVEN = 0 ]; then APPLEIDS="$(apple_graphics_ids) $(accelerated_ids)"; fi
   for d in $DISPLAYS; do d=$(upper "$d")
@@ -1508,6 +1596,15 @@ preflight)
   if [ -n "$hit" ]; then check 0 "NVIDIA card $(card_name "$hit") ($hit) is one the driver takes"
     card_tried "$hit" || UNTRIED="macOS 27 has not been run on $(card_name "$hit") yet (so far: $(cards_tried)). This is a beta: it may not start"
     GFX=nvidia
+  elif legacy_wanted; then
+    lg=""; for g in $GPUS; do printf '%s' "$g" | grep -Eq '^[0-9A-Fa-f]{4}$' || continue
+      [ $((16#$g)) -ge $((16#1340)) ] && [ $((16#$g)) -lt $((16#1d80)) ] && { lg=$(upper "$g"); break; }; done
+    if legacy_in_kit; then
+      check 0 "NVIDIA card $lg is a Maxwell or Pascal card: it gets the experimental Maxwell/Pascal driver you asked for"
+      UNTRIED="the Maxwell/Pascal driver for macOS 27 (NVIDIA's own resource manager behind NullMoth's bridge) is experimental and has not been started on a card yet. It may not start, and macOS 27 may start without graphics acceleration"
+      GFX=nvidia
+    else check 1 "NVIDIA card $lg is a Maxwell or Pascal card, and this kit carries no Maxwell/Pascal driver for macOS 27"
+    fi
   else
     # No NVIDIA card the driver takes: an AMD or Intel chip may still be one macOS 27 can be offered for. A chip on
     # Apple's own driver is preferred over one on a test driver (a Mac with both starts on Apple's).
@@ -2137,13 +2234,14 @@ finish)
   from_26_or_stop "the macOS 27 driver is set up"
   # The installers and their payloads are run from the private copy of the trusted kit. The copy on the startup
   # partition is never run: that partition has no owners or permissions, so anything on it could have been changed.
-  packages_or_stop
+  packages_or_stop; ai_args
   mac27_volumes mount || stop "$WHY. Nothing was changed"
   case "$(pex ProductVersion "$SYS/System/Library/CoreServices/SystemVersion.plist")" in 27.*) ;;
     *) stop "the volume this app laid down does not hold macOS 27. Nothing was changed";; esac
   [ -d "$DATA/Library" ] && [ ! -L "$DATA/Library" ] || stop "the macOS 27 data volume ($DATA) has no Library folder of its own. Nothing was changed"
   owners_or_stop
   kc_refresh || stop "$WHY. The system package and driver were not installed"
+  legacy_prepare
   # The board ID the system installer writes to the new system follows the model the macOS 27 config carries (staged,
   # or active once the startup files are switched). A real Mac's own model has no row, so A2X_BOARD is left unset and
   # the installer uses the kit's default board.
@@ -2154,14 +2252,14 @@ finish)
   /usr/bin/env ${A2XBOARD:+A2X_BOARD=$A2XBOARD} /bin/bash "$SPAY/$sinst" --payload "$SPAY" --system "$SYS" --data "$DATA" --esp "$ROOT" --dry-run || stop "the v3 system installer refused its dry run. Nothing was changed"
   step "Checking the macOS 27 driver install (dry run)"
   tree_trusted "$KIT" || stop "the private copy of the v3 kit changed. Nothing was changed"
-  GG_EFIKIND=$(is_mac_efi && echo mac || echo pc) /bin/bash "$PAY/$inst" --payload "$PAY" --system "$SYS" --data "$DATA" --esp "$ROOT" --dry-run || stop "the v3 driver installer refused its dry run. Nothing was changed"
+  GG_EFIKIND=$(is_mac_efi && echo mac || echo pc) /bin/bash "$PAY/$inst" --payload "$PAY" --system "$SYS" --data "$DATA" --esp "$ROOT" ${AIARGS[@]+"${AIARGS[@]}"} --dry-run || stop "the v3 driver installer refused its dry run. Nothing was changed"
   step "Installing the macOS 27 system package"
   tree_trusted "$KIT" || stop "the private copy of the v3 kit changed. Nothing was changed"
   /usr/bin/env ${A2XBOARD:+A2X_BOARD=$A2XBOARD} /bin/bash "$SPAY/$sinst" --payload "$SPAY" --system "$SYS" --data "$DATA" --esp "$ROOT" --apply || stop "the v3 system installer stopped; see its lines above. The driver was not installed"
   report_choice "$DATA"
   step "Installing the macOS 27 driver"
   tree_trusted "$KIT" || stop "the private copy of the v3 kit changed. The system package is installed; the driver is not"
-  GG_EFIKIND=$(is_mac_efi && echo mac || echo pc) /bin/bash "$PAY/$inst" --payload "$PAY" --system "$SYS" --data "$DATA" --esp "$ROOT" --apply || stop "the v3 driver installer stopped; see its lines above"
+  GG_EFIKIND=$(is_mac_efi && echo mac || echo pc) /bin/bash "$PAY/$inst" --payload "$PAY" --system "$SYS" --data "$DATA" --esp "$ROOT" ${AIARGS[@]+"${AIARGS[@]}"} --apply || stop "the v3 driver installer stopped; see its lines above"
   # Which kit set it up is left on the new system, for the log collector there: the kit's name and its manifest's checksum.
   KR=$(mktemp -t 1401-kit-record) || KR=""
   if [ -n "$KR" ]; then
@@ -2177,7 +2275,7 @@ local)
   # is read or changed. Without --confirm only the two dry runs are made.
   [ -n "$MAJOR" ] || { MAJOR=$(sw_vers -productVersion 2>/dev/null); MAJOR=${MAJOR%%.*}; }
   [ "$MAJOR" = "${TARGET%%.*}" ] || stop "this step runs on macOS ${TARGET%%.*}; this Mac runs macOS ${MAJOR:-?}. Nothing was changed"
-  packages_or_stop
+  packages_or_stop; ai_args
   # The board ID the system installer writes follows the model this macOS is running as (its SMBIOS model, which the
   # startup files set). A model this app does not set has no row, so A2X_BOARD is left unset and the installer keeps
   # the board the system already has. --model stands in for the running model in a test.
@@ -2190,7 +2288,7 @@ local)
   # The package for Apple's own drivers names its volumes and the startup partition (it is written for the finish
   # step, where macOS 27 is not the running system); on macOS 27 itself both volumes are the running system.
   DARGS=(); [ "$dkey" = driver_apple ] && DARGS=(--system / --data / --esp "$ROOT")
-  GG_EFIKIND=$(machine_kind) /bin/bash "$PAY/$inst" --payload "$PAY" ${DARGS[@]+"${DARGS[@]}"} --dry-run || stop "the v3 driver installer refused its dry run. Nothing was changed"
+  GG_EFIKIND=$(machine_kind) /bin/bash "$PAY/$inst" --payload "$PAY" ${DARGS[@]+"${DARGS[@]}"} ${AIARGS[@]+"${AIARGS[@]}"} --dry-run || stop "the v3 driver installer refused its dry run. Nothing was changed"
   [ $CONFIRM = 1 ] || { ok "both installers passed their dry runs. Nothing was changed"; echo "RESULT ok"; exit 0; }
   step "Installing the macOS 27 system package"
   tree_trusted "$KIT" || stop "the private copy of the v3 kit changed. Nothing was changed"
@@ -2207,7 +2305,7 @@ local)
   fi
   step "Installing the macOS 27 driver"
   tree_trusted "$KIT" || stop "the private copy of the v3 kit changed. The system package is installed; the driver is not"
-  GG_EFIKIND=$(machine_kind) /bin/bash "$PAY/$inst" --payload "$PAY" ${DARGS[@]+"${DARGS[@]}"} --apply || stop "the v3 driver installer stopped; see its lines above"
+  GG_EFIKIND=$(machine_kind) /bin/bash "$PAY/$inst" --payload "$PAY" ${DARGS[@]+"${DARGS[@]}"} ${AIARGS[@]+"${AIARGS[@]}"} --apply || stop "the v3 driver installer stopped; see its lines above"
   ok "the macOS 27 system package and driver are set up. Restart to finish"
   echo "RESULT ok"; exit 0;;
 esac

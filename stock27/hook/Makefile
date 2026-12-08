@@ -29,6 +29,8 @@ selftest: a2x_hook_logic.c a2x_hook_logic.h
 
 # -------------------------------------------------------------------- kext
 #  -mno-red-zone and -fno-builtin are not optional for kernel code.
+#  The start and stop routines come from KMOD_EXPLICIT_DECL in a2x_hook_kext.c; a kext link takes no entry
+# point (ld ignored -e), so the link line names none.
 #  -mno-sse keeps the logic out of vector registers in the exec path; the
 # byte loops give the compiler no reason to vectorize, and this removes the
 # question entirely.
@@ -52,15 +54,16 @@ a2x_ident.o: a2x_ident.cpp
 %.o: %.c
 	$(CC) $(KCFLAGS) -c $< -o $@
 
+# The assembler object and the link carry the same macOS 27.0 minimum as the C objects; with none, ld linked for
+# 26.0 and warned that every object built for 27.0 was newer.
 a2x_hook_tramp.o: a2x_hook_tramp.s
-	$(CC) -arch x86_64 -isysroot $(SDK) -c $< -o $@
+	$(CC) -arch x86_64 -isysroot $(SDK) -target x86_64-apple-macos27.0 -c $< -o $@
 
 kext: $(OBJS) Info.plist
 	mkdir -p $(BUNDLE)/Contents/MacOS
 	cp Info.plist $(BUNDLE)/Contents/Info.plist
-	$(CC) -arch x86_64 -isysroot $(SDK) -Xlinker -kext -nostdlib \
+	$(CC) -arch x86_64 -isysroot $(SDK) -target x86_64-apple-macos27.0 -Xlinker -kext -nostdlib \
 	    -lkmod -lcc_kext \
-	    -Xlinker -e -Xlinker _a2x_hook_start \
 	    -o $(BUNDLE)/Contents/MacOS/a2x_exec_hook $(OBJS)
 	@echo " UNSIGNED. install_os_exec_hook.sh signs and stages it."
 

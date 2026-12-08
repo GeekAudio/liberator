@@ -64,8 +64,8 @@ static void A2XReadProbe(void *, wait_result_t)
                   m->getSize(), bs, m->getBusyState(), m->isOpen(NULL) ? 1 : 0);
             for (IORegistryEntry *p = m->getParentEntry(gIOServicePlane); p; p = p->getParentEntry(gIOServicePlane)) {
                 IOService *s = OSDynamicCast(IOService, p); if (!s) break;
-                IOLog("ACPI: readprobe   up %s (%s) pm %lu busy %u%s\n", s->getName(), s->getMetaClass()->getClassName(),
-                      s->getPowerState(), s->getBusyState(), s->isInactive() ? " inactive" : "");
+                IOLog("ACPI: readprobe   up %s (%s) pm %u busy %u%s\n", s->getName(), s->getMetaClass()->getClassName(),
+                      (unsigned)s->getPowerState(), s->getBusyState(), s->isInactive() ? " inactive" : "");
                 if (!strcmp(s->getMetaClass()->getClassName(), "AppleAHCI")) break;
             }
             IOBufferMemoryDescriptor *b = IOBufferMemoryDescriptor::withCapacity(bs, kIODirectionIn);
@@ -99,6 +99,10 @@ static UInt64 gA2XVTdBase[8];
 static UInt32 gA2XVTdCount;
 // One line per storage (class 01), network (02) and USB (0c03) function: who drives it and whether it can interrupt.
 void A2XVTdReport(void);   // vtdmap.cpp
+// The IOKit PCI family is the PCI interface a kernel extension has. The SDK's "Use PCIDriverKit" deprecation
+// names a user-space framework a kext cannot use, so it is silenced for this PCI code only.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 // Legacy interrupt lines held asserted (PCI Status bit 3). Display functions (class 03) whose only client is the
 // firmware framebuffer, or none, cannot service INTx, so their line is disabled at the device (Command bit 10).
 static void A2XINTxGuard(void)
@@ -196,6 +200,7 @@ static void A2XDumpGPUFacts(void)
     }
     it->release();
 }
+#pragma clang diagnostic pop
 void A2XStartDisplayKick(A2XCPUInterruptController *ctl, UInt32 msiDest);
 static UInt32 gA2XDeadline;
 static void A2XDeadline(void *, wait_result_t)
@@ -239,7 +244,7 @@ static void A2XHangWatchdog(void *, wait_result_t)
                 ci->release();
             }
             if (busyChild || n >= sizeof(why) - 80) continue;
-            n += snprintf(why + n, sizeof(why) - n, " %s<%s>(%u)", sv->getName(), sv->getMetaClass()->getClassName(),
+            n += (size_t)snprintf(why + n, sizeof(why) - n, " %s<%s>(%u)", sv->getName(), sv->getMetaClass()->getClassName(),
                           (unsigned)sv->getBusyState());
         }
         it->release();
@@ -248,6 +253,10 @@ static void A2XHangWatchdog(void *, wait_result_t)
     IOSleep(1000);
     panic("A2X boot hang watchdog: no console session after %u s; busy leaves:%s", (unsigned)gA2XHangWD, why);
 }
+// The IOKit PCI family is the PCI interface a kernel extension has. The SDK's "Use PCIDriverKit" deprecation
+// names a user-space framework a kext cannot use, so it is silenced for this PCI code only.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 static void A2XIHMonitor(void *, wait_result_t)
 {
     IOPCIDevice *gpu[4] = { 0 };
@@ -287,6 +296,7 @@ static void A2XIHMonitor(void *, wait_result_t)
     }
     for (UInt32 g = 0; g < n; g++) { map[g]->release(); gpu[g]->release(); }
 }
+#pragma clang diagnostic pop
 void A2XKickReport(void);
 static UInt32 gA2XBusyMode;   // a2xbusydump value: 1 full, 2 compact
 static void A2XBusyDump(void *, wait_result_t)
@@ -384,9 +394,9 @@ static void A2XBusyDumpOnce(unsigned secs)
             bool rtc = !strcmp(s->getName(), "RTC_");
             if (s->getBusyState() && n < 80) {
                 IORegistryEntry *pe = s->getParentEntry(gIOServicePlane);
-                IOLog("ACPI: busy %u %s (%s) under %s%s pm %lu%s\n", s->getBusyState(), s->getName(),
+                IOLog("ACPI: busy %u %s (%s) under %s%s pm %u%s\n", s->getBusyState(), s->getName(),
                       s->getMetaClass()->getClassName(), pe ? pe->getName() : "-", s->isInactive() ? " inactive" : "",
-                      s->getPowerState(), s->getProperty("IOPowerManagement") ? "" : " (no PM)");
+                      (unsigned)s->getPowerState(), s->getProperty("IOPowerManagement") ? "" : " (no PM)");
                 n++;
                 A2XDumpPM(s->getName(), s);
                 OSIterator *ci = s->getClientIterator();
@@ -638,18 +648,8 @@ bool A2XACPIPlatformExpert::initACPI(void)
     return true;
 }
 
-// Boot diagnostic (a2xbusydump=1): the root nub gets a private copy of its vtable whose adjustBusy slot logs the
-// caller's backtrace (with kext names) and then calls the kernel's own. adjustBusy is virtual, so kext callers are
-// invisible to a call-site scan. Slot +0x630 measured live (= IOService::adjustBusy + slide).
 extern "C" void OSReportWithBacktrace(const char *str, ...);
-static const size_t kA2XAdjustBusySlot = 0x630;
-static void (*gA2XOrigAdjustBusy)(IOService *, SInt32);
-static void A2XLoggedAdjustBusy(IOService *self, SInt32 delta)
-{
-    OSReportWithBacktrace("ACPI: root adjustBusy(%d) busy %u", (int)delta, self->getBusyState());
-    gA2XOrigAdjustBusy(self, delta);
-}
-// Boot diagnostic (a2xbusydump=1): the vtable hook saw NO virtual adjustBusy on the root, so the leaked +1 comes
+// Boot diagnostic (a2xbusydump=1): a hook on the root's virtual adjustBusy slot saw no call, so the leaked +1 comes
 // from a direct kernel call of the non-virtual IOService::_adjustBusy(int,bool). Its 13-byte prologue (push rbp; mov
 // rbp,rsp; push r15..rbx) is replaced by movabs rax,hook; jmp rax; the trampoline replays it and jumps back. Logged:
 // every call on the root, and every 0<->1 transition of a service whose provider is the root (the propagation path).
@@ -711,20 +711,6 @@ static void A2XPatchAdjustBusy(IOService *root)
     __asm__ volatile("mov %0, %%cr0" :: "r"(cr0) : "memory");
     ml_set_interrupts_enabled(ie);
     IOLog("ACPI: busy text hook on _adjustBusy %p (root %p)\n", t, root);
-}
-
-static void A2XHookRootAdjustBusy(IOService *root)
-{
-    const size_t pre = 16, span = 0x1000;          // offset-to-top + typeinfo, then the slots
-    uintptr_t *vt = *(uintptr_t **)root;
-    uint8_t *copy = (uint8_t *)IOMalloc(pre + span);
-    if (!copy) { IOLog("ACPI: rootbusy hook: no memory\n"); return; }
-    memcpy(copy, (uint8_t *)vt - pre, pre + span);
-    uintptr_t *nvt = (uintptr_t *)(copy + pre);
-    gA2XOrigAdjustBusy = (void (*)(IOService *, SInt32))vt[kA2XAdjustBusySlot / 8];
-    nvt[kA2XAdjustBusySlot / 8] = (uintptr_t)A2XLoggedAdjustBusy;
-    *(uintptr_t **)root = nvt;
-    IOLog("ACPI: rootbusy hook on %s: adjustBusy %p\n", root->getName(), (void *)gA2XOrigAdjustBusy);
 }
 
 // Boot diagnostic (a2xbusydump=1): log every change of the root nub's busy count for 120 s, so the serial lines
@@ -1021,7 +1007,7 @@ static void a2xVTdTranslationOff(const ACPI_TABLE_HEADER *hdr)
         if (slen < 4 || off + slen > len) break;
         if (type == 0 && slen >= 16) {                     // DRHD: flags, size, segment, register base (u64 at +8)
             UInt64 base = 0;
-            for (int i = 7; i >= 0; i--) base = (base << 8) | b[off + 8 + i];
+            for (int i = 7; i >= 0; i--) base = (base << 8) | b[off + 8 + (UInt32)i];
             IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(base, 0x1000, kIODirectionInOut);
             IOMemoryMap *map = md ? md->map(kIOMapInhibitCache) : NULL;
             if (map) {
@@ -1140,6 +1126,10 @@ const char *A2XACPIPlatformExpert::excludeList(void)
     return "('chosen', 'memory', 'efi', 'rom', 'options', 'aliases')";
 }
 
+// The IOKit PCI family is the PCI interface a kernel extension has. The SDK's "Use PCIDriverKit" deprecation
+// names a user-space framework a kext cannot use, so it is silenced for this PCI code only.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 // See nondrv_patch: keep the firmware framebuffer driver off GPUs that a real driver will own.
 static bool A2XNoNDRVPublished(void *, void *, IOService *svc, IONotifier *)
 {
@@ -1152,6 +1142,7 @@ static bool A2XNoNDRVPublished(void *, void *, IOService *svc, IONotifier *)
           d->getBusNumber(), d->getDeviceNumber(), d->getFunctionNumber(), cls);
     return true;
 }
+#pragma clang diagnostic pop
 
 void A2XACPIPlatformExpert::publishNamespace(IOService *provider)
 {
