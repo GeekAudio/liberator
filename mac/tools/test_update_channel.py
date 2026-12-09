@@ -36,7 +36,7 @@ arm("the page is told which channel answered and whether it is a pre-release", '
 arm("the early switch is a web view action that reports its state", 'case "early":' in main and 'send("early", ["on": UpdateChannel.isOn, "saved": saved])' in main)
 arm("the page has the switch and asks where it stands on load",
     'id="earlyon"' in html and 'id="earlyoff"' in html and 'post({ act: "early" })' in js and 'm.event === "early"' in js)
-arm("a pre-release is named as such in the update line", 'data.prerelease ? "early release "' in js)
+arm("a pre-release is named as such in the update line", 'data.prerelease ? t("early release") : t("release")' in js)
 arm("the app build compiles UpdateChannel.swift", "Sources/UpdateChannel.swift" in (ROOT / "build.sh").read_text())
 arm("the choice is a file in Application Support, off by default",
     'appendingPathComponent("NullMoth/early-updates.json")' in src and 'return false }' in src)
