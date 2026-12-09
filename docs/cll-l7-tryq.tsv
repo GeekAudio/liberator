@@ -2,25 +2,16 @@ file	class	text	reason
 App+Arm.swift	keep	for f in (try? fm.contentsOfDirectory(atPath: support.path)) ?? [] where ArmApps.validPackageName(f) {	removing a leftover; absence is the goal
 App+Arm.swift	keep	if let d = try? Data(contentsOf: URL(fileURLWithPath: ArmApps.installedProfile)),	parse of data that may be absent or malformed; the caller treats nil as not available (a signature failure rejects)
 App+Arm.swift	keep	let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { records.append(j) }	a read or parse of data that may be absent; the caller treats nil as not available
-App+Logs.swift	keep	((try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) >= built) }	a read or parse of data that may be absent; the caller treats nil as not available
-App+Logs.swift	keep	((try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast)	a read or parse of data that may be absent; the caller treats nil as not available
-App+Logs.swift	keep	((try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }	a read or parse of data that may be absent; the caller treats nil as not available
-App+Logs.swift	keep	((try? fm.contentsOfDirectory(at: session, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])	read with a default; missing or unreadable means the default is right
 App+Logs.swift	keep	.filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }	read with a default; missing or unreadable means the default is right
-App+Logs.swift	keep	.filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }	read with a default; missing or unreadable means the default is right
-App+Logs.swift	keep	.sorted { ((try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) >	a read or parse of data that may be absent; the caller treats nil as not available
 App+Logs.swift	checked	defer { try? h.close() }	the result is tested on the spot and the failure branch handles or reports it
 App+Logs.swift	keep	guard let data = try? h.readToEnd() else { continue }	a read or parse of data that may be absent; the caller treats nil as not available
 App+Logs.swift	checked	guard let h = try? FileHandle(forReadingFrom: f) else { continue }	the result is tested on the spot and the failure branch handles or reports it
 App+Logs.swift	checked	if (try? data.write(to: target, options: .atomic)) != nil {	the result is tested on the spot and the failure branch handles or reports it
 App+Logs.swift	checked	if (try? fm.copyItem(at: crash, to: target)) != nil { files.append(target) }	the result is tested on the spot and the failure branch handles or reports it
-App+Logs.swift	keep	let built = Bundle.main.executableURL.flatMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate } ?? .distantPast	read with a default; missing or unreadable means the default is right
 App+Logs.swift	keep	let date = { (u: URL) in (try? u.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast }	read of an optional file; the next line handles nil
 App+Logs.swift	keep	let found = ((try? fm.contentsOfDirectory(at: ArmApps.logDir, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey])) ?? [])	cleanup in defer; nothing to do if it fails
-App+Logs.swift	keep	let mine = ((try? fm.contentsOfDirectory(at: logs, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])	a read or parse of data that may be absent; the caller treats nil as not available
 App+Logs.swift	keep	let sessions = (try? fm.contentsOfDirectory(at: logs.appendingPathComponent("Reports"), includingPropertiesForKeys: [.contentModificationDateKey])) ?? []	read with a default; missing or unreadable means the default is right
 App+Logs.swift	keep	let size = (try? h.seekToEnd()) ?? 0	a read or parse of data that may be absent; the caller treats nil as not available
-App+Logs.swift	keep	return ((try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) <	a read or parse of data that may be absent; the caller treats nil as not available
 App+Logs.swift	keep	try? h.seek(toOffset: size > 3 << 20 ? size - (3 << 20) : 0)	a read or parse of data that may be absent; the caller treats nil as not available
 App+Logs.swift	keep	var files = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])	a read or parse of data that may be absent; the caller treats nil as not available
 App+Run.swift	keep	guard let t = try? String(contentsOf: log, encoding: .utf8) else { return from }	read of an optional file; the next line handles nil
@@ -132,7 +123,6 @@ ReportUpload.swift	keep	guard let t = try? String(contentsOf: u, encoding: .utf8
 ReportUpload.swift	keep	if let j = t.split(separator: "\n", maxSplits: 1).last.flatMap({ try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }) {	parse of data that may be absent or malformed; the caller treats nil as not available (a signature failure rejects)
 ReportUpload.swift	keep	let installed = (try? fmc.attributesOfItem(atPath: "/Library/NullMoth/state"))?[.modificationDate] as? Date	a directory or attribute read; failure means nothing to list
 ReportUpload.swift	keep	let when = (try? fmc.attributesOfItem(atPath: u.path))?[.modificationDate] as? Date	a directory or attribute read; failure means nothing to list
-SavedReports.swift	checked	guard let meta = try? JSONSerialization.data(withJSONObject: ["consent": true, "notes": notes, "batch": batch]) else { return nil }	the result is tested on the spot and the failure branch handles or reports it
 SavedReports.swift	keep	let data = data, let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any],	parse of data that may be absent or malformed; the caller treats nil as not available (a signature failure rejects)
 SettingsPanel.swift	checked	guard (try? p.run()) != nil else { return "" }	the result is tested on the spot and the failure branch handles or reports it
 SettingsPanel.swift	checked	guard let j = try? JSONSerialization.data(withJSONObject: ["event": event, "data": data]), let s = String(data: j, encoding: .utf8) else { return }	the result is tested on the spot and the failure branch handles or reports it
@@ -158,3 +148,27 @@ main.swift	keep	if let d = try? Data(contentsOf: res.appendingPathComponent("nvi
 main.swift	keep	let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { table = j }	parse of data that may be absent or malformed; the caller treats nil as not available (a signature failure rejects)
 main.swift	keep	return (try? JSONSerialization.jsonObject(with: d) as? [String: Any]) ?? [:]	read with a default; missing or unreadable means the default is right
 main.swift	keep	while let d = try? h.read(upToCount: 1 << 20), !d.isEmpty { hasher.update(data: d) }	read of an optional file; the next line handles nil
+App+Logs.swift	keep	(try? URL(fileURLWithPath: i.log).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast	a file attribute read; a missing value is treated as not set
+App+Logs.swift	keep	for f in (try? fm.contentsOfDirectory(at: session, includingPropertiesForKeys: nil)) ?? []	a folder listing that may be absent; an empty list is the handled case
+App+Logs.swift	keep	for s in (try? fm.contentsOfDirectory(at: logs.appendingPathComponent("Reports"), includingPropertiesForKeys: nil)) ?? [] {	a folder listing that may be absent; an empty list is the handled case
+App+Logs.swift	keep	if (try? fm.removeItem(at: s)) != nil { removed += 1 }	the result is counted; a file that could not be removed is not reported as removed
+App+Run.swift	keep	if let a = try? FileManager.default.attributesOfItem(atPath: path),	a file attribute read; a missing value is treated as not set
+App+Run.swift	keep	if size > seen, (try? h.seek(toOffset: seen)) != nil, let d = try? h.read(upToCount: Int(min(size - seen, 1 << 20))),	a read that may fail; the condition skips this round
+App+Run.swift	keep	try? h.close()	closing a read handle; nothing is lost if it fails
+Redaction.swift	keep	for n in (try? fm.contentsOfDirectory(atPath: d)) ?? [] where !n.hasPrefix(".") && !skip.contains(n.lowercased()) { names.insert(n) }	a folder listing that may be absent; an empty list is the handled case
+ReportFreshness.swift	keep	for f in (try? FileManager.default.contentsOfDirectory(at: logs, includingPropertiesForKeys: [.isRegularFileKey])) ?? []	a folder listing that may be absent; an empty list is the handled case
+ReportFreshness.swift	keep	for f in (try? fm.contentsOfDirectory(at: logs, includingPropertiesForKeys: [.isRegularFileKey])) ?? []	a folder listing that may be absent; an empty list is the handled case
+ReportFreshness.swift	keep	guard let all = try? Data(contentsOf: file), !all.isEmpty else { return nil }	parse of data that may be absent or malformed; the caller treats nil as not available
+ReportFreshness.swift	keep	guard let dir = try? stateDir() else { return nil }	the state folder; nil makes the caller skip and report nothing as sent
+ReportFreshness.swift	keep	guard let dir = try? stateDir(), let data = try? JSONSerialization.data(withJSONObject: map, options: [.sortedKeys]) else { return }	the state folder; nil makes the caller skip and report nothing as sent
+ReportFreshness.swift	keep	guard let dir = try? stateDir(), let data = try? ReportQueue.read(dir.appendingPathComponent(name), privateFile: true) else { return nil }	the state folder; nil makes the caller skip and report nothing as sent
+ReportFreshness.swift	keep	guard let raw = try? ReportQueue.read(i.send, privateFile: false), ReportQueue.alreadySent(ReportQueue.hash(raw), besides: i.send) else { continue }	parse of data that may be absent or malformed; the caller treats nil as not available
+ReportFreshness.swift	keep	if let all = try? Data(contentsOf: f) { merged[f.path] = all.count; hd[f.path] = headHash(all, upTo: all.count) }	parse of data that may be absent or malformed; the caller treats nil as not available
+ReportFreshness.swift	keep	if let copy = try? SavedReports.create(s.data, in: dir, name: "log-" + f.lastPathComponent) {	the result is checked by the caller (nil means not saved)
+ReportFreshness.swift	keep	if let dir = try? stateDir(), let data = try? ReportQueue.read(dir.appendingPathComponent("reporter.txt"), privateFile: true),	the state folder; nil makes the caller skip and report nothing as sent
+ReportFreshness.swift	keep	let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { removed = j["removed"] as? Int }	parse of data that may be absent or malformed; the caller treats nil as not available
+ReportFreshness.swift	keep	return (try? SavedReports.create(Data((s + "\n").utf8), in: dir, name: "reporter.txt")) != nil ? s : nil	the result is checked by the caller (nil means not saved)
+ReportFreshness.swift	keep	return try? JSONSerialization.jsonObject(with: data)	parse of data that may be absent or malformed; the caller treats nil as not available
+ReportFreshness.swift	keep	where (try? f.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {	a file attribute read; a missing value is treated as not set
+ReportFreshness.swift	keep	where (try? f.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {	a file attribute read; a missing value is treated as not set
+SavedReports.swift	keep	guard let meta = try? JSONSerialization.data(withJSONObject: fields) else { return nil }	parse of data that may be absent or malformed; the caller treats nil as not available

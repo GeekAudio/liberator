@@ -67,7 +67,10 @@ class UninstallLeftovers(unittest.TestCase):
                 break
         else:
             self.skipTest('no driver checkout with package/install.sh next to this repository')
-        named = set(re.findall(r'/Library/NullMoth/([A-Za-z0-9_.-]+)', inst))
+        # what the installer writes on the Mac: code lines only (a comment names folders in prose), not the package's own
+        # copy under $HERE/..., and a name never ends in the full stop of a sentence
+        code = "\n".join(l for l in inst.splitlines() if not l.lstrip().startswith("#"))
+        named = {n.rstrip(".") for n in re.findall(r'(?<!\$HERE)(?<!\$P)/Library/NullMoth/([A-Za-z0-9_.-]+)', code)}
         script = SCRIPT.read_text()
         keep_on_purpose = {'backup-', 'gpu-userland', 'install.lock', 'driver-version.tmp', 'kexts', 'nvfw', 'licenses'}
         missing = sorted(n for n in named if n not in script and n not in keep_on_purpose)

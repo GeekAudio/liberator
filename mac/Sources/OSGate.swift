@@ -61,6 +61,9 @@ enum GoldenGate {
     /// The log every Golden Gate step appends its lines to (nullmoth-golden-gate.sh). The app shows its newest line
     /// while a step runs: laying macOS 27 down takes a long time and prints as it goes.
     static let stepLog = "/Library/NullMoth/golden-gate/steps.log"
+    /// Every other privileged run (install, update, removal, Show me the changes) tees its output here as it goes
+    /// (nullmoth-operation-capture.sh), so the window shows what is happening instead of nothing until the run ends.
+    static let setupLive = "/Library/NullMoth/logs/setup-live.log"
     /// How long a step may run. Laying macOS 27 down downloads about 26 GB from Apple and unpacks it; every other
     /// step is done in minutes.
     static func timeLimit(step: String) -> TimeInterval { step == "all" ? 10 * 3600 : step == "installer" ? 8 * 3600 : 60 * 60 }

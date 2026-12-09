@@ -109,11 +109,15 @@ function render(m) {
       : !m.xePkg ? "WhateverXe is loaded; its graphics package (which gives Metal) is not installed yet. Press Turn it on in the Intel Xe panel below, then restart." : "";
     $("xebanner").hidden = !(xe && !metalIntel && step); $("xebannertext").textContent = step; }
   // older cards Apple dropped: the kit for the first such GPU, on a macOS that kit is for (setup --gpukit)
-  { const g = m.gpus.find((x) => x.gpukit); const k = g && g.gpukit; const ok = k && (GPUKIT_MACOS[k] || []).includes(m.major);
+  { const g = m.gpus.find((x) => x.gpukit); const k = g && g.gpukit; const on = (m.gpukitsOn || []).includes(k);
+    // a card that already has a Metal device of its own make is driven already (OpenCore Legacy Patcher on a real Mac, or
+    // macOS itself): installing the kit too would put a second copy of the same drivers beside the ones that work
+    const vendorMetal = {"1002": /AMD|Radeon|FirePro/i, "10DE": /NVIDIA|GeForce|Quadro/i, "8086": /Intel|Iris|HD Graphics/i}[g && g.vendor];
+    const driven = !on && !!vendorMetal && (m.metal || []).some((n) => vendorMetal.test(n));
+    const ok = k && !driven && (GPUKIT_MACOS[k] || []).includes(m.major);
     $("gpukitcard").hidden = !ok; gpuKit = ok ? k : "";
     // the one step this Mac's graphics still needs, at the top: one press does the download, build, install and OpenCore
     // settings (setup --gpukit), then a restart
-    const on = (m.gpukitsOn || []).includes(k);
     // No banner for Maxwell / Pascal: that kit is the kernel driver alone (no Metal until the legacy Vulkan driver ships),
     // so there is nothing to gain yet from sending every such card to it. Its card below still offers it.
     $("gkbanner").hidden = !ok || on || k === "legacyrm";
@@ -247,6 +251,13 @@ const NM = {
   on({ event, data }) {
     if (event === "scan") render(data);
     if (event === "lines") data.forEach(logLine);
+    // a privileged run's own lines as they happen, then the whole log when it ends
+    if (event === "live") { $("logwrap").hidden = false; data.forEach(logLine); }
+    if (event === "liveclear") { $("log").textContent = ""; $("runstat").textContent = ""; }
+    if (event === "livestat") {
+      const t = (s) => (s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`);
+      $("runstat").textContent = `Running for ${t(data.secs)}` + (data.quiet >= 30 ? ` - still working; the last line came ${t(data.quiet)} ago (some steps print nothing for minutes)` : "");
+    }
     if (event === "ggprogress") $("ggt").textContent = data;
     if (event === "ggbar") ggBar(data.pct, data.text);
     if (event === "dl") {

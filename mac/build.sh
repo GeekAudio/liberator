@@ -127,7 +127,7 @@ cat > "$APP/Contents/Info.plist" <<PL
 <key>CFBundleName</key><string>Liberator</string>
 <key>CFBundleDisplayName</key><string>Liberator</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.10.0</string>
+<key>CFBundleShortVersionString</key><string>0.11.0</string>
 <key>CFBundleVersion</key><string>3</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHumanReadableCopyright</key><string>© 2026 NullMoth Systems</string>

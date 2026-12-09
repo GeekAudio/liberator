@@ -225,6 +225,14 @@ fetch_any() {
   return 1
 }
 # <<< common.sh fetch
+# mirror_fw DIR LIST: fills DIR from NullMoth's mirror, which keeps every listed firmware file under its SHA-256
+# (LIST lines: "<sha256>  <path>"). GitLab and kernel.org rate-limit installs that ask for files one by one (HTTP 429),
+# so upstream is only the fallback for what the mirror lacks. A file that does not match its checksum is removed.
+mirror_fw() {
+  awk '{print $1, $2}' "$2" | xargs -P 4 -n 2 sh -c 'case "$2" in *..*|/*) exit 0;; esac; [ -f "$0/$2" ] && exit 0
+    mkdir -p "$(dirname "$0/$2")" && curl -fsL --connect-timeout 15 --max-time 120 --retry 2 -o "$0/$2" \
+      "https://nullmothsystems.com/mirror/$1" && [ "$(shasum -a 256 "$0/$2" | cut -c1-64)" = "$1" ] || rm -f "$0/$2"' "$1"
+  return 0; }
 fill_from() {   # $1 = a folder laid out like linux-firmware: copy the listed files that are there
   awk '{print $2}' "$WORK/fw.list" | while IFS= read -r p; do
     [ -f "$1/$p" ] && [ ! -f "$WORK/fw/$p" ] && mkdir -p "$(dirname "$WORK/fw/$p")" && cp -X "$1/$p" "$WORK/fw/$p"; done; return 0; }
@@ -232,6 +240,7 @@ fill_from() {   # $1 = a folder laid out like linux-firmware: copy the listed fi
 # the running macOS's own copy, if the 2.x test driver put one there (it came from the same list)
 [ -d /Library/NullMoth/firmware ] && [ -z "$FWFROM" ] && fill_from /Library/NullMoth/firmware
 if [ "$NOFETCH" = 0 ]; then
+  mirror_fw "$WORK/fw" "$WORK/fw.list"
   awk '{print $2}' "$WORK/fw.list" | while IFS= read -r p; do [ -f "$WORK/fw/$p" ] || printf '%s\n' "$p"; done > "$WORK/fw.need"
   if [ -s "$WORK/fw.need" ]; then
     say "fetching $(wc -l < "$WORK/fw.need" | tr -d ' ') files"

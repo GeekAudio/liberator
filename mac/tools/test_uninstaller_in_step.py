@@ -6,6 +6,7 @@ learned the code-signing list kext (NMTrustList) and the app's did not, so "Remo
 Needs the driver repository beside this one (NULLMOTH_DRIVER_REPO, or ../wt-next-3.3, ../driver)."""
 import os
 import pathlib
+import re
 import sys
 
 root = pathlib.Path(__file__).resolve().parents[1]
@@ -33,7 +34,12 @@ else:
     d = (drv / "package/uninstall.sh").read_text().splitlines()
     # Scripts here are shellcheck-clean: an rm -rf path is written ${GB:?}/... where the driver writes $GB/...; that
     # spelling is the same command and is not a drift
-    a = app.replace('"${GB:?}/', '"$GB/').splitlines()
+    # lines marked "liberator only" (macOS 27's Maxwell/Pascal package, which the driver's script never installs) are
+    # Liberator's own; everything else must follow the driver's script line for line
+    own = re.sub(r"(?ms)^# >>> liberator only.*?^# <<< liberator only\n", "", app)
+    check("the Liberator-only lines are marked as such", own != app and "# liberator only" in app)
+    own = "\n".join(l for l in own.splitlines() if not l.endswith("# liberator only"))
+    a = own.replace('"${GB:?}/', '"$GB/').splitlines()
     diff = [(x, y) for x, y in zip(d, a) if x != y]
     check("same length as the driver's uninstall.sh", len(d) == len(a), f"{len(d)} vs {len(a)}")
     # the driver's 3.3 script clears the same state files (it learned /Library/NullMoth/ai too), so the two may be identical
