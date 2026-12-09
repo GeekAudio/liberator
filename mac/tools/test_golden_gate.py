@@ -40,7 +40,10 @@ with open(SHIM, "w") as fh:
     fh.write('# -t NAME -> $GG_TEST_TMP/NAME.XXXXXXXXXX; every other form is the real mktemp\n'
              'mktemp() {\n  local args=() name=""\n  while [ $# -gt 0 ]; do\n'
              '    if [ "$1" = -t ] && [ $# -ge 2 ]; then name="$2"; shift 2; else args+=("$1"); shift; fi\n  done\n'
-             '  if [ -n "$name" ]; then /usr/bin/mktemp "${args[@]}" "$GG_TEST_TMP/$name.XXXXXXXXXX"; else /usr/bin/mktemp "${args[@]}"; fi\n}\n')
+             '  if [ -n "$name" ]; then /usr/bin/mktemp "${args[@]}" "$GG_TEST_TMP/$name.XXXXXXXXXX"; else /usr/bin/mktemp "${args[@]}"; fi\n}\n'
+             '# Fixture hardware comes from the arguments and captured trees, never the host.\n'
+             'ioreg() { return 0; }\n'
+             'nvram() { return 1; }\n')
 
 
 def script_env():
@@ -89,6 +92,15 @@ def stand_in_tools(root, missing=(), broken=()):
 
 
 stand_in_tools(TOOLS)
+# Keep preflight and no-volume cases independent of Golden Gate previously installed on the test Mac.
+# Cases with their own fixture paths pass them later, replacing these defaults.
+ISOLATED = [
+    "--step-log", os.path.join(SCRIPT_TMP, "records", "steps.log"),
+    "--diskutil", os.path.join(TOOLS, "usr/sbin/diskutil"),
+    "--kc-work", os.path.join(SCRIPT_TMP, "collections"),
+    "--lay-work", os.path.join(SCRIPT_TMP, "laydown"),
+    "--preboot", os.path.join(SCRIPT_TMP, "preboot"),
+]
 DISKUTIL_STUB = """#!/bin/bash
 # stands in for: diskutil info -plist <volume identifier, device or />
 d=$(dirname "$0")
@@ -121,7 +133,7 @@ def run(step, root, kit="", *more):
         else:
             flat.append(more[i])
             i += 1
-    args = ["/bin/bash", SCRIPT, step, "--root", root] + (["--kit", kit] if kit else []) + flat
+    args = ["/bin/bash", SCRIPT, step, "--root", root] + (["--kit", kit] if kit else []) + ISOLATED + flat
     r = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=300, env=script_env())
     return r.returncode, r.stdout + r.stderr
 
@@ -854,8 +866,8 @@ with tempfile.TemporaryDirectory() as td:
         fh.write(open(SCRIPT).read().replace("pro:Mac17,9:J714sAP", "pro:Mac17,9:J813AP"))
     shutil.copy(str(ROOT / "Resources/nvidia_gsp_ids.json"), td)      # the card list the script reads from beside itself
     km = fresh(td, "kindmixed"); own_numbers(km)
-    r = subprocess.run(["/bin/bash", mixed, "stage", "--root", km.efi, "--kit", km.kit_path, "--device-id", "none", "--laptop", "yes", "--gpu-id", "28A0", "--display", "8086:A7A0"],
-                       capture_output=True, text=True, timeout=300, env={k: v for k, v in os.environ.items() if k != v3_macos27.KIT_ENV})
+    r = subprocess.run(["/bin/bash", mixed, "stage", "--root", km.efi, "--kit", km.kit_path, *ISOLATED, "--device-id", "none", "--laptop", "yes", "--gpu-id", "28A0", "--display", "8086:A7A0"],
+                       capture_output=True, text=True, timeout=300, env=script_env())
     cm = plistlib.load(open(os.path.join(km.efi, "EFI", gg.STAGED, "config.plist"), "rb")) if r.returncode == 0 else None
     arm("control: a copy of the script whose table gives the MacBook Pro model the Air's board ID stages Mac17,9 and names board ID J813AP, not a decided pair",
         cm is not None and cm["PlatformInfo"]["Generic"]["SystemProductName"] == "Mac17,9" and "board ID J813AP" in r.stdout
@@ -1867,7 +1879,7 @@ echo "$me $mode" >> "@LOG@"
         return f, log
 
     def local(f, *more):
-        args = ["/bin/bash", SCRIPT, "local", "--kit", f.kit_path] + list(more)
+        args = ["/bin/bash", SCRIPT, "local", "--kit", f.kit_path] + ISOLATED + list(more)
         r = subprocess.run(args, capture_output=True, text=True, timeout=300, env=script_env())
         return r.returncode, r.stdout + r.stderr
 
