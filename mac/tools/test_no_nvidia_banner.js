@@ -7,7 +7,7 @@ const html = fs.readFileSync(__dirname + '/../Resources/index.html', 'utf8');
 const attr = (n) => { const m = html.match(new RegExp('data-' + n + '="([^"]*)"')); assert(m, 'index.html lacks data-' + n); return m[1]; };
 const elements = new Map();
 function element(id) {
-  if (!elements.has(id)) elements.set(id, { hidden: false, disabled: false, value: '', textContent: '', innerHTML: '', options: [], dataset: {kept: '', none: ''}, style: {}, classList: { toggle() {}, add() {}, remove() {} }, addEventListener() {}, setAttribute() {}, insertAdjacentHTML() {} });
+  if (!elements.has(id)) elements.set(id, { hidden: false, disabled: false, value: '', textContent: '', innerHTML: '', options: [], dataset: {kept: '', none: ''}, style: {}, closest() { return {hidden: false, style: {}}; }, classList: { toggle() {}, add() {}, remove() {} }, addEventListener() {}, setAttribute() {}, insertAdjacentHTML() {} });
   return elements.get(id);
 }
 const sandbox = {document: {getElementById: element, querySelectorAll() {return []}}, window: {webkit: {messageHandlers: {nm: {postMessage() {}}}}}};

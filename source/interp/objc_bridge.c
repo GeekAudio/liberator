@@ -3186,6 +3186,10 @@ static Protocol *a2x_map_protocol(unsigned long p, int depth) {
 void __arm2x86_objc_protocols(unsigned long pl, unsigned long npl, unsigned long refs, unsigned long nrefs) {
     unsigned long made = 0, fixed = 0;
     for (unsigned long i = 0; i < npl; i++) if (a2x_map_protocol(((unsigned long *)pl)[i], 0)) made++;
+    /* __objc_protorefs lives in __DATA_CONST, which the x86 dyld has already made read-only by the time this runs:
+       the first rewrite faulted (SIGBUS at the section's first slot). Native
+       libobjc rewrites protorefs while dyld still holds the segment writable; here the page is opened first. */
+    if (nrefs) make_writable((void *)refs, nrefs * sizeof(unsigned long));
     for (unsigned long i = 0; i < nrefs; i++) {
         unsigned long *slot = (unsigned long *)refs + i;
         Protocol *pr = a2x_map_protocol(*slot, 0);

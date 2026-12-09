@@ -27,15 +27,19 @@ arm("the three uploaders use the shared header", all("uploadMetaHeader(" in t fo
 slice_ = src.split("// meta-begin", 1)[1].split("// meta-end", 1)[0].split("\n", 1)[1]
 harness = "import Foundation\n" + slice_ + '''
 print(uploadMetaHeader(notes: "q\\"uote \\\\ back ~~~???", batch: "b1") ?? "nil")
+print(uploadMetaHeader(notes: "n", batch: "b2", reporter: "abababababababababababababababab") ?? "nil")
 '''
 with tempfile.TemporaryDirectory() as d:
     f = pathlib.Path(d) / "main.swift"; f.write_text(harness)
     exe = pathlib.Path(d) / "t"
     subprocess.run(["xcrun", "swiftc", "-Onone", str(f), "-o", str(exe)], check=True, capture_output=True, timeout=300)
-    out = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60).stdout.strip()
+    out, out2 = (subprocess.run([str(exe)], capture_output=True, text=True, timeout=60).stdout.strip().splitlines() + ["", ""])[:2]
 arm("the header has no padding or +/ characters", out != "nil" and not any(c in out for c in "+/="), out)
 doc = json.loads(base64.urlsafe_b64decode(out + "=" * (-len(out) % 4)))
 arm("it decodes to consent, the notes with quotes and backslashes intact, and the batch",
     doc == {"consent": True, "notes": 'q"uote \\ back ~~~???', "batch": "b1"}, str(doc))
+doc2 = json.loads(base64.urlsafe_b64decode(out2 + "=" * (-len(out2) % 4)))
+arm("a reporter token rides in the header when given (and is left out when empty, the line above)",
+    doc2 == {"consent": True, "notes": "n", "batch": "b2", "reporter": "ab" * 16}, str(doc2))
 print(f"{fails} failed")
 sys.exit(1 if fails else 0)

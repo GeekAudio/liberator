@@ -270,7 +270,11 @@ arm("golden-gate.txt is among the first files uploaded, before the file limit ca
 ggsrc = between(src, "# --- Golden Gate sources (read from macOS 26) ---", "# --- end Golden Gate sources ---")
 arm("no source looks among mounted volumes for macOS 27: the only way to it is the recorded identifiers",
     "/Volumes" not in ggsrc and 'for v in "$' not in ggsrc and ggsrc.count("gg_volumes \"$1\"") == 1)
-arm("nothing is mounted or changed by these sources", not any(w in between(src, "# --- Golden Gate sources (read from macOS 26) ---", "# --- end Golden Gate sources ---")
-                                                             for w in ("diskutil mount", "mount -", " rm ", "mv ", "> \"$")))
+# the macOS 27 kernel log reader writes only inside its own mktemp folder (links + Info.plist) and removes it; nothing else
+_gg = between(src, "# --- Golden Gate sources (read from macOS 26) ---", "# --- end Golden Gate sources ---")
+_own = _gg.count('rm -rf "$tmp"') + _gg.count('> "$a/Info.plist"')
+_gg = _gg.replace('rm -rf "$tmp"', "").replace('> "$a/Info.plist"', "")
+arm("nothing is mounted or changed by these sources (its own temp folder aside)", _own == 5 and 'mktemp -d /private/var/tmp/1401-m27log.' in src
+    and not any(w in _gg for w in ("diskutil mount", "mount -", " rm ", "mv ", "> \"$", "rm -")))
 print(f"{fails} failed")
 sys.exit(1 if fails else 0)

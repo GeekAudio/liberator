@@ -21,6 +21,7 @@ PCI = '''+-o display@0
 REDACTION = r'''
 import Foundation
 func sh(_ path: String, _ args: [String]) -> String { return "" }
+func shBounded(_ path: String, _ args: [String], seconds: Double) -> String { return "" }
 func services(_ name: String) -> [Int] { return [] }
 func str(_ value: Int, _ key: String) -> String? { return nil }
 func IOObjectRelease(_ value: Int) {}
@@ -167,7 +168,7 @@ with tempfile.TemporaryDirectory(prefix="nullmoth-card-log-tests-") as directory
     assert result.returncode == 1 and 'RESULT partial' in result.stdout, result
     print("PASS production collection tail includes WindowServer and reports partial collection")
     swift = read_swift(ROOT / "Sources/main.swift")
-    start, stop = 'func redact(_ s: String) -> String {', 'func hardwareFacts() -> String {'
+    start, stop = 'let personalNames: [String: String]', 'func hardwareFacts() -> String {'
     assert swift.count(start) == swift.count(stop) == 1
     redact = start + swift.split(start, 1)[1].split(stop, 1)[0]
     fixture = tmp / "redact.swift"

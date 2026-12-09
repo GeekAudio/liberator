@@ -127,8 +127,8 @@ cat > "$APP/Contents/Info.plist" <<PL
 <key>CFBundleName</key><string>Liberator</string>
 <key>CFBundleDisplayName</key><string>Liberator</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.9.0</string>
-<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>0.10.0</string>
+<key>CFBundleVersion</key><string>3</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHumanReadableCopyright</key><string>© 2026 NullMoth Systems</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -151,7 +151,7 @@ HASHES=$(mktemp -d)/BundleHashes.swift
   echo '    ]'; echo '}'
 } > "$HASHES"
 xcrun swiftc -warnings-as-errors -O -target x86_64-apple-macos15.0 -sdk "$SDK" -framework WebKit -framework Metal -framework IOKit \
-  Sources/StateFile.swift Sources/SoftFail.swift Sources/main.swift Sources/WebLock.swift Sources/App+Scan.swift Sources/App+Update.swift Sources/App+Usb.swift Sources/App+Logs.swift Sources/App+Run.swift Sources/Package.swift Sources/IORegistry.swift Sources/CrashReports.swift Sources/ReportUpload.swift Sources/Shell.swift Sources/Net.swift Sources/NetDriver.swift Sources/RyzenPower.swift Sources/PackagePin.swift Sources/Experimental.swift Sources/GPUBoost.swift Sources/ConfigChoice.swift Sources/TesterLane.swift Sources/ArmApps.swift Sources/App+Arm.swift Sources/ReachedDesktop.swift Sources/ReachedDesktopHardware.swift Sources/Profile.swift Sources/Redaction.swift Sources/Actions.swift Sources/Diagnostics.swift Sources/HardwareMap.swift Sources/HardwareMapWorker.swift Sources/NativePeripheralFacts.swift Sources/SavedReports.swift Sources/ReportQueue.swift Sources/Privileged.swift Sources/ReleaseSignature.swift Sources/UpdateChannel.swift Sources/Mirror.swift Sources/EfiRules.swift Sources/EfiCheck.swift Sources/TitleBar.swift Sources/DriverSettings.swift Sources/GpuFacts.swift Sources/SettingsPanel.swift Sources/GameMode.swift Sources/GameModeUI.swift Sources/OSGate.swift "$HASHES" -o "$APP/Contents/MacOS/Liberator"
+  Sources/StateFile.swift Sources/SoftFail.swift Sources/ReportFreshness.swift Sources/main.swift Sources/WebLock.swift Sources/App+Scan.swift Sources/App+Update.swift Sources/App+Usb.swift Sources/App+Logs.swift Sources/App+Run.swift Sources/Package.swift Sources/IORegistry.swift Sources/CrashReports.swift Sources/ReportUpload.swift Sources/Shell.swift Sources/Net.swift Sources/NetDriver.swift Sources/RyzenPower.swift Sources/PackagePin.swift Sources/Experimental.swift Sources/GPUBoost.swift Sources/ConfigChoice.swift Sources/TesterLane.swift Sources/ArmApps.swift Sources/App+Arm.swift Sources/ReachedDesktop.swift Sources/ReachedDesktopHardware.swift Sources/Profile.swift Sources/Redaction.swift Sources/Actions.swift Sources/Diagnostics.swift Sources/HardwareMap.swift Sources/HardwareMapWorker.swift Sources/NativePeripheralFacts.swift Sources/SavedReports.swift Sources/ReportQueue.swift Sources/Privileged.swift Sources/ReleaseSignature.swift Sources/UpdateChannel.swift Sources/Mirror.swift Sources/EfiRules.swift Sources/EfiCheck.swift Sources/TitleBar.swift Sources/DriverSettings.swift Sources/GpuFacts.swift Sources/SettingsPanel.swift Sources/GameMode.swift Sources/GameModeUI.swift Sources/OSGate.swift "$HASHES" -o "$APP/Contents/MacOS/Liberator"
 # --options runtime,library: library validation, so only code signed by the
 # same identity loads into the bundle. Was a bare ad-hoc signature, which let
 # any dropped-in library load into the process that asks for the password.

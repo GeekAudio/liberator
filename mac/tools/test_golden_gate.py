@@ -1124,6 +1124,35 @@ echo "$me $mode $pay ${A2X_BOARD:--}" >> "$data/Library/calls.log"
     vols = volumes("vols-old", versions=("26.7",))
     rc, out = run("finish", g.efi, g.kit_path, *FIN, vols)
     arm("a recorded volume that does not hold macOS 27 is refused", rc == 1 and "does not hold macOS 27" in out and calls(vols) == [], out)
+    # --- a stale record: the folders it names are gone because new startup files were made over the partition ---
+    PCA = ["--macos-major", "26", "--gpu-id", "2D05", "--cpu-vendor", "GenuineIntel", "--laptop", "no"]
+    for label, extra in (("stale", ""), ("stale27", " a2xbootarm=1"), ("stalebad", "BAD")):
+        sf = fresh(td, label)
+        cfgp = os.path.join(sf.efi, "EFI", "OC", "config.plist")
+        cfg = plistlib.load(open(cfgp, "rb"))
+        nv = cfg.setdefault("NVRAM", {}).setdefault("Add", {}).setdefault("7C436110-AB2A-4BBB-A880-FE41995C9F82", {})
+        nv["boot-args"] = (nv.get("boot-args", "") + extra).strip()
+        plistlib.dump(cfg, open(cfgp, "wb"))
+        if extra == "BAD":
+            open(cfgp, "w").write("<plist>not a plist")      # a config that cannot be read must keep the stop
+        json.dump({"state": "active", "from_major": 26, "target": "27", "staged_at": 1, "driver": "", "driver_installer": "",
+                   "system": "", "kit_md5": ""}, open(os.path.join(sf.efi, "EFI", "golden-gate.json"), "w"))
+        rc_s, out_s = run("status", sf.efi)
+        rc_g, out_g = run("stage", sf.efi, sf.kit_path, *PCA)
+        stale = [n for n in os.listdir(os.path.join(sf.efi, "EFI")) if n.startswith("golden-gate.json.stale-")]
+        if label == "stale":
+            rec = json.load(open(os.path.join(sf.efi, "EFI", "golden-gate.json")))
+            arm("a record saying active over a partition with only a non-27 EFI/OC reads as none in status",
+                rc_s == 0 and "Golden Gate state: none" in out_s, out_s)
+            arm("staging there moves the stale record aside and stages as a first run",
+                rc_g == 0 and len(stale) == 1 and rec.get("state") == "staged" and "starts as a first one" in out_g, out_g[-600:])
+        elif label == "stalebad":
+            arm("an unreadable config does not count as a fresh one: stage still stops and keeps the record",
+                rc_g == 1 and "not in the state its Golden Gate record says (active)" in out_g and not stale, out_g[-300:])
+        else:
+            arm("control: the same record over a macOS 27 EFI/OC (a2xbootarm=1) still stops and keeps the record",
+                rc_g == 1 and "not in the state its Golden Gate record says (active)" in out_g and not stale
+                and "Golden Gate state: active" in out_s, out_g[-400:] + out_s)
     # --- which kit the startup files came from: an update of the app must be able to tell an older kit's files ---
     kc = fresh(td, "kit-current")
     PCARGS = ["--macos-major", "26", "--gpu-id", "2D05", "--cpu-vendor", "GenuineIntel", "--laptop", "no"]
@@ -1186,7 +1215,17 @@ echo "$me $mode $pay ${A2X_BOARD:--}" >> "$data/Library/calls.log"
     arm("refresh from macOS 27 on a PC whose graphics path is not the NVIDIA one is refused, and nothing is changed",
         rc == 1 and "renewed from macOS 26" in out and os.path.exists(marker) and rstate()["kit_md5"] == old_md5
         and not os.path.exists(os.path.join(rf.efi, "EFI", ".golden-gate-scratch")), out)
+    # An older kit's platform driver drew the on-screen breadcrumbs on every start; a user updated from macOS 27 keeps it
+    # until refresh replaces it with this kit's (which draws them only with the a2xcrumbs boot argument).
+    acpi_rel = os.path.join("Kexts", "A2XACPIPlatform.kext", "Contents", "MacOS", "A2XACPIPlatform")
+    acpi_efi, acpi_kit = os.path.join(rf.efi, "EFI", "OC", acpi_rel), os.path.join(rf.kit_path, acpi_rel)
+    planted = os.path.isfile(acpi_efi) and os.path.isfile(acpi_kit)
+    if planted:
+        open(acpi_efi, "wb").write(b"OLD PLATFORM DRIVER: ACPI: crumbs on: framebuffer, box at top right (always)")
     rc, out = run("refresh", rf.efi, rf.kit_path, "--confirm", "--macos-major", "27", "--gpu-id", "2D05", "--cpu-vendor", "GenuineIntel", "--laptop", "no")
+    arm("refresh replaces an older platform driver (breadcrumbs always on) with this kit's own, byte for byte",
+        planted and os.path.isfile(acpi_efi) and md5_of(acpi_efi) == md5_of(acpi_kit) and b"always" not in open(acpi_efi, "rb").read(),
+        f"planted={planted} efi={os.path.isfile(acpi_efi)} kit={os.path.isfile(acpi_kit)}")
     efi_names = sorted(os.listdir(os.path.join(rf.efi, "EFI")))
     arm("refresh with a newer kit, run on macOS 27, replaces the startup files in use with ones made from the kept macOS 26 files",
         rc == 0 and "are now this kit's" in out and not os.path.exists(marker)
@@ -1773,6 +1812,16 @@ case " $* " in *" --apply "*) [ "$1" = --out ] && echo boot > "$2/BootKernelExte
     arm("control: a refusal that is not about the running macOS (exit 1) keeps its own words", rc == 1 and "Update to macOS 26.7.1" not in out and "refused its dry run" in out, out)
     rc, out = run("status", f.efi, "", "--step-log", os.path.join(td, "status.log"))
     arm("status writes no step log", rc == 0 and not os.path.exists(os.path.join(td, "status.log")), out)
+    # The one-button run reads the state from status's OK line with its own sed. That line once expected one space
+    # after OK while ok() prints three, so every app run stopped with "state could not be read". Run the exact sed.
+    import re as _re
+    ggline = [l for l in (ROOT / "Resources/nullmoth-setup.sh").read_text().splitlines() if l.strip().startswith('ggst=$(/bin/bash "$GGS" status')]
+    sedprog = _re.search(r"sed -n '([^']+)'", ggline[0]).group(1) if len(ggline) == 1 else ""
+    parsed = subprocess.run(["/usr/bin/sed", "-n", sedprog], input=out, capture_output=True, text=True).stdout.strip() if sedprog else ""
+    arm("the one-button run reads the state from status's real output (none, staged or active)",
+        parsed in ("none", "staged", "active"), repr((ggline, parsed, out[:120])))
+    bad = subprocess.run(["/usr/bin/sed", "-n", "s/^OK Golden Gate state: //p"], input=out, capture_output=True, text=True).stdout.strip()
+    arm("control: the one-space sed that shipped in Beta 8 and 9 reads nothing from the same output", bad == "", repr(bad))
     appjs_flow = (ROOT / "Resources/app.js").read_text()
     arm("the app shows the newest line of the step log while a step runs, and gives the install step hours",
         'if (event === "ggprogress") $("ggt").textContent = data;' in appjs_flow
@@ -1884,6 +1933,8 @@ echo "$me $mode" >> "@LOG@"
             ("no kit on this macOS, install", "absent", "apply", False, 0, ["get", "local --kit /Library/NullMoth/v3-kit --confirm"], ""),
             ("no kit on this macOS, check", "absent", "dry", False, 0, [], "Install gets this build's kit first"),
             ("another release's kit, install", "other", "apply", True, 0, ["get", "local --kit /Library/NullMoth/v3-kit --confirm"], ""),
+            ("another release's kit, check (Beta 9 ran the old kit's checks and stopped)", "other", "dry", True, 0, [], "Install gets this build's kit first and checks it then"),
+            ("control: this build's kit, check runs its real checks", "current", "dry", True, 0, ["local --kit KIT"], ""),
             ("this build's kit, install", "current", "apply", True, 0, ["local --kit KIT --confirm"], ""),
             ("no pin in this build", "stop", "apply", False, 1, [], "not offered")):
         d = os.path.join(td, "v3i-" + status + "-" + mode); os.makedirs(d)

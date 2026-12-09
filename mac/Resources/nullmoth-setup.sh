@@ -138,6 +138,14 @@ if [ -n "${V3I:-}" ]; then
     echo "NOTE there is no macOS 27 kit on this macOS yet; Install gets this build's kit first and checks it then"
     echo "RESULT ok"; exit 0
   fi
+  # An older release's kit is not checked either. Its own checks know nothing of this build's kit and refused what this
+  # build installs (Beta 9 on macOS 27: "the DriverKit cache ... is missing"), so Show me the changes stopped and the
+  # Install button never turned on. Install gets this build's kit, checks it against the pin, and dry-runs both of its
+  # installers before anything changes.
+  if [ "$ggst" = other ] && [ "$V3I" = dry ]; then
+    echo "NOTE the macOS 27 kit on this Mac is an older one; Install gets this build's kit first and checks it then"
+    echo "RESULT ok"; exit 0
+  fi
   [ "$ggst" = absent ] || [ -f "${GGKIT:-}/v3-kit.json" ] || { echo "STOP macOS 27 is not offered by this build of 1401. Nothing was changed"; echo "RESULT stop"; exit 1; }
   if [ "$ggst" = other ] || [ "$ggst" = absent ]; then
     if [ "$V3I" = apply ]; then
@@ -581,6 +589,9 @@ lshow() {  # <seconds> <log show arguments...>
   kill "$w" 2>/dev/null; wait "$w" 2>/dev/null
   return $rc
 }
+# True when less than 5 s of the collection's budget is left: a slow query then says it was not read, instead of
+# printing an empty result that reads as a clean machine.
+budget_gone() { [ -n "${COLLECT_DEADLINE:-}" ] && [ $(( COLLECT_DEADLINE - $(date +%s) )) -lt 5 ]; }
 # The same cap for any other command that can stall on a broken graphics stack (system_profiler, ioreg, kmutil): a
 # collection that waits on one of them past the watcher's limit loses every file after it.
 bounded() {  # <seconds> <command...>
@@ -900,7 +911,36 @@ sleep_wake_record() {
 # while it is mounted beside this macOS. Nothing is mounted or changed.
 # Privacy: a serial number is cut to its last 4 characters, a path under /Users loses the user's name, and of crash
 # reports only the file name and the interpreter's own lines are taken.
-gg_private() { sed -E 's#/Users/[^/[:space:]"]+#~#g'; }
+# /Users/<name> paths become ~; and the short and full names of macOS 27's accounts (GG_NAMES_LIST, one per line, read
+# as root from that volume's own directory store by gg_m27_names) become "user". The app's redaction cannot read that
+# store, so a full name on the macOS 27 volume would otherwise leave in its kernel log, errors and crash reports. The
+# names stay in this process's environment, never in a file. A name is replaced only as a whole word, like the app's
+# redaction: an account called "tim" must not turn "timeout" into "usereout".
+gg_private() {
+  if [ -n "${GG_NAMES_LIST:-}" ]; then
+    sed -E 's#/Users/[^/[:space:]"]+#~#g' | awk 'function w(c) { return c ~ /[A-Za-z0-9_-]/ }
+      BEGIN { n = split(ENVIRON["GG_NAMES_LIST"], L, "\n"); for (i = 1; i <= n; i++) if (length(L[i]) > 2) { N[++k] = L[i]; LN[k] = tolower(L[i]) } }
+      { for (i = 1; i <= k; i++) { s = $0; o = ""; pc = ""
+          while ((j = index(tolower(s), LN[i])) > 0) {   # any letter case: "JANE" is the name too
+            b = (j > 1) ? substr(s, j - 1, 1) : pc; a = substr(s, j + length(N[i]), 1)
+            if (!w(b) && !w(a)) o = o substr(s, 1, j - 1) "user"; else o = o substr(s, 1, j - 1 + length(N[i]))
+            pc = substr(N[i], length(N[i]), 1); s = substr(s, j + length(N[i])) }
+          $0 = o s }
+        print }'
+  else sed -E 's#/Users/[^/[:space:]"]+#~#g'; fi
+}
+gg_m27_names() {  # <macOS 27 data volume root> -> one name per line: each local account's short and full name
+  local p n
+  for p in "$1"/private/var/db/dslocal/nodes/Default/users/*.plist; do
+    [ -f "$p" ] && [ ! -L "$p" ] || continue
+    n=${p##*/}; n=${n%.plist}
+    case "$n" in _*|root|daemon|nobody|Guest) continue;; esac
+    printf '%s\n' "$n"
+    # the full name and each part of it: a first or last name alone identifies the person too
+    r=$(plutil -extract realname.0 raw -o - "$p" 2>/dev/null) && [ -n "$r" ] && { printf '%s\n' "$r"; printf '%s\n' "$r" | tr -cs '[:alpha:]' '\n'; }
+  done | awk 'length($0) > 2 && tolower($0) !~ /^(user|users|admin|administrator|guest|mac|macos|apple|home|test|system|default|shared|root)$/' \
+    | sort -u | awk '{ print length($0) "\t" $0 }' | sort -rn | cut -f2-   # longest first: the whole name before its parts
+}
 gg_kit() {  # <root of this macOS>
   local k="$1/Library/NullMoth/v3-kit" v
   echo "== v3 kit"
@@ -1043,6 +1083,69 @@ EOF
   echo "goldengate: crash reports listed $n"
   echo
 }
+# macOS 27's own system log, read from macOS 26. A start that hung, went black or rebooted before a panic could be
+# written leaves its story only there (the platform, interpreter and driver kernel lines), and no report carried it:
+# not one upload held a macOS 27 platform line, so boot failures could not be fixed from reports. log show reads an
+# archive made of links to the volume's log folders (measured: the same 148,105 kernel lines as the real archive),
+# so nothing is copied. Bounded: the newest boot in the twelve hours before the store's newest file, under 480 KB.
+gg_archive_info() {
+  local r='<dict><key>ContinuousTime</key><integer>0</integer><key>UUID</key><string>00000000-0000-0000-0000-000000000000</string><key>WallTime</key><integer>0</integer></dict>' k
+  printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' '<plist version="1.0"><dict>'
+  printf '<key>ArchiveIdentifier</key><string>%s</string>\n' "$(uuidgen)"
+  printf '%s\n' '<key>EndTimeRef</key><dict><key>ContinuousTime</key><integer>4611686018427387904</integer><key>UUID</key><string>00000000-0000-0000-0000-000000000000</string><key>WallTime</key><integer>4102444800000000000</integer></dict>'
+  for k in HighVolume Live Persist Signpost Special; do printf '<key>%sMetadata</key><dict><key>OldestTimeRef</key>%s</dict>\n' "$k" "$r"; done
+  for k in HighVolume Persist Signpost Special; do printf '<key>%sSizeLimit</key><integer>18446744073709551615</integer>\n' "$k"; done
+  printf '%s\n' '<key>OSArchiveVersion</key><integer>6</integer>' '<key>OSLoggingSupportProject</key><string>libtrace-1966.1.1</string>' '<key>OSLoggingSupportVersion</key><real>1966.1</real>' '</dict></plist>'
+}
+gg_kernel_log() {  # <macOS 27 data volume root>
+  local db="$1/private/var/db" tmp a d newest start
+  echo "== macOS 27 kernel log: its newest start, read from its own log store"
+  if budget_gone; then echo "(not read: the collection's time budget is used up)"; return 0; fi
+  if ! gg_dir "$1" private/var/db/diagnostics || ! gg_dir "$1" private/var/db/uuidtext \
+     || [ ! -d "$db/diagnostics" ] || [ ! -d "$db/uuidtext" ]; then echo "(not read: the log store is not there or is a link)"; return 0; fi
+  tmp=$(mktemp -d /private/var/tmp/1401-m27log.XXXXXXXX) || { echo "(not read: no private folder)"; return 0; }
+  a="$tmp/m27.logarchive"; mkdir "$a" || { rm -rf "$tmp"; echo "(not read: no private folder)"; return 0; }
+  for d in "$db"/diagnostics/* "$db"/uuidtext/*; do [ -d "$d" ] && [ ! -L "$d" ] && ln -s "$d" "$a/${d##*/}"; done
+  # log show refuses an archive without its metadata ("partial or missing metadata", then a trap). The keys are the
+  # ones log collect writes; the times only bound the archive, so the widest ones read everything (measured: every
+  # kernel line of a real macOS 27 archive).
+  gg_archive_info > "$a/Info.plist" || { rm -rf "$tmp"; echo "(not read: the archive description could not be written)"; return 0; }
+  newest=$(find "$db/diagnostics/Persist" "$db/diagnostics/Special" -type f -name '*.tracev3' -exec stat -f %m {} + 2>/dev/null | sort -n | tail -n 1)
+  if [ -z "$newest" ]; then rm -rf "$tmp"; echo "(not read: the log store holds no log files)"; return 0; fi
+  start=$(date -r $((newest - 43200)) '+%Y-%m-%d %H:%M:%S')
+  # Every line carries its boot's UUID (ndjson): only the newest boot is kept, whole, which is the start that failed.
+  # A time window alone kept minutes of one subsystem's repeated lines and none of the boot (measured, 138k lines).
+  lshow 120 --archive "$a" --start "$start" --style ndjson --predicate 'process == "kernel"' 2>/dev/null \
+    | awk '
+        match($0, /"bootUUID":"[0-9A-Fa-f-]+"/) {
+          b = substr($0, RSTART + 12, RLENGTH - 13)
+          if (b != cur) { cur = b; n = 0 }
+          ts = ""; if (match($0, /"timestamp":"[^"]*"/)) ts = substr($0, RSTART + 13, 26)
+          s = ""; if (match($0, /"senderImagePath":"[^"]*"/)) { s = substr($0, RSTART + 19, RLENGTH - 20); gsub(/\\\//, "/", s); sub(/.*\//, "", s) }
+          m = ""; if (match($0, /"eventMessage":"([^"\\]|\\.)*"/)) {
+            m = substr($0, RSTART + 16, RLENGTH - 17); gsub(/\\n/, " ", m); gsub(/\\"/, "\"", m); gsub(/\\\//, "/", m) }
+          if (m ~ /NVRM-fb: kapi event type 5 *$/ || m ~ /NVRM-xnu: >os_map_kernel_space/ || m ~ /NVRM-fb: flipToMemory #/) next
+          buf[++n] = ts " (" s ") " m
+        }
+        END { if (!n) { print "(no kernel lines in the store'"'"'s last twelve hours)"; exit }
+              print "boot " cur ": " n " kernel lines"
+              # A failed start is told by its beginning, by our own components (platform, interpreter, drivers) and by
+              # its end: past 480 KB the first and last 160 KB are kept, and between them every line from our own
+              # parts up to 160 KB more. The rest of the middle is counted.
+              h = 0; tot = 0
+              for (i = 1; i <= n; i++) { tot += length(buf[i]) + 1; if (tot > 160000) break; h = i }
+              e = n + 1; tot = 0
+              for (i = n; i > h; i--) { tot += length(buf[i]) + 1; if (tot > 160000) break; e = i }
+              for (i = 1; i <= h; i++) print buf[i]
+              tot = 0; left = 0
+              for (i = h + 1; i < e; i++) {
+                if (buf[i] ~ /\((NVRM|NVAccel|A2X|a2x|NMX|NMTrust|smbios|Lilu|AMFIPass)[^)]*\) / || buf[i] ~ /\) (ACPI|A2X|a2x)/) {
+                  tot += length(buf[i]) + 1; if (tot <= 160000) { print buf[i]; continue } }
+                left++ }
+              if (left) print "(" left " lines in the middle of this boot are left out: a report file holds at most 512 KB)"
+              for (i = (e > h ? e : h + 1); i <= n; i++) print buf[i] }'
+  rm -rf "$tmp"
+}
 gg_dir() {  # <volume root> <folder below it>: true when no step down to that folder is a symbolic link
   local cur=$1 part
   local IFS=/
@@ -1071,7 +1174,7 @@ if [ -n "$COLLECT" ]; then
   mkdir -p "$COLLECT" || { echo "RESULT stop"; exit 1; }
   # The watcher (nullmoth-log-watch) kills the whole collection at 360 s; every bounded command below stops at this
   # deadline instead, so the last file is written whole and the run ends on its own.
-  COLLECT_DEADLINE=$(( $(date +%s) + ${NULLMOTH_COLLECT_BUDGET:-320} ))
+  COLLECT_DEADLINE=$(( $(date +%s) + ${NULLMOTH_COLLECT_BUDGET:-330} ))
   # "Record flicker": 20 s of display timing taken while the user sees the flicker, before anything else runs. The
   # accelerator's zero-copy flip counters and the framebuffer's commit/flip properties every 0.25 s, the driver's
   # kernel messages, WindowServer's CPU and the refresh rate. Flicker never shows on a 60 Hz single-display test Mac,
@@ -1187,12 +1290,27 @@ if [ -n "$COLLECT" ]; then
     # whether it holds live surfaces, parked ones or a leak without these.
     echo; echo "== video memory"; sysctl -a 2>/dev/null | grep -E '^debug\.(nvrmfb_vram|nvaccel_vm)'
     } > "$COLLECT/driver-state.txt" 2>&1
+  # macOS 27's account names, for gg_private, before anything read from its volume is written
+  if want full && [ "$(m27_os_major)" -lt 27 ] && gg_volumes "" 2>/dev/null; then
+    GG_NAMES_LIST=$(gg_m27_names "$GG_DATA"); export GG_NAMES_LIST
+  fi
+  # The whole machine's fast part (nullmoth-probe.sh: devices, ACPI tables, kexts, services, storage, crash reports,
+  # findings) runs before the slow log queries, so a Mac whose log store is slow still sends it.
+  PROBE_OK=""
+  if want full && [ -f "$(dirname "$0")/nullmoth-probe.sh" ]; then
+    # shellcheck source=nullmoth-probe.sh
+    . "$(dirname "$0")/nullmoth-probe.sh" && PROBE_OK=1 && probe_static "$COLLECT"
+  fi
   if [ "$(m27_os_major)" -ge 27 ]; then
     m27_state > "$COLLECT/macos27-state.txt" 2>&1
     m27_bringup_logs > "$COLLECT/macos27-bringup-logs.txt" 2>&1
   elif [ -d /Library/NullMoth/golden-gate ] || [ -f /Library/NullMoth/v3-kit/v3-kit.json ]; then
     # On macOS 26, once Golden Gate has been started on this Mac: its steps, and what macOS 27 left on its own volume.
     gg_sources "" 2>&1 | gg_private >> "$COLLECT/golden-gate.txt"
+  fi
+  # Send logs only (a full query of macOS 27's log store is too slow for the first-login report)
+  if want full && [ "$(m27_os_major)" -lt 27 ] && gg_volumes ""; then
+    gg_kernel_log "$GG_DATA" 2>&1 | gg_private > "$COLLECT/macos27-kernel-log.txt"
   fi
   # the kernel's own words from the last boots: NVRM/NVAccel/NVRMFB print why they stopped (GSP boot, BAR, display).
   # The AMD/Intel test driver (NMXGPU, NMXAccel, amdgpu/i915/xe and DRM inside it) is in here too: before 1.14.4 none of
@@ -1282,7 +1400,15 @@ if [ -n "$COLLECT" ]; then
           # log show runs past --end (measured: this file ended in the current boot), so cut at the boot time here;
           # a line without a timestamp belongs to the line above it
           /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] / { keep = ($1 " " substr($2, 1, 8)) < end }
-          keep' | tail -n 8000
+          # Twelve hours of kernel lines ran past the 512 KB a report file may hold: the collector cut the file and warned
+          # "reached its size limit", which users read as "not sent" (issue 39). Keep the newest lines that fit (the end
+          # is how the failed boot ended) and say how many were left out. The unified log holds no per-boot banner to
+          # cut at (measured: no "Darwin Kernel Version" line in the kernel log), so the cut is by size.
+          keep { buf[++n] = $0 }
+          END { s = 1; tot = 0
+                for (i = n; i >= 1; i--) { tot += length(buf[i]) + 1; if (tot > 500000) { s = i + 1; break } }
+                if (s > 1) print "(the first " (s - 1) " lines of this boot are left out: a report file holds at most 512 KB)"
+                for (i = s; i <= n; i++) print buf[i] }'
   } > "$COLLECT/previous-boot-kernel-log.txt" 2>&1
   # errno 94 page-in failures in the last day, with the files their inodes name (see err94_files)
   want full && sleep_wake_record > "$COLLECT/sleep-wake.txt" 2>&1
@@ -1516,6 +1642,12 @@ if [ -n "$COLLECT" ]; then
   else
     fa_user_cache=$(getconf DARWIN_USER_CACHE_DIR 2>/dev/null)
     collect_failed_air "$COLLECT" "" "" /Library/GPUBundles/nvmtl/failed-air "${fa_user_cache%/}/nvmtl/failed-air"
+  fi
+  # The whole machine (nullmoth-probe.sh): devices, ACPI tables, kext refusals, failed services, every crash report,
+  # the system's errors this start and the starts before, macOS 27's from macOS 26, then findings.txt over all of it.
+  if want full; then
+    if [ -n "$PROBE_OK" ]; then probe_slow "$COLLECT"
+    else echo "(this build has no nullmoth-probe.sh)" > "$COLLECT/findings.txt"; fi
   fi
   # -h: act on a symbolic link itself, never on what it points at. Without it
   # root followed any link planted in the collection directory and made the
@@ -2467,7 +2599,7 @@ if [ -n "${GG:-}" ]; then
     # again: startup files that are staged stay, kernel collections that are made are judged as they are, and a
     # macOS 27 that is already on its volumes is not laid down a second time. The switch of startup files is last,
     # and the app asked the user about it before this run started.
-    ggst=$(/bin/bash "$GGS" status --root "$MP" 2>/dev/null | sed -n 's/^OK Golden Gate state: //p')
+    ggst=$(/bin/bash "$GGS" status --root "$MP" 2>/dev/null | sed -n 's/^OK *Golden Gate state: //p')
     ggrc=0
     # Startup files staged from an older kit are made again from this one. Without this an update of the app renewed
     # the packages on macOS 27 and left the older kit's startup files (its platform driver, its kernel patches) in
@@ -3502,7 +3634,7 @@ elif [ "$UPD" = prepare ]; then
       case "$MODEL" in MacBook*) stop "this Mac is set up as $MODEL, which macOS 26 does not support; make a new EFI with 1401 1.14 (it picks a laptop model macOS 26 runs), then prepare again";; esac
       [ -n "$MK" ] || stop "the OpenCore config sets no Mac model (PlatformInfo); macOS 26 needs MacPro7,1 here - make a new EFI with 1401 1.14"
       # Every section that names the model changes, not only the first: with PlatformInfo.Automatic off, macOS reads the
-      # SMBIOS/DataHub sections, and 1.14.1 changed Generic alone - the Mac stayed iMacPro1,1 (chat, botn0ught).
+      # SMBIOS/DataHub sections, and 1.14.1 changed Generic alone - the Mac stayed iMacPro1,1 (a user report).
       # Those sections also carry the board ID the installer checks, so it follows the model.
       for k in PlatformInfo.Generic.SystemProductName PlatformInfo.SMBIOS.SystemProductName PlatformInfo.DataHub.SystemProductName; do
         has "$k" || continue
@@ -3873,7 +4005,9 @@ fi
 phase_check_package() {
 # the app's test-driver switch runs setup without a package; 1.14 sent it through the package check
 # ("STOP package not found:", 4 uploads in the first hour of 1.14), so the switch did not work
-if [ -z "$USBMAP" ] && [ -z "$VERB" ] && [ -z "$EFIREAD" ] && [ -z "${GPUTEST:-}" ] && [ -z "${BACKLIGHT:-}" ] && [ -z "${HIDPI:-}" ] && [ -z "${HYBRID:-}" ] && [ -z "${RYZEN:-}" ] && [ -z "${GPUBOOST:-}" ] && [ -z "${EXPER:-}" ] && [ -z "${GAMEMODE:-}" ] && [ -z "${CODESIGN:-}" ] && [ "${AUTOLOGINOFF:-0}" = 0 ] && [ -z "${GG:-}" ] && { [ -z "$UPD" ] || [ $INSTALL_THEN_PREPARE = 1 ]; }; then
+# The Wi-Fi, GPU kit, RX 9070 and Ryzen limits switches were later left out of this list the same way (Beta 8/9
+# reports): test_setup_package_exempt.py now checks every option the app sends without a package.
+if [ -z "$USBMAP" ] && [ -z "$VERB" ] && [ -z "$EFIREAD" ] && [ -z "${GPUTEST:-}" ] && [ -z "${BACKLIGHT:-}" ] && [ -z "${HIDPI:-}" ] && [ -z "${HYBRID:-}" ] && [ -z "${RYZEN:-}" ] && [ -z "${GPUBOOST:-}" ] && [ -z "${XE:-}" ] && [ -z "${RDNA4:-}" ] && [ -z "${GPUKIT:-}" ] && [ -z "${ITLWM:-}" ] && [ -z "${RYZENLIM:-}" ] && [ -z "${EXPER:-}" ] && [ -z "${GAMEMODE:-}" ] && [ -z "${CODESIGN:-}" ] && [ "${AUTOLOGINOFF:-0}" = 0 ] && [ -z "${GG:-}" ] && { [ -z "$UPD" ] || [ $INSTALL_THEN_PREPARE = 1 ]; }; then
 # This driver is built for macOS 15 and 26 only and never installs anywhere else, whatever the app's page allowed (the
 # app refuses too, and the kexts refuse to start on any other Darwin).
 driver_os_ok "$(sw_vers -productVersion 2>/dev/null)" || stop "the driver is built for macOS 15 and 26; this Mac runs macOS $(sw_vers -productVersion 2>/dev/null). Nothing was changed"

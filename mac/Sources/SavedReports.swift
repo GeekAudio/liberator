@@ -172,6 +172,9 @@ enum SavedReports {
                 warningCount += 1
                 warnings.append(token + ": the collector reached its size or file limit."); continue
             }
+            // The privileged wrapper's own refusals (a changed script, a folder others can write) arrive as "STOP: ..."
+            // before any record. Users who patched a script by hand saw only "invalid record"; say what was refused.
+            if line.hasPrefix("STOP: ") { throw Failure(String(line.dropFirst(6))) }
             guard parts.count == 3, parts[0] == "NMCOLLECT_FILE" else { throw Failure("The collector returned an invalid record.") }
             let name = String(parts[1])
             guard name.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$"#, options: .regularExpression) != nil,
@@ -216,8 +219,11 @@ final class ReportUploadResult: @unchecked Sendable {
 // meta-begin (mac/tools/test_upload_meta.py compiles this slice on its own)
 /// The X-Meta header of an upload: the consent flag, the notes and the batch id as URL-safe base64 JSON. nil only if the
 /// dictionary could not be serialised, in which case the caller sends no header and the site refuses the report.
-func uploadMetaHeader(notes: String, batch: String) -> String? {
-    guard let meta = try? JSONSerialization.data(withJSONObject: ["consent": true, "notes": notes, "batch": batch]) else { return nil }
+func uploadMetaHeader(notes: String, batch: String, reporter: String = "") -> String? {
+    // reporter: this install's random token (ReportFreshness), so the server keeps only its newest send; left out empty
+    var fields: [String: Any] = ["consent": true, "notes": notes, "batch": batch]
+    if !reporter.isEmpty { fields["reporter"] = reporter }
+    guard let meta = try? JSONSerialization.data(withJSONObject: fields) else { return nil }
     return meta.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
         .replacingOccurrences(of: "=", with: "")
 }

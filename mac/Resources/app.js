@@ -198,17 +198,23 @@ function render(m) {
     $("verdict").innerHTML = `<p class="warn">${esc(V.noNvidiaGg)}</p><p>${why}</p>`;
     return;
   }
-  if (why) { $("verdict").innerHTML = `<p class="bad">Liberator can't be used here.</p><p>${why}</p>`; return; }
+  // On the kit's macOS the install is the kit's update of the whole Mac (Intel, AMD and NVIDIA graphics alike), not the NVIDIA
+  // driver: a Mac with no supported NVIDIA card, or one whose driver already runs, still gets the steps. Beta 8 and 9
+  // hid them in both cases, so the in-app update to a new beta never showed (issue 47).
+  const kit27 = m.major === 27 && m.arch === "x86_64" && !m.translated && !!m.goldenGate;
+  if (why && !kit27) { $("verdict").innerHTML = `<p class="bad">Liberator can't be used here.</p><p>${why}</p>`; return; }
   // On a starting system the driver there belongs to the other app; this one only makes the move.
   if (OS_FROM.includes(m.major)) {
     $("verdict").innerHTML = `<p class="good">${esc(V.ready)}</p>` + (on ? "" : `<p>${esc(V.driverHere)}</p>`);
     return;
   }
-  if (on) { $("verdict").innerHTML = `<p class="good">${esc(V.on27)}</p>`; return; }
+
   // All four kexts loaded with no NVIDIA Metal device is not "not running": on a laptop whose built-in screen is wired to
   // the processor graphics (no MUX switch) the card draws only its own outputs. Telling that user to restart sent them
   // round in circles (1401 #98).
-  $("verdict").innerHTML = m.kexts >= 4 ? `<p class="warn">${esc(V.loaded27)}</p><p>${esc(V.noMux)}</p>` : `<p class="warn">${esc(V.off27)}</p>`;
+  $("verdict").innerHTML = why ? `<p class="warn">${esc(V.update27)}</p><p>${why}</p>`
+    : on ? `<p class="good">${esc(V.on27)}</p>`
+    : m.kexts >= 4 ? `<p class="warn">${esc(V.loaded27)}</p><p>${esc(V.noMux)}</p>` : `<p class="warn">${esc(V.off27)}</p>`;
   // The driver steps: on the new system the install is the kit's own, so there is no package to get. The app refuses
   // the install with its reason when the kit is not on this Mac.
   S.kit = !!m.goldenGate;
@@ -470,6 +476,7 @@ $("cf").onclick = () => post({ act: "open", url: "https://buymeacoffee.com/nullm
 // every project Liberator is built on or downloads, with its author and licence
 $("cr").onclick = () => post({ act: "open", url: "https://github.com/nullmoth/1401/blob/main/NOTICE.md" });
 $("sl").onclick = () => { $("sl").disabled = true; $("slr").textContent = "Collecting and sending..."; post({ act: "sendLogs" }); };
+$("clr").onclick = () => { $("clr").disabled = true; post({ act: "clearReports" }); };
 $("fl").onclick = () => { $("sl").disabled = true; $("fl").disabled = true; $("slr").textContent = "Recording the display for 20 seconds, then sending..."; post({ act: "sendLogs", sample: "flicker" }); };
 $("od").onclick = () => post({ act: "optionalDiagnostics" });
 $("dr").onclick = () => post({ act: "importDiagnosticReceipt" });
@@ -563,6 +570,16 @@ NM.on = (m) => {
   if (m.event === "boostStatus") { $("bostr").textContent = m.data.text; return; }
   if (m.event === "tccStatus") { $("tccr").innerHTML = m.data.text ? `<span class="${m.data.ok ? "good" : "warn"}">${esc(m.data.text)}</span>` : ""; return; }
   if (m.event === "gpumapStatus") { $("gpumapr").textContent = m.data.text; if (m.data.done) $("gpumap").disabled = false; return; }
+  if (m.event === "reportsCleared") {
+    const d = m.data;
+    $("clr").disabled = false;
+    $("slr").innerHTML = !d.ok ? `<span class="warn">${esc(d.why || "Nothing was cleared.")}</span>`
+      : `<span class="good">Cleared ${Number(d.local) || 0} saved report(s) on this Mac.</span> ` +
+        (d.server >= 0 ? `nullmothsystems.com deleted ${Number(d.server)} report(s) this Mac sent.`
+                       : `<span class="warn">nullmothsystems.com could not be reached: the reports there are replaced by your next send.</span>`) +
+        " From now on Send logs sends only what is written after this.";
+    return;
+  }
   if (m.event === "logsDone") {
     const d = m.data;
     $("sl").disabled = false; $("fl").disabled = false;

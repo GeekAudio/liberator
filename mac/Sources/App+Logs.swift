@@ -34,6 +34,28 @@ extension App {
         }
     }
 
+    // "Clear old reports": the reports saved on this Mac go, every current log counts as handled (nothing written
+    // before now is sent again), nullmothsystems.com deletes every report this install sent, and a new reporter token
+    // starts. The token changes only when the server confirmed: a new one would leave the old reports out of reach.
+    func clearReports() {
+        let a = NSAlert()
+        a.messageText = "Clear old reports?"
+        a.informativeText = "Liberator deletes the reports saved on this Mac, asks nullmothsystems.com to delete every report this Mac sent, and from now on Send logs sends only what is written after this. Your own logs in Library/Logs/NullMoth stay."
+        a.addButton(withTitle: "Clear"); a.addButton(withTitle: "Cancel")
+        guard a.runModal() == .alertFirstButtonReturn else { send("reportsCleared", ["ok": false, "why": "Nothing was cleared."]); return }
+        DispatchQueue.global().async {
+            let fm = FileManager.default
+            var removed = 0
+            for s in (try? fm.contentsOfDirectory(at: logs.appendingPathComponent("Reports"), includingPropertiesForKeys: nil)) ?? [] {
+                if (try? fm.removeItem(at: s)) != nil { removed += 1 }
+            }
+            ReportFreshness.markAllHandled(in: logs)
+            let server = ReportFreshness.forgetOnServer(token: ReportFreshness.token())
+            if server != nil { ReportFreshness.rotateToken() }
+            DispatchQueue.main.async { self.send("reportsCleared", ["ok": true, "local": removed, "server": server ?? -1]) }
+        }
+    }
+
     // "Send logs" (two clicks: the button, then Send). Collects 1401's own logs, the driver's state, a redacted crash
     // report when the driver crashed, and - after macOS asks for the password - OpenCore's boot logs and saved panics
     // from every OpenCore partition (sticks included). Every file is uploaded with its SHA-256, and the site refuses
@@ -105,26 +127,21 @@ extension App {
             // Setup logs written before this app was built came from an older setup script. 1.11 sent 1.10's
             // "AMFIPass.kext is not in this OpenCore EFI" stops under a 1.11 label (13 uploads), beside the
             // newer run that had already fixed it. Pending files are kept: they are uploads that have not gone out yet.
-            let built = Bundle.main.executableURL.flatMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate } ?? .distantPast
-            let retained = sessions.filter { $0 != dir }.flatMap { session in
-                ((try? fm.contentsOfDirectory(at: session, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
-                    .filter { $0.lastPathComponent.hasPrefix("pending-") || ($0.lastPathComponent.hasPrefix("setup-") &&
-                        ((try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) >= built) }
+            // Only what is new goes up (ReportFreshness): an earlier send's unsent copies are dropped, because this
+            // collection replaces them, and a log in ~/Library/Logs/NullMoth goes only when it changed since its last
+            // confirmed send (whole, as a snapshot: the server keeps only the newest send). Before, every send repeated
+            // every earlier one.
+            for session in sessions where session != dir {
+                for f in (try? fm.contentsOfDirectory(at: session, includingPropertiesForKeys: nil)) ?? []
+                where f.lastPathComponent.hasPrefix("pending-") { try? fm.removeItem(at: f) }
             }
-            let mine = ((try? fm.contentsOfDirectory(at: logs, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
-                .sorted { ((try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) >
-                          ((try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
-            let pendingFiles = retained.filter { $0.lastPathComponent.hasPrefix("pending-") }
-            files += (mine + retained.filter { !$0.lastPathComponent.hasPrefix("pending-") })
-                .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
-                .sorted {
-                    let a = $0.lastPathComponent.hasPrefix("pending-")
-                    let b = $1.lastPathComponent.hasPrefix("pending-")
-                    if a != b { return a }
-                    return ((try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) <
-                           ((try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast)
-                }
-                .prefix(24)
+            let pendingFiles: [URL] = []
+            let fresh = ReportFreshness.freshLogs(in: logs, copyInto: dir)
+            // the 24 most recently written logs, by the log's own date (the snapshot copies are all new)
+            func written(_ i: ReportFreshness.Item) -> Date {
+                (try? URL(fileURLWithPath: i.log).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            }
+            files += fresh.items.sorted { written($0) < written($1) }.suffix(24).map(\.send)
             // the ARM translator's own logs (~/Library/Logs/NullMoth/arm), newest first, as copies in this report so the
             // queue redacts and uploads them like every other file
             files += self.armLogCopies(into: dir)
@@ -137,7 +154,7 @@ extension App {
                 let cr = dir.appendingPathComponent("crash-report.txt")
                 if writeReport(Array(crashes.prefix(3)), to: cr) { files.append(cr) }
             }
-            var ids: [String] = [], errs: [String] = collectionErrors
+            var ids: [String] = [], errs: [String] = collectionErrors + fresh.missed.map { "The log \($0) could not be copied into this report." }
             let savedReceipt = support.appendingPathComponent("Diagnostics/diagnostic-receipt.json")
             if fm.fileExists(atPath: savedReceipt.path) {
                 do {
@@ -152,7 +169,7 @@ extension App {
             if err != nil { errs.append("Some system logs could not be collected. See collect.txt for details.") }
             // Directory enumeration is unordered: a stick with many boot logs could crowd out
             // the GPU state, kernel log, or crash report. Always send those first.
-            let important = ["display-flicker-sample.txt", "hardware-map.json", "driver-state.txt", "driver-kernel-log.txt", "driver-display.txt", "previous-boot-kernel-log.txt", "display-trace.txt", "display-kernel.txt", "display-ws.txt", "gpu-all.txt", "driver-plugin-log.txt", "crash-report.txt", "driver-wsreset.log.txt", "diagnostic-session.json", "collect.txt", "driver-update-log.txt"]
+            let important = ["findings.txt", "display-flicker-sample.txt", "hardware-map.json", "probe-system.txt", "probe-devices.txt", "probe-kexts.txt", "probe-crashes.txt", "probe-macos27-errors.txt", "probe-errors-this-start.txt", "probe-errors-previous-starts.txt", "driver-state.txt", "driver-kernel-log.txt", "driver-display.txt", "previous-boot-kernel-log.txt", "macos27-kernel-log.txt", "display-trace.txt", "display-kernel.txt", "display-ws.txt", "gpu-all.txt", "driver-plugin-log.txt", "crash-report.txt", "driver-wsreset.log.txt", "diagnostic-session.json", "collect.txt", "driver-update-log.txt"]
             files.sort {
                 let a = supportCrashRank($0.lastPathComponent) ?? (important.firstIndex(of: $0.lastPathComponent) ?? important.count)
                 let b = supportCrashRank($1.lastPathComponent) ?? (important.firstIndex(of: $1.lastPathComponent) ?? important.count)
@@ -171,6 +188,8 @@ extension App {
                 return
             }
             ids = sent.ids; errs += sent.errors
+            // a log's sent offset moves only when the server confirmed that log's own file
+            ReportFreshness.recordConfirmed(fresh.items)
             DispatchQueue.main.async { self.send("logsDone", ["ok": !ids.isEmpty, "ids": ids, "errors": errs, "localPath": dir.path]) }
         }
     }

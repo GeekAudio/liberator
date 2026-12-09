@@ -113,6 +113,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
         case "usbWrite": usbWrite(b["sel"] as? [String: [String: Int]] ?? [:], efi: b["efi"] as? String ?? "auto")
         case "crashReport": crashReportFromWindow()
         case "sendLogs": sendLogs(sample: b["sample"] as? String ?? "")
+        case "clearReports": clearReports()
         case "gpumap": mapGPU()   // "Map my GPU" (experimental, opt-in)
         case "tccGrant": tccGrant()
         case "mountEfi": DispatchQueue.global().async { self.send("efiMount", EfiCheck.mount()) }
@@ -136,6 +137,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
             let saved = (b["on"] as? Bool).map { UpdateChannel.set(on: $0) } ?? true
             send("early", ["on": UpdateChannel.isOn, "saved": saved])
         // Intel Xe graphics through WhateverXe (setup --xe): setup downloads WhateverXe and its author's parts itself
+        case "gm": gmAction(b)       // the Tools tab's Game Mode card (it had no handler: its buttons did nothing)
         case "xe": run(mode: "verbose", pkg: "", efi: b["efi"] as? String ?? "auto", extra: ["--xe", (b["on"] as? Bool ?? false) ? "on" : "off"])
         // AMD Radeon RX 9070 / 9070 XT through AMDRadeonRDNA4 (setup --rdna4): setup downloads the author's release itself
         case "rdna4": run(mode: "verbose", pkg: "", efi: b["efi"] as? String ?? "auto", extra: ["--rdna4", (b["on"] as? Bool ?? false) ? "on" : "off"])
