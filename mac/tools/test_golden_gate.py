@@ -2060,7 +2060,7 @@ echo "$me $mode" >> "@LOG@"
     arm("the kit is copied to a private folder and only the copy is used, before anything reads it",
         script.index("chain_trusted \"$KIT\" && tree_trusted \"$KIT\"") < script.index('cp -R "$KIT" "$PRIV/kit"')
         < script.index('KIT="$PRIV/kit"') < script.index("  kit_ok || stop \"$(kit_refusal) Nothing was changed\"\n  kit_allowed"))
-    kit_runs = (script.count('/bin/bash "$PAY/$inst"') + script.count('/bin/bash "$SPAY/$sinst"') + script.count('/bin/bash "$LDIR/$linst"')
+    kit_runs = (script.count('/bin/bash "$PAY/$inst"') + script.count('/bin/bash "$SPAY/$sinst"') + script.count('run_kit_program "$LDIR/$linst" "$@" --apply')
                 + script.count('run_kit "$LDIR/$linst"') + script.count('run_kit "$KM"') + script.count('run_kit "$LDIR/make-kernel-collections.sh"'))
     # The collections refresh in finish (kc_refresh) runs the maker twice more, from its own name for the lay-down folder
     # (KC_LDIR, also inside the private copy) and through the same helper: 14 runs became 16.
@@ -2068,7 +2068,7 @@ echo "$me $mode" >> "@LOG@"
     kc = kc[:kc.index("\n}\n")]
     arm("every kit script is run from the private copy and never from the startup partition: four runs in finish, four in local, and the lay-down and the collections maker (also when finish refreshes the collections) through one helper",
         '"$ROOT/$DRIVER/$inst"' not in script and script.count('/bin/bash "$PAY/$inst"') == 4 and script.count('/bin/bash "$SPAY/$sinst"') == 4
-        and script.count('/bin/bash "$LDIR/$linst"') == 1 and script.count('/bin/bash "$@"') == 1 and script.count("/bin/bash ") == 11
+        and script.count('run_kit_program "$LDIR/$linst" "$@" --apply') == 1 and script.count('/bin/bash "$@"') == 1 and script.count("/bin/bash ") == 11
         # the eleventh: the Maxwell/Pascal copy's installer dry run, from the root-only private folder, after its own check
         and 'w="$PRIV/legacy"; out="$w/driver"' in script
         and 0 < script.index('tree_trusted "$out"') < script.index('/bin/bash "$out/$inst" --payload "$out"')
