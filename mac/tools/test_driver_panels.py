@@ -24,6 +24,8 @@ function element(id) {
 const context = {document:{getElementById:element, querySelectorAll(){return [];}},
   window:{webkit:{messageHandlers:{nm:{postMessage(){}}}}}, setTimeout};
 vm.createContext(context);
+const resources = require('path').dirname(process.argv[2]);
+vm.runInContext(fs.readFileSync(require('path').join(resources, 'localization.js'), 'utf8'), context);
 vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), context);
 const out = {};
 const base = {version:'3.3', kexts:0, metal:[], files:false, major:26, macos:'26.7.1', arch:'x86_64', translated:false,
