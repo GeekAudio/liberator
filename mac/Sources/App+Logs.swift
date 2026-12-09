@@ -133,7 +133,7 @@ extension App {
             // every earlier one.
             for session in sessions where session != dir {
                 for f in (try? fm.contentsOfDirectory(at: session, includingPropertiesForKeys: nil)) ?? []
-                where f.lastPathComponent.hasPrefix("pending-") { try? fm.removeItem(at: f) }
+                where f.lastPathComponent.hasPrefix("pending-") { SoftFail.value("remove an earlier send's pending file") { try fm.removeItem(at: f) } }
             }
             let pendingFiles: [URL] = []
             let fresh = ReportFreshness.freshLogs(in: logs, copyInto: dir)

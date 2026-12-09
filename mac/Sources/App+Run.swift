@@ -25,6 +25,19 @@ extension App {
         a.addButton(withTitle: L10n.text("Set up Local AI")); a.addButton(withTitle: L10n.text("Not now"))
         return a.runModal() == .alertFirstButtonReturn
     }
+    /// The experimental Maxwell/Pascal (GTX 900/1000) driver for macOS 27 is used only when the user asks for it
+    /// (nullmoth-golden-gate.sh --legacy-nvidia). Asked only on a machine whose NVIDIA cards are all Maxwell or Pascal:
+    /// a card the regular driver runs is never moved to the experimental one.
+    func askLegacyNvidia() -> Bool {
+        let ids = table["ids"] as? [String: Any] ?? [:]
+        let nvidia = pciIds().filter { $0.vendor == 0x10de && $0.device >= 0x1340 && $0.device <= 0x1d7f }
+        guard !nvidia.isEmpty, !pciIds().contains(where: { $0.vendor == 0x10de && ids[String(format: "%04X", $0.device)] != nil }) else { return false }
+        let a = NSAlert()
+        a.messageText = L10n.text("Use the experimental driver for this GTX 900 or 1000 card on macOS 27?")
+        a.informativeText = L10n.text("It is a test driver: it may not start, and macOS 27 then runs on the basic display. Without it, macOS 27 also runs on the basic display. You can start your current macOS from the boot picker either way.")
+        a.addButton(withTitle: L10n.text("Not now")); a.addButton(withTitle: L10n.text("Use the test driver"))
+        return a.runModal() == .alertSecondButtonReturn
+    }
 
     func run(mode: String, pkg: String, efi: String, extra: [String], expectedSha: String? = nil) {
         guard ["dry", "install", "remove", "usbmap", "verbose", "tahoe", "tahoecancel", "goldengate"].contains(mode),
@@ -153,6 +166,35 @@ extension App {
                     if bar.active { let b = bar.show(at: now); self.send("ggbar", ["pct": b.percent, "text": L10n.progress(b.text)]) }
                 }
                 t.resume(); watch = t
+            } else {
+                // Users saw nothing while an install ran (up to 30 min) and could not tell it was working. The run's
+                // lines come from the live copy the root side writes, every 2 s, whole lines only, redacted like the
+                // log; a file older than this run (an earlier one's) is never shown. The full log replaces them at the end.
+                let start = Date()
+                var seen: UInt64 = 0
+                var last = start
+                let t = DispatchSource.makeTimerSource(queue: DispatchQueue.global())
+                t.schedule(deadline: .now() + 2, repeating: 2)
+                t.setEventHandler { [self] in
+                    let now = Date()
+                    let path = GoldenGate.setupLive
+                    if let a = try? FileManager.default.attributesOfItem(atPath: path),
+                       let m = a[.modificationDate] as? Date, m >= start.addingTimeInterval(-1),
+                       let size = (a[.size] as? NSNumber)?.uint64Value, let h = FileHandle(forReadingAtPath: path) {
+                        if size < seen { seen = 0 }      // the run truncated the file after the first look
+                        if size > seen, (try? h.seek(toOffset: seen)) != nil, let d = try? h.read(upToCount: Int(min(size - seen, 1 << 20))),
+                           let cut = d.lastIndex(of: 0x0A) {
+                            let whole = d[d.startIndex..<cut]
+                            seen += UInt64(whole.count + 1)
+                            let lines = String(decoding: whole, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false)
+                                .map { redact(String($0)) }.filter { !$0.hasPrefix("RESULT ") }
+                            if !lines.isEmpty { self.send("live", lines); last = now }
+                        }
+                        try? h.close()
+                    }
+                    self.send("livestat", ["secs": Int(now.timeIntervalSince(start)), "quiet": Int(now.timeIntervalSince(last))])
+                }
+                t.resume(); watch = t
             }
             let run = Privileged.run(cmd, timeout: limit)
             watch?.cancel()
@@ -179,6 +221,7 @@ extension App {
             } else {
                 captureFailed = true
             }
+            if mode != "goldengate" { self.send("liveclear", true) }   // the full log below replaces the live lines
             _ = self.flush(log, from: 0)
             let cancelled = run.cancelled
             if let error = err {

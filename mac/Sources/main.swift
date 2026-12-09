@@ -257,6 +257,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
                 if r.runModal() == .alertFirstButtonReturn { extra.append("--report-consent") }
                 // Local AI on macOS 27 (opt-in, the kit's driver package carries it): staged by the finish step on a yes.
                 if askLocalAI() { extra.append("--local-ai") }
+                if askLegacyNvidia() { extra.append("--gg-legacy-nvidia") }
                 // An archive of this build's kit that is already in Downloads is used instead of downloading it again;
                 // setup checks it against the pin either way.
                 let name = GoldenGate.pinValue(App.goldenGatePin() ?? "", "name")

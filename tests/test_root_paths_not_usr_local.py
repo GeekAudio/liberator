@@ -11,6 +11,7 @@ import plistlib
 import re
 import subprocess
 import sys
+import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 fails = 0
@@ -66,4 +67,13 @@ if old.returncode == 0:
     arm("negative: the installer before the move named /usr/local/lib/nullmoth and the check sees it",
         "HOOK=/usr/local/lib/nullmoth/" in old.stdout)
 print(f"{fails} failed")
-sys.exit(1 if fails else 0)
+
+
+class Arms(unittest.TestCase):
+    """The checks above run as the module loads; this counts them for unittest discover."""
+    def test_every_arm_passes(self):
+        self.assertEqual(fails, 0)
+
+
+if __name__ == "__main__":
+    sys.exit(1 if fails else 0)

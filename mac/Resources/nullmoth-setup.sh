@@ -75,6 +75,14 @@ trap cleanup EXIT HUP INT TERM
 # >>> common.sh stopclean
 stop() { echo "STOP $*"; cleanup; echo "RESULT stop"; exit 1; }
 # <<< common.sh stopclean
+# mirror_fw DIR LIST: fills DIR from NullMoth's mirror, which keeps every listed firmware file under its SHA-256
+# (LIST lines: "<sha256>  <path>"). GitLab and kernel.org rate-limit installs that ask for files one by one (HTTP 429),
+# so upstream is only the fallback for what the mirror lacks. A file that does not match its checksum is removed.
+mirror_fw() {
+  awk '{print $1, $2}' "$2" | xargs -P 4 -n 2 sh -c 'case "$2" in *..*|/*) exit 0;; esac; [ -f "$0/$2" ] && exit 0
+    mkdir -p "$(dirname "$0/$2")" && curl -fsL --connect-timeout 15 --max-time 120 --retry 2 -o "$0/$2" \
+      "https://nullmothsystems.com/mirror/$1" && [ "$(shasum -a 256 "$0/$2" | cut -c1-64)" = "$1" ] || rm -f "$0/$2"' "$1"
+  return 0; }
 [ "$(id -u)" = 0 ] || { [ -n "$COLLECT" ] && [ "$SCOPE" = driver ]; } || { echo "STOP needs administrator rights"; echo "RESULT stop"; exit 1; }
 # AppleHDA for macOS 26 from this Mac's own Apple-sealed macOS 15 volume (on | off | status), opt-in; its own script does it
 [ -n "${AHDA:-}" ] && { AHS="$(dirname "$0")/nullmoth-apple-hda.sh"; [ -f "$AHS" ] || { echo "STOP this build of 1401 has no AppleHDA step"; echo "RESULT stop"; exit 1; }; exec /bin/bash "$AHS" "$AHDA" --audio-path "${AHDAPATH:-}" ${AHDAF:+--from-folder "$AHDAF"}; }
@@ -207,8 +215,10 @@ nvlegacy_fw() {
   sel="$ft/.nvlegacy.list"
   grep -v '^#' "$list" | awk -v chips=" $chips " '{split($2, a, "/"); if ($2 ~ /^LICENSES\// || (a[1] == "nvidia" && index(chips, " " a[2] " "))) print $1 "  " $2}' > "$sel"
   n=$(wc -l < "$sel" | tr -d ' ')
+  mirror_fw "$ft" "$sel"
   while read -r _ p; do
     case "$p" in *..*|/*) continue;; esac
+    [ -f "$ft/$p" ] && continue
     mkdir -p "$(dirname "$ft/$p")" &&
       { curl -fsL --connect-timeout 15 --max-time 120 --retry 3 --retry-delay 2 -o "$ft/$p" "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$commit/$p" ||
         curl -fsL --connect-timeout 15 --max-time 120 --retry 3 --retry-delay 2 -o "$ft/$p" "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/$p?id=$commit"; }
@@ -1785,8 +1795,11 @@ if [ -n "${GPUTEST:-}" ]; then
     # One archive per folder first: fetching hundreds of files one by one drew HTTP 429 from GitLab and 503 from
     # kernel.org on every try (1.14.1 reports and five more, an AMD GPU needs ~700 files). Only the listed
     # files are kept from an archive, and every file is still checked against the list below.
+    mirror_fw "$FT" "$FWLIST"
     FA="$FT.arc"
     for d in $FWDIRS; do
+      # a folder the mirror filled completely needs no archive
+      awk -v d="$d" 'index($2,d)==1{print $2}' "$FWLIST" | while IFS= read -r p; do [ -f "$FT/$p" ] || echo x; done | grep -q x || continue
       rm -rf "$FA"; mkdir -p "$FA" || break
       curl -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 120 --retry 4 --retry-delay 5 "https://gitlab.com/kernel-firmware/linux-firmware/-/archive/$COMMIT/linux-firmware-$COMMIT.tar.gz?path=${d%/}" \
         | tar -xzf - -C "$FA" --strip-components 1 2>/dev/null || { note "folder archive for $d not available, fetching its files one by one"; continue; }

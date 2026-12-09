@@ -30,7 +30,7 @@ enum ReportFreshness {
         arc4random_buf(&bytes, bytes.count)       // the kernel's random source
         let s = bytes.map { String(format: "%02x", $0) }.joined()
         guard let dir = try? stateDir() else { return nil }
-        try? FileManager.default.removeItem(at: dir.appendingPathComponent("reporter.txt"))
+        _ = SoftFail.value("remove the old reporter token") { try FileManager.default.removeItem(at: dir.appendingPathComponent("reporter.txt")) }
         return (try? SavedReports.create(Data((s + "\n").utf8), in: dir, name: "reporter.txt")) != nil ? s : nil
     }
 
@@ -44,8 +44,8 @@ enum ReportFreshness {
     }
     private static func writeMap(_ map: Any, _ name: String) {
         guard let dir = try? stateDir(), let data = try? JSONSerialization.data(withJSONObject: map, options: [.sortedKeys]) else { return }
-        try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
-        _ = try? SavedReports.create(data, in: dir, name: name)
+        _ = SoftFail.value("replace \(name)") { try FileManager.default.removeItem(at: dir.appendingPathComponent(name)) }
+        _ = SoftFail.value("write \(name)") { try SavedReports.create(data, in: dir, name: name) }
     }
     static func saveOffsets(_ merged: [String: Int]) { writeMap(merged, "log-offsets.json") }
     static func headHash(_ data: Data, upTo n: Int) -> String { ReportQueue.hash(data.prefix(min(n, 4096))) }
@@ -117,7 +117,7 @@ enum ReportFreshness {
         req.setValue(token, forHTTPHeaderField: "X-Reporter")
         let done = DispatchSemaphore(value: 0)
         var removed: Int?
-        URLSession.shared.dataTask(with: req) { data, resp, _ in
+        timedSession(30).dataTask(with: req) { data, resp, _ in
             if (resp as? HTTPURLResponse)?.statusCode == 200, let data,
                let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { removed = j["removed"] as? Int }
             done.signal()

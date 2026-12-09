@@ -747,5 +747,12 @@
   "The log %@ could not be copied into this report.": "无法将日志 %@ 复制到这份报告。",
   "Liberator sends updated NullMoth logs, driver state, OpenCore startup logs, hardware and system diagnostics, and crash, hang and panic reports from the last 14 days. It removes personal identifiers before sending. You get a report ID to post in the NullMoth Discord.": "Liberator 会发送有更新的 NullMoth 日志、驱动状态、OpenCore 启动日志、硬件和系统诊断信息，以及最近 14 天的崩溃、卡死和内核崩溃报告。发送前会移除可识别个人身份的信息。发送后可将取得的报告编号贴到 NullMoth Discord。",
   "Liberator sends a diagnostic report to nullmothsystems.com to help investigate this Mac. It includes updated NullMoth logs, driver state, update diagnostics, OpenCore startup logs, device and driver information, ACPI tables, system errors, and crash, hang and panic reports from the last 14 days. When available, it also includes logs and panics from the last macOS 27 startup. A separately imported diagnostics receipt is included only if that session allowed upload, and only as a validated count and configuration summary. The hardware map shows what the kernel detects. Before sending, Liberator removes personal identifiers including account and personal names it finds, Wi-Fi network names, email addresses, serial numbers and device addresses. macOS asks for your password to read system and startup logs.": "Liberator 会将诊断报告发送到 nullmothsystems.com，以便排查本机问题。报告包含有更新的 NullMoth 日志、驱动状态、更新诊断、OpenCore 启动日志、设备与驱动信息、ACPI 表、系统错误，以及最近 14 天的崩溃、卡死和内核崩溃报告。若可读取，也会包括 macOS 27 上次启动的日志和内核崩溃记录。仅当对应会话已授权上传时，才会随报告发送另行导入的诊断凭据，而且只包含经过验证的数量和配置摘要。硬件映射显示内核识别到的设备。发送前，Liberator 会移除识别到的账户名、姓名、Wi-Fi 网络名、电子邮箱地址、序列号和设备地址等可识别个人身份的信息。macOS 会询问密码以读取系统和启动日志。",
-  "the macOS 27 kit on this Mac is an older one; Install gets this build's kit first and checks it then": "本机使用的是旧版 macOS 27 支持套件。点按「安装」后，Liberator 会先下载并验证本版本的套件。"
+  "the macOS 27 kit on this Mac is an older one; Install gets this build's kit first and checks it then": "本机使用的是旧版 macOS 27 支持套件。点按「安装」后，Liberator 会先下载并验证本版本的套件。",
+  "Use the experimental driver for this GTX 900 or 1000 card on macOS 27?": "要在 macOS 27 上为这张 GTX 900 或 GTX 1000 系列显卡启用实验驱动吗？",
+  "It is a test driver: it may not start, and macOS 27 then runs on the basic display. Without it, macOS 27 also runs on the basic display. You can start your current macOS from the boot picker either way.": "此驱动仍在测试中。如果驱动未能启动，macOS 27 会使用基本显示模式。选择不启用此驱动时，macOS 27 也会使用基本显示模式。无论如何选择，你都可以从启动选择器启动当前的 macOS。",
+  "Use the test driver": "使用测试驱动",
+  "%@ s": "%@ 秒",
+  "%@ min %@ s": "%@ 分钟 %@ 秒",
+  "Running for %@.": "已运行 %@。",
+  "Running for %@. Still working. The last log line was %@ ago. Some steps take minutes between log lines.": "已运行 %@，操作仍在进行。上一条日志在 %@ 前写入。某些步骤可能几分钟才写入一条日志。"
 }

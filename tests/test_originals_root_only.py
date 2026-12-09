@@ -10,6 +10,7 @@ chmod must fail. Run: python3 tests/test_originals_root_only.py
 import os
 import re
 import sys
+import unittest
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CASES = [  # installer, folder variable, the creating command's pattern
@@ -42,4 +43,13 @@ for path, var, create in CASES:
     arm(f"{path}: the {var} folder is made root-only where it is created", locked(text, var, create))
     mutant = text.replace("chmod 700", "chmod 755")
     arm(f"mutant: {path} without the root-only chmod fails", not locked(mutant, var, create))
-sys.exit(1 if fails else 0)
+
+
+class Arms(unittest.TestCase):
+    """The checks above run as the module loads; this counts them for unittest discover."""
+    def test_every_arm_passes(self):
+        self.assertEqual(fails, 0)
+
+
+if __name__ == "__main__":
+    sys.exit(1 if fails else 0)

@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EXCEPTIONS = {
     "mac/Resources/nullmoth-setup.sh": "3,100 lines of straight-line code with 230 optional probes; needs the phase split and a full Mac Pro run first",
     "kit/lib/common.sh": "a sourced library: it must not change the caller's shell options",
+    "mac/Resources/nullmoth-probe.sh": "sourced by nullmoth-setup.sh for Send logs: it must not change the caller's shell options",
 }
 SET_U = re.compile(r"^set (-[a-zA-Z]*u[a-zA-Z]*|-o nounset)\b", re.M)
 

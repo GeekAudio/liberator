@@ -61,10 +61,10 @@ let original = "NVMTL_A=1\n# it's \"quoted\" $(touch \(tmp)/pwned) `touch \(tmp)
 try! original.write(toFile: confPath, atomically: true, encoding: .utf8)
 guard case .conf(let newText) = try! DriverSettings.plan(local, fps, "Game=60,*=0", bootArgs: ba, conf: original) else { fatalError() }
 let owner = "\(getuid()):\(getgid())"
-let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/sh"); p.arguments = ["-c", DriverSettings.command(local, .conf(newText), owner: owner)]
+let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/sh"); p.arguments = ["-C", "-c", DriverSettings.command(local, .conf(newText), owner: owner)]
 try! p.run(); p.waitUntilExit()
 let after = try! String(contentsOfFile: confPath, encoding: .utf8)
-check(p.terminationStatus == 0 && after == newText, "the command writes exactly the planned conf")
+check(p.terminationStatus == 0 && after == newText, "the command writes exactly the planned conf with noclobber enabled")
 check(after.contains("# it's \"quoted\" $(touch") && !FileManager.default.fileExists(atPath: tmp + "/pwned") && !FileManager.default.fileExists(atPath: tmp + "/pwned2"),
       "quotes, $( ) and backticks in the existing conf are written as text, never run")
 check((try! FileManager.default.contentsOfDirectory(atPath: tmp)).count == 1, "no temporary file is left beside the conf")

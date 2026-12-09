@@ -24,9 +24,17 @@ class NmxAudioPlist(unittest.TestCase):
         self.assertEqual((dsp["IOClass"], dsp["IOProviderClass"], dsp["CFBundleIdentifier"]),
                          ("NMXAudio", "IOPCIDevice", "com.nullmoth.NMXAudio"))
 
-    def test_both_personalities_name_the_same_driver_class_and_probe_score(self):
+    def test_every_personality_names_the_same_driver_class_and_probe_score(self):
         self.assertEqual({v["IOClass"] for v in self.p.values()}, {"NMXAudio"})
-        self.assertEqual({v["IOProbeScore"] for v in self.p.values()}, {5000})
+        self.assertEqual({k: v["IOProbeScore"] for k, v in self.p.items() if k != "HDAudioNVIDIA"},
+                         {"HDAudio": 5000, "HDAudioDSPMode": 5000})
+
+    def test_the_nvidia_personality_outbids_only_on_nvidia_hd_audio(self):
+        # NVIDIA's HDMI/DP audio function is claimed by a higher score on NVIDIA's own vendor id only
+        nv = self.p["HDAudioNVIDIA"]
+        self.assertEqual((nv["IOPCIClassMatch"], nv["IOPCIMatch"], nv["IOProbeScore"]),
+                         ("0x04030000&0xffff0000", "0x000010de&0x0000ffff", 300000))
+        self.assertEqual(set(self.p), {"HDAudio", "HDAudioDSPMode", "HDAudioNVIDIA"})
 
 
 if __name__ == "__main__":

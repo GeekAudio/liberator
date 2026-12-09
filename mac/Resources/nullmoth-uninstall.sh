@@ -9,6 +9,7 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
 # would take out a driver the user still wants.
 KEXTS="NVRM NVAccel NVRMFB NVRMAGDC NVPrimarySelector NMXAudio NMIntelFB NMGopFB NMTrustList"; EXT=/Library/Extensions; GB=/Library/GPUBundles
 KC=/Library/KernelCollections/AuxiliaryKernelExtensions.kc
+# >>> liberator only (macOS 27's Maxwell/Pascal package; the driver's own uninstall.sh has no such package)
 # The Maxwell/Pascal extensions (NVIDIA's 387 resource manager and NullMoth's bridge) go with the driver only when macOS 27's
 # driver package placed them: its record names every file it added. The same extensions placed by another kit (the
 # Maxwell/Pascal kit on macOS 26) belong to that kit and stay, like every other product's extensions.
@@ -20,6 +21,7 @@ for k in NVDAStartupWeb NVDAResmanWeb NVDAGM100HalWeb NVDAGP100HalWeb NVRMLegacy
   KEXTS="$KEXTS $k"; [ -z "$id" ] || WEBIDS="$WEBIDS$k=$id
 "
 done
+# <<< liberator only
 K=/System/Library/Kernels/kernel
 KARG=(--allow-missing-kdk); [ -f "$K" ] && KARG+=(--kernel "$K")   # without a matching Kernel Debug Kit, kmutil needs --allow-missing-kdk
 KB=/System/Library/KernelCollections/BootKernelExtensions.kc
@@ -44,7 +46,7 @@ ours_listed() {
   local k id
   for k in $KEXTS; do
     id=com.nullmoth.$k; [ "$k" != NVPrimarySelector ] || id=org.hackintosh.experimental.NVPrimarySelector
-    case "$k" in NVDA*) id=$(printf '%s' "$WEBIDS" | sed -n "s/^$k=//p"); [ -n "$id" ] || continue;; esac
+    case "$k" in NVDA*) id=$(printf '%s' "$WEBIDS" | sed -n "s/^$k=//p"); [ -n "$id" ] || continue;; esac   # liberator only
     if printf '%s\n' "$1" | grep -Fwq -- "$id"; then echo "$id"; return 0; fi
   done
   return 1

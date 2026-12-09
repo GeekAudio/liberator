@@ -104,7 +104,8 @@ arm("the build runs the OS gate test and compiles OSGate into the app",
     "tests/os_gate/main.swift" in build and 'Sources/OSGate.swift "$HASHES"' in build)
 arm("nothing a 2.x user sees mentions another driver or macOS 27 (the page, the app's and setup's refusals)",
     "macOS 27" not in appjs and "27 driver" not in (ROOT / "Sources/OSGate.swift").read_text()
-    and "27 driver" not in setup and "OS_FROM.includes(m.major)" in appjs and "const OS_FROM = [15, 26]" in appjs)
+    and "27 driver" not in "\n".join(l for l in setup.splitlines() if not l.lstrip().startswith("#"))   # comments are not shown
+    and "OS_FROM.includes(m.major)" in appjs and "const OS_FROM = [15, 26]" in appjs)
 arm("on any other macOS a driver release is never offered, and the bundled package is never downloaded",
     '"newer": driverOK && (have.isEmpty' in main and "let driverOK = OSGate.driverInstallAllowed(major: OSGate.currentMajor)" in main
     and main.index("guard OSGate.driverInstallAllowed", main.index("    func download() {")) < main.index("startDownload(name: Package.name"))

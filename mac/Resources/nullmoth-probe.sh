@@ -326,7 +326,8 @@ probe_static() {  # <collect folder>
 }
 probe_slow() {  # <collect folder>
   local c=$1
-  if [ "$(sw_vers -productVersion 2>/dev/null | cut -d. -f1)" -lt 27 ] 2>/dev/null && gg_volumes "" 2>/dev/null; then
+  # only where this setup reads macOS 27's volume (Liberator); the 1401 app's setup has no Golden Gate part
+  if command -v gg_volumes >/dev/null 2>&1 && [ "$(sw_vers -productVersion 2>/dev/null | cut -d. -f1)" -lt 27 ] 2>/dev/null && gg_volumes "" 2>/dev/null; then
     probe_m27 "$GG_DATA" "$c" 2>&1 | gg_private | probe_cap > "$c/probe-macos27-errors.txt"
     for f in "$c"/m27-crash-*.txt; do [ -f "$f" ] && gg_private < "$f" > "$f.p" && mv -f "$f.p" "$f"; done
   fi

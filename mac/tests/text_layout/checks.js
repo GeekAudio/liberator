@@ -44,7 +44,7 @@ if (chinese) {
 } else {
   check(!document.querySelector(".chinese-prose") && document.querySelector("h1").textContent === "Your Mac, mapped", "English fallback layout");
 }
-const machine = {version:"0.10.0",macos:"26.7.4",major:26,arch:"x86_64",gpus:[{name:"NVIDIA GeForce RTX 3080",vendor:"10DE",supported:true,tested:false}],
+const machine = {version:"0.11.0",macos:"26.7.4",major:26,arch:"x86_64",gpus:[{name:"NVIDIA GeForce RTX 3080",vendor:"10DE",supported:true,tested:false}],
   yt6801:true,hwModel:"MacPro6,1",
   kexts:4,metal:["NVIDIA GeForce RTX 3080","Intel UHD Graphics 770"],files:true,opencore:"DBG-108-2026-11-18",installedDriverVersion:"2.9.102",goldenGate:true,ggKit:"current",ggKeptMB:27000,packages:[]};
 NM.on({event:"scan", data:machine});
@@ -99,4 +99,18 @@ for (const result of [{ok:false}, {ok:true, local:2, server:3}, {ok:true, local:
   }
   check(content.scrollWidth <= content.clientWidth + 2, "clear report outcome overflowed");
 }
+document.querySelector('.tab[data-t="drv"]').click();
+const liveLog = document.querySelector("#logwrap");
+const timer = document.querySelector("#runstat");
+NM.on({event:"live", data:["NOTE Running this step."]});
+check(!liveLog.hidden && document.querySelector("#log").textContent.includes("Running this step."), "live log is missing");
+NM.on({event:"livestat", data:{secs:74, quiet:33}});
+await new Promise(resolve => setTimeout(resolve, 0));
+const expectedTime = t("Running for %@. Still working. The last log line was %@ ago. Some steps take minutes between log lines.",
+  t("%@ min %@ s", 1, 14), t("%@ s", 33));
+check(timer.textContent === expectedTime, "elapsed time or quiet warning is incomplete");
+if (chinese) check(/\p{Script=Han}/u.test(expectedTime) && timer.querySelector(".sentence"), "live status is not localized or wrapped");
+check(content.scrollWidth <= content.clientWidth + 2, "live status overflowed");
+NM.on({event:"liveclear", data:true});
+check(!timer.textContent && !document.querySelector("#log").textContent, "final log did not clear the live state");
 return {locale:document.documentElement.lang, width:innerWidth, ok:true};
