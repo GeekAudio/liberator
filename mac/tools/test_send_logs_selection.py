@@ -30,8 +30,9 @@ class Selection(unittest.TestCase):
         self.assertTrue(any(k in "display-flicker-sample.txt" for k in critical_names()))
 
     def test_the_flicker_sample_leads_the_send_order(self):
-        m = re.search(r'let important = \["([^"]+)"', MAIN)
-        self.assertEqual(m.group(1), "display-flicker-sample.txt")
+        # Beta 10: the small findings list goes first, then the flicker sample, ahead of every other file
+        m = re.search(r'let important = \["([^"]+)", "([^"]+)"', MAIN)
+        self.assertEqual((m.group(1), m.group(2)), ("findings.txt", "display-flicker-sample.txt"))
 
     @unittest.skipUnless(shutil.which("xcrun"), "needs Xcode")
     def test_with_twenty_critical_files_the_first_eight_given_are_kept_in_order(self):

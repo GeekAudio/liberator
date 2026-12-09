@@ -4,6 +4,9 @@ import IOKit
 import Metal
 import Cocoa
 
+// Read once per run of the app: every file of a send is redacted with the same list, without a dscl and networksetup
+// call per file.
+let personalNames: [String: String] = personalIdentities(run: { shBounded($0, $1, seconds: 10) })
 func redact(_ s: String) -> String {
     let user = NSUserName(), full = NSFullUserName()
     let homes = [NSHomeDirectory(), URL(fileURLWithPath: "/Users").appendingPathComponent(user).path]
@@ -16,7 +19,9 @@ func redact(_ s: String) -> String {
         for k in ["IOPlatformSerialNumber", "IOPlatformUUID", "serial-number"] { if let v = str(e, k), v.count > 3 { exact[v] = "[removed]" } }
         IOObjectRelease(e)
     }
+    for (k, v) in personalNames where exact[k] == nil { exact[k] = v }
     if full.count > 2 { exact[full] = "user" }
+    for part in nameParts(full) where exact[part] == nil { exact[part] = "user" }
     if user.count > 2 { exact[user] = "user" }
     return redactSupportText(s, homes: homes, identities: exact)
 }
@@ -115,7 +120,9 @@ func uploadReports(files: [URL], pendingFiles: [URL], in dir: URL, notes: String
         return out
     }
     out.errors += prepared.warnings
-    let selected = ReportQueue.select(prepared.entries)
+    // the collector's own cap: Send logs now carries the whole-machine probe and findings.txt, and 16 left most of it
+    // on the Mac (the server allows 120 uploads an hour from one address)
+    let selected = ReportQueue.select(prepared.entries, limit: 48)
     if prepared.entries.count > selected.count { out.errors.append("More reports are saved for the next Send logs attempt.") }
     for entry in selected {
         let body = entry.bytes, sha = entry.sha, name = entry.name
@@ -123,7 +130,7 @@ func uploadReports(files: [URL], pendingFiles: [URL], in dir: URL, notes: String
         req.httpMethod = "POST"; req.httpBody = body
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         req.setValue(name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "log.txt", forHTTPHeaderField: "X-File-Name")
-        if let meta = uploadMetaHeader(notes: notes, batch: batch) { req.setValue(meta, forHTTPHeaderField: "X-Meta") }
+        if let meta = uploadMetaHeader(notes: notes, batch: batch, reporter: ReportFreshness.token()) { req.setValue(meta, forHTTPHeaderField: "X-Meta") }
         req.setValue(sha, forHTTPHeaderField: "X-Content-SHA256")
         let outcome = uploadWithRetry(req, sha: sha)
         if let id = outcome.0 {

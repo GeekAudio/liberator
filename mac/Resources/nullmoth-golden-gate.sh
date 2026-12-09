@@ -345,9 +345,29 @@ heal() {         # a swap stopped between its two renames leaves no EFI/OC: put 
       || stop "macOS 26's startup files are back, but the record could not be updated"
   fi
 }
+# A record whose folders are gone: new startup files were made over a partition Golden Gate had used (a fresh EFI,
+# OpenCore Legacy Patcher), so only EFI/OC is there. When that EFI/OC is not macOS 27's (no a2xbootarm=1, which every
+# macOS 27 config carries), the record is stale and the run starts as a first one; a 27 config keeps the stop, since
+# taking it for macOS 26's would lose the way back. Beta 7-9 reports stopped here with "record says active".
+stale_record() {
+  case "$1" in staged|active) ;; *) return 1;; esac
+  layout_ok none || return 1
+  # only a config that reads can say it is not macOS 27's: an unreadable one keeps the stop
+  plutil -lint "$C" >/dev/null 2>&1 || return 1
+  plutil -extract NVRAM.Add.7C436110-AB2A-4BBB-A880-FE41995C9F82.boot-args raw -o - "$C" 2>/dev/null | grep -qw 'a2xbootarm=1' && return 1
+  return 0
+}
 state_or_stop() {
   heal
   ST=$(read_state) || stop "the Golden Gate state file on this partition is not one 1401 wrote. Nothing was changed"
+  # Only staging acts on a stale record (it starts the move over); every other step still refuses a partition that
+  # does not match its record, and status only reads it as none.
+  if [ "$STEP" = stage ] && stale_record "$ST"; then
+    local old; old="$EFI/$STATE.stale-$(date -u +%Y%m%d%H%M%S)"
+    mv "$EFI/$STATE" "$old" || stop "the Golden Gate record says $ST but its folders are gone, and the record could not be moved aside. Nothing was changed"
+    note "the Golden Gate record said $ST, but this partition holds only EFI/OC and it is not macOS 27's: its startup files were made again. The old record is kept as ${old##*/} and this run starts as a first one"
+    ST=none
+  fi
   layout_ok "$ST" || stop "the startup partition is not in the state its Golden Gate record says ($ST). Nothing was changed"
 }
 is_1401_efi() {
@@ -1582,6 +1602,8 @@ main() {
 case "$STEP" in
 status)
   ST=$(read_state) || stop "the Golden Gate state file on this partition is not one 1401 wrote"
+  # status writes nothing: a stale record reads as none here, and the next step that writes moves it aside
+  if stale_record "$ST"; then note "the Golden Gate record says $ST, but only EFI/OC is here and it is not macOS 27's: read as none"; ST=none; fi
   ok "Golden Gate state: $ST"; echo "RESULT ok"; exit 0;;
 
 preflight)
@@ -1907,11 +1929,17 @@ rollback|cancel|remove)
     ok "no macOS 27 laid down by this app is recorded on this Mac: no volume was removed"
     echo "RESULT ok"; exit 0
   fi
+  # settle: flush the disks, but never wait on it for long. A bare sync waits on every disk this Mac has, and one
+  # busy disk or stale network share held Remove for over five minutes (it would wait forever on a dead share). The
+  # volume going was unmounted just before, which already wrote it out; this only lets the disk catch up.
+  settle() { local sp n=0; sync </dev/null >/dev/null 2>&1 & sp=$!   # detached: a stuck sync must not hold the output the app reads
+    while kill -0 "$sp" 2>/dev/null && [ "$n" -lt "${GG_SETTLE_SECS:-30}" ]; do sleep 1; n=$((n + 1)); done
+    kill "$sp" 2>/dev/null; return 0; }
   step "Removing the macOS 27 volumes"
   for u in $found; do
     # unmounted first and the disk settled, so that nothing of the volume is still in use when it goes
     "$DISKUTIL" unmount force "$u" >/dev/null 2>&1
-    sync
+    settle
     "$DISKUTIL" apfs deleteVolume "$u" >/dev/null 2>&1 || stop "volume $u could not be removed. The startup files are back as they were; restart this Mac and try again"
   done
   # the folder Preboot holds for that volume group, never the running system's

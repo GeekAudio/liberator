@@ -36,7 +36,7 @@
  data-ready="This Mac can make the move. Use Prepare for Golden Gate below."
  data-other-os="Liberator starts from macOS 15 or macOS 26 and runs on macOS 27; this Mac runs %@."
  data-driver-here="Liberator does not install the driver for this macOS: that is the 1401 app. Liberator's driver is the one for macOS 27."
- data-on27="macOS 27 is running with the NullMoth driver."
+ data-on27="macOS 27 is running with the NullMoth driver." data-update27="macOS 27 is running. Updating Liberator below works on this Mac; the NVIDIA driver part does not apply, because:"
  data-loaded27="The driver is loaded, but macOS shows no NVIDIA Metal device yet."
  data-no-mux="On a laptop whose built-in screen is wired to the Intel or AMD graphics (no MUX switch), the NVIDIA card draws only the displays plugged into its own HDMI or DisplayPort: connect one there and restart. Otherwise restart once; if it stays this way, use Send logs."
  data-no-nvidia-gg="The NVIDIA driver steps do not apply to this Mac. Golden Gate below can still make the move; the reason the driver cannot be used is:"
@@ -133,7 +133,7 @@
 <p class="row" data-l10n-rich><label><input type="checkbox" class="expitem" id="exp-igpuproxy" data-id="igpuproxy"> <b>Panel on the integrated GPU</b></label> Hybrid laptops: shows the built-in screen through a proxy head when the panel is wired to the integrated GPU.</p>
 <p class="row" data-l10n-rich><label><input type="checkbox" class="expitem" id="exp-xvt" data-id="xvt"> <b>AMD / Intel video decode</b></label> AV1 and VP9 hardware decode on AMD and Intel GPUs.</p>
 <p class="row" data-l10n-rich><label><input type="checkbox" class="expitem" id="exp-hybrid20" data-id="hybrid20"> <b>Hybrid laptops: newest Intel graphics</b></label> Lets the hybrid panel driver replay a wake on Lunar Lake and Panther Lake graphics. Only matters with hybrid laptop mode on; written from Linux's display code and not yet run on that hardware.</p>
-<p class="row" data-l10n-rich><label><input type="checkbox" class="expitem" id="exp-rtd3" data-id="rtd3"> <b>Idle GPU deep sleep</b></label> Lets the NVIDIA card drop into its deepest idle power state (runtime D3) when nothing is using it. Written and tested offline; its savings and its wake-up are measured on the studio machine before it is recommended.</p>
+<p class="row" data-l10n-rich><label><input type="checkbox" class="expitem" id="exp-rtd3" data-id="rtd3"> <b>Idle GPU deep sleep</b></label> Lets the NVIDIA card drop into its deepest idle power state (runtime D3) when nothing is using it. Written and tested offline; its savings and its wake-up are measured on a test machine before it is recommended.</p>
 <p class="row" data-l10n-rich><label><input type="checkbox" class="expitem" id="exp-aspm" data-id="aspm"> <b>Idle link power saving</b></label> Asks the PCIe link between the NVIDIA card and the motherboard to rest (ASPM L1) while the card is idle, where both ends support it. Off by default: the driver leaves the link as the firmware set it, because a link that rests on a board not built for it can stall or drop the card. Turn it off again if the screen freezes when the machine is idle.</p>
 <p class="row"><label><input type="checkbox" class="expitem" id="exp-gameprio" data-id="gameprio"> <b>Game GPU priority</b></label> Raises a game's GPU priority.</p>
 <p class="row" data-l10n-rich><label><input type="checkbox" class="expitem" id="exp-hwrt" data-id="hwrt"> <b>Hardware ray queries</b></label> Ray queries on the RT cores through NullMoth's own acceleration structures.</p>
@@ -210,9 +210,9 @@
 <section id="t-crash" hidden>
 <h1>Something still wrong?</h1>
 <div class="pane card"><p class="sh">Send logs</p>
-<p>Liberator sends what it did, the driver's state, crash reports, OpenCore's startup logs and a numeric device map, with names, serial numbers and addresses removed. You get a report ID to post in the NullMoth Discord.</p>
+<p>Liberator sends updated NullMoth logs, driver state, OpenCore startup logs, hardware and system diagnostics, and crash, hang and panic reports from the last 14 days. It removes personal identifiers before sending. You get a report ID to post in the NullMoth Discord.</p>
 <p class="small">If the driver could not translate a shader, up to 24 of those shaders (at most 4 MB, from the apps you ran) are attached so the failure can be reproduced. They are sent only when you press the button. To stop the driver keeping them, create the empty file /Library/GPUBundles/nvmtl/no-failed-air.</p>
-<p class="row"><button type="button" class="b go" id="sl">Send logs to NullMoth</button> <button type="button" class="b" id="fl">Record the flicker</button></p>
+<p class="row"><button type="button" class="b go" id="sl">Send logs to NullMoth</button> <button type="button" class="b" id="fl">Record the flicker</button> <button type="button" class="b" id="clr">Clear old reports</button></p>
 <p class="small">Record the flicker: press it while the screen flickers. Liberator records 20 seconds of how the driver puts frames on the display and sends it with your logs.</p>
 <p id="slr"></p></div>
 <div class="pane card"><p class="sh">Crash report</p>

@@ -69,7 +69,7 @@ class Deadline(unittest.TestCase):
 
     def test_the_collection_sets_its_deadline_under_the_watchers_kill(self):
         source = (ROOT / 'Resources/nullmoth-setup.sh').read_text()
-        self.assertIn('COLLECT_DEADLINE=$(( $(date +%s) + ${NULLMOTH_COLLECT_BUDGET:-320} ))', source)
+        self.assertIn('COLLECT_DEADLINE=$(( $(date +%s) + ${NULLMOTH_COLLECT_BUDGET:-330} ))', source)
         watch = (ROOT / 'RuntimeCheck/log_watch.c').read_text()
         self.assertIn('>= 360.0', watch)
         for command in ('bounded 40 system_profiler SPDisplaysDataType', 'bounded 30 ioreg -r -c IOPCIDevice -l -w0', 'bounded 30 kmutil showloaded'):

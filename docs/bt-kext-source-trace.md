@@ -34,7 +34,7 @@ a per-entry value in the OpenCore config used by tests (`tests/test_v3_macos27.p
 kext's Info.plist, so it is not a property of the kext build.
 
 ## RealtekBluetoothFirmware
-- Upstream: thegwchr (account gone). The notes call the studio's earlier binary "1.0.2, pristine build" (id 6964aae7).
+- Upstream: thegwchr (account gone). The notes call the earlier test binary "1.0.2, pristine build" (id 6964aae7).
 - 1.0.3: adds a reset step (vendor command 0xfc66, 200 ms, re-read) before the firmware upload, and sets a "USB Product Name".
 - 1.0.4: drops that product-name property (the name-only change); loader selection otherwise as 1.0.3.
 - The 1.0.4 executable still contains the string `1.0.2`, so its internal version text was not updated.

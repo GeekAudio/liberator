@@ -7,11 +7,12 @@ const html = fs.readFileSync(__dirname + '/../Resources/index.html', 'utf8');
 const attr = (n) => { const m = html.match(new RegExp('data-' + n + '="([^"]*)"')); assert(m, 'index.html lacks data-' + n); return m[1]; };
 const elements = new Map();
 function element(id) {
-  if (!elements.has(id)) elements.set(id, { hidden: false, disabled: false, value: '', textContent: '', innerHTML: '', options: [], dataset: {kept: '', none: ''}, style: {}, classList: { toggle() {}, add() {}, remove() {} }, addEventListener() {}, setAttribute() {}, insertAdjacentHTML() {} });
+  if (!elements.has(id)) elements.set(id, { hidden: false, disabled: false, value: '', textContent: '', innerHTML: '', options: [], dataset: {kept: '', none: ''}, style: {}, closest() { return {hidden: false, style: {}}; }, classList: { toggle() {}, add() {}, remove() {} }, addEventListener() {}, setAttribute() {}, insertAdjacentHTML() {} });
   return elements.get(id);
 }
 const sandbox = {document: {getElementById: element, querySelectorAll() {return []}}, window: {webkit: {messageHandlers: {nm: {postMessage() {}}}}}};
 vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(__dirname + '/../Resources/localization.js', 'utf8'), sandbox);
 vm.runInContext(fs.readFileSync(__dirname + '/../Resources/app.js', 'utf8'), sandbox);
 Object.assign(element('verdict').dataset, {otherOs: attr('other-os'), ready: attr('ready'), noNvidiaGg: attr('no-nvidia-gg'), driverHere: attr('driver-here')});
 const machine = (extra) => Object.assign({arch:'x86_64', translated:false, macos:'26.0', major:26, gpus:[], kexts:0, metal:[], files:false,

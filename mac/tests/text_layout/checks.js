@@ -44,9 +44,10 @@ if (chinese) {
 } else {
   check(!document.querySelector(".chinese-prose") && document.querySelector("h1").textContent === "Your Mac, mapped", "English fallback layout");
 }
-NM.on({event:"scan",data:{version:"0.8.0",macos:"26.7.4",major:26,arch:"x86_64",gpus:[{name:"NVIDIA GeForce RTX 3080",vendor:"10DE",supported:true,tested:false}],
+const machine = {version:"0.10.0",macos:"26.7.4",major:26,arch:"x86_64",gpus:[{name:"NVIDIA GeForce RTX 3080",vendor:"10DE",supported:true,tested:false}],
   yt6801:true,hwModel:"MacPro6,1",
-  kexts:4,metal:["NVIDIA GeForce RTX 3080","Intel UHD Graphics 770"],files:true,opencore:"DBG-108-2026-11-18",installedDriverVersion:"2.9.102",goldenGate:true,ggKit:"current",ggKeptMB:27000,packages:[]}});
+  kexts:4,metal:["NVIDIA GeForce RTX 3080","Intel UHD Graphics 770"],files:true,opencore:"DBG-108-2026-11-18",installedDriverVersion:"2.9.102",goldenGate:true,ggKit:"current",ggKeptMB:27000,packages:[]};
+NM.on({event:"scan", data:machine});
 const path = "/Library/Logs/NullMoth/" + ("測試路徑-very-long-segment/".repeat(14)) + "status.json";
 const why = "無法下載更新，請檢查快取檔案 " + path + "，確認空間後再試一次。";
 NM.on({event:"upd", data:{state:"error",why}});
@@ -72,5 +73,30 @@ if (chinese) {
   check(document.querySelector("#ytcard p").textContent === t("Ethernet: Motorcomm YT6801 (the author's driver, test)"), "the Ethernet card is not localized");
   const done = document.querySelector("#ggprep").dataset.done;
   check(done.includes("FileVault") && /\p{Script=Han}/u.test(done), "the localized FileVault warning is missing");
+}
+document.querySelector('.tab[data-t="drv"]').click();
+NM.on({event:"scan", data:{...machine, macos:"27.2", major:27, gpus:[], kexts:0, metal:[]}});
+const updateVerdict = document.querySelector("#verdict");
+check(!document.querySelector("#steps").hidden && !document.querySelector("#dry").disabled, "macOS 27 update steps are unavailable");
+check(updateVerdict.textContent.includes(updateVerdict.dataset.update27), "macOS 27 update explanation is missing");
+if (chinese) check(/\p{Script=Han}/u.test(updateVerdict.dataset.update27), "macOS 27 update explanation is not localized");
+
+document.querySelector('.tab[data-t="crash"]').click();
+const clear = document.querySelector("#clr");
+const status = document.querySelector("#slr");
+clear.click();
+check(clear.disabled, "clear reports should wait for a response");
+for (const result of [{ok:false}, {ok:true, local:2, server:3}, {ok:true, local:2, server:-1}]) {
+  NM.on({event:"reportsCleared", data:result});
+  await new Promise(resolve => setTimeout(resolve, 0));
+  check(!clear.disabled, "clear reports did not restore the button");
+  const expected = !result.ok ? t("Nothing was cleared.") : result.server >= 0
+    ? t("nullmothsystems.com deleted %@ report(s) this Mac sent.", 3)
+    : t("nullmothsystems.com could not be reached: the reports there are replaced by your next send.");
+  check(status.textContent.includes(expected), "clear report outcome was not shown in full");
+  if (chinese) {
+    check(/\p{Script=Han}/u.test(expected) && status.querySelector(".sentence"), "clear report outcome was not localized or wrapped");
+  }
+  check(content.scrollWidth <= content.clientWidth + 2, "clear report outcome overflowed");
 }
 return {locale:document.documentElement.lang, width:innerWidth, ok:true};
