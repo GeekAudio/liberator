@@ -21,6 +21,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <sys/mman.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 #include <objc/runtime.h>
 extern FILE *a2x_errf(void);   /* the runtime's report stream (ARM2X86_ERRFILE, else stderr) */
@@ -2608,6 +2609,18 @@ static IMP make_imp(unsigned long armimp, const char *types, const char *selname
       the superclass, so a translated class under a NATIVE class that has C++ structors DOES get its
       .cxx_construct called by the runtime — measured, "HAZARD REAL" — and with it in the method list every
       such ivar would be constructed TWICE. Keeping it out of the list leaves exactly one caller: ours. */
+/* The public runtime has no setter for the destructor bit. Preserve the
+   existing bridge behaviour on every unverified class layout. */
+static pthread_once_t a2x_dtor_once = PTHREAD_ONCE_INIT;
+static int a2x_dtor_supported;
+static void a2x_check_dtor_layout(void) {
+#if defined(__x86_64__)
+    char version[32];
+    size_t size = sizeof version;
+    a2x_dtor_supported = sysctlbyname("kern.osversion", version, &size, NULL, 0) == 0
+        && size == sizeof("26B123") && !memcmp(version, "26B123", size);
+#endif
+}
 static void a2x_enable_cxx_destructor(Class cls) {
     /* x86_64 objc4 on 26B123: cache_t::_flags is at class byte 30 and
        FAST_CACHE_HAS_CXX_DTOR is bit 2. Dynamically allocated classes are
@@ -2765,7 +2778,10 @@ static void add_methods(Class cls, unsigned long ml, int replace, IMP *cxx_ctor_
         }
         if (!strcmp(sn, ".cxx_destruct")) {
             /* This output is supplied only for a freshly allocated instance class. */
-            if (cxx_ctor_out && class_addMethod(cls, sel, ni, types))
+            if (replace || !cxx_ctor_out || !ni || (strcmp(types, "v16@0:8") && strcmp(types, "v@:")))
+                continue;
+            pthread_once(&a2x_dtor_once, a2x_check_dtor_layout);
+            if (a2x_dtor_supported && class_addMethod(cls, sel, ni, types))
                 a2x_enable_cxx_destructor(cls);
             continue;
         }
