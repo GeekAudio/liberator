@@ -21,6 +21,7 @@ LDF=${HOST_LD_DIR:+-B$HOST_LD_DIR -fuse-ld=$HOST_LD_DIR/ld}
 case "${A2X_APP_PROFILE:-}" in
     "") APPF= ;;
     Finder) APPF=-DA2X_FINDER_DTORS=1 ;;
+    WindowManager) APPF=-DA2X_SWIFT_CELLS=1 ;;
     *) echo "Unknown A2X_APP_PROFILE" >&2; exit 2 ;;
 esac
 python3 "$D/mksigtable.py" "$D/sig_table.h" || exit 2

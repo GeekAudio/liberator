@@ -1739,7 +1739,7 @@ extern unsigned long __arm2x86_cb_near(unsigned long fn, unsigned long want_base
 #define A2X_NEAR_LEN      (4096UL * 32UL)
 static pthread_mutex_t g_relcell_mu = PTHREAD_MUTEX_INITIALIZER;
 static unsigned long g_relcell_site[A2X_RELCELL_SITES];
-static signed char g_relcell_ok[A2X_RELCELL_SITES];
+static signed char g_relcell_kind[A2X_RELCELL_SITES];
 static unsigned g_relcell_nsite, g_relcell_n;
 static int g_relcell_state;                     /* 0 = not checked, 1 = usable, -1 = off */
 
@@ -1747,7 +1747,8 @@ static int g_relcell_state;                     /* 0 = not checked, 1 = usable, 
       Control Center 1.6 s per start once the site table was full, more than the faults it removed. Only return
       sites inside libswiftCore's __TEXT (found once) are looked up, and a full table means "no". */
 static unsigned long g_swc_lo, g_swc_hi;
-static int a2x_relcell_site_ok(unsigned long ret) {
+#include "swift_cells.h"
+static int a2x_swift_site(unsigned long ret) {
     if (!g_swc_lo) {
         g_swc_lo = 1;
         void *f = dlsym(RTLD_DEFAULT, "swift_retain");
@@ -1766,19 +1767,23 @@ static int a2x_relcell_site_ok(unsigned long ret) {
         }
     }
     if (ret < g_swc_lo || ret >= g_swc_hi) return 0;
-    for (unsigned i = 0; i < g_relcell_nsite; i++) if (g_relcell_site[i] == ret) return g_relcell_ok[i];
-    if (g_relcell_nsite >= A2X_RELCELL_SITES) return 0;
+    for (unsigned i = 0; i < g_relcell_nsite; i++) if (g_relcell_site[i] == ret) return g_relcell_kind[i];
+    if (g_relcell_nsite >= A2X_RELCELL_SITES) return CELL_NONE;
     Dl_info di;
-    int ok = dladdr((const void *)(uintptr_t)ret, &di) && di.dli_sname && di.dli_fname
-             && strstr(di.dli_fname, "libswiftCore") && strstr(di.dli_sname, "PayloadEnumFN");
-    if (g_relcell_nsite < A2X_RELCELL_SITES) {
-        g_relcell_site[g_relcell_nsite] = ret; g_relcell_ok[g_relcell_nsite] = (signed char)ok; g_relcell_nsite++;
-    }
-    return ok;
+    int kind = CELL_NONE;
+    if (dladdr((const void *)(uintptr_t)ret, &di) && di.dli_sname && di.dli_fname
+        && (unsigned long)di.dli_fbase == g_swc_lo && strstr(di.dli_fname, "libswiftCore"))
+        kind = a2x_swift_cell_kind(&di, ret);
+    g_relcell_site[g_relcell_nsite] = ret;
+    g_relcell_kind[g_relcell_nsite++] = (signed char)kind;
+    return kind;
 }
 
-static void a2x_relcell_redirect(const _STRUCT_X86_THREAD_STATE64 *ss, unsigned long tgt, unsigned long ret) {
-    if (g_relcell_state < 0) return;
+/* A recognized typed site consumes the attempt even when its slot fails
+   validation. Leave that call on the fault path and skip generic decoding. */
+static int a2x_swift_redirect(const _STRUCT_X86_THREAD_STATE64 *ss, unsigned long tgt, unsigned long ret) {
+    if (g_relcell_state < 0 && !g_swift_layout_known) return 0;
+    int handled = 0;
     pthread_mutex_lock(&g_relcell_mu);
     if (g_relcell_state == 0) {
         /* the pool goes into the reservation between the executable and the first library (0x140000000);
@@ -1787,7 +1792,13 @@ static void a2x_relcell_redirect(const _STRUCT_X86_THREAD_STATE64 *ss, unsigned 
         for (unsigned i = 0; i < g_nimg; i++)
             if (g_img[i].vmlo < A2X_NEAR_AT + A2X_NEAR_LEN && g_img[i].vmend > A2X_NEAR_AT) g_relcell_state = -1;
     }
-    if (g_relcell_state < 0 || g_relcell_n >= A2X_RELCELL_MAX || !a2x_relcell_site_ok(ret)) goto out;
+    int kind = a2x_swift_site(ret);
+    if (kind > CELL_RELATIVE) {
+        a2x_swift_cell_redirect(kind, ss, tgt);
+        handled = 1;
+        goto out;
+    }
+    if (g_relcell_state < 0 || g_relcell_n >= A2X_RELCELL_MAX || kind != CELL_RELATIVE) goto out;
     {
         unsigned long r[14] = { ss->__rax, ss->__rbx, ss->__rcx, ss->__rdx, ss->__rsi, ss->__rdi, ss->__r8, ss->__r9,
                                 ss->__r10, ss->__r11, ss->__r12, ss->__r13, ss->__r14, ss->__r15 };
@@ -1821,6 +1832,7 @@ static void a2x_relcell_redirect(const _STRUCT_X86_THREAD_STATE64 *ss, unsigned 
     }
 out:
     pthread_mutex_unlock(&g_relcell_mu);
+    return handled;
 }
 /* Native code that loads an ABSOLUTE 64-bit guest function pointer from guest data (witness tables, value-witness
    tables, metadata) and runs `call *%rax` / `call *off(%reg)` faults into recover_guest_call on every call
@@ -1952,11 +1964,10 @@ static int recover_guest_call(void *uc_, unsigned long tgt) {
 #if !A2X_SHIP
     if (!getenv("A2X_CELLS_OFF"))
 #endif
-    a2x_relcell_redirect(ss, tgt, ret);     /* registers are still the native caller's here */
-#if !A2X_SHIP
-    if (!getenv("A2X_CELLS_OFF"))
-#endif
-    a2x_abscell_redirect(ss, tgt, ret);
+    {
+        if (!a2x_swift_redirect(ss, tgt, ret))
+            a2x_abscell_redirect(ss, tgt, ret);
+    }
 
     unsigned long xs[32];
     memset(xs, 0, sizeof xs);
@@ -5485,6 +5496,7 @@ int main(int argc, char **argv, char **envp) {
     a2x_setid_guard(argc, argv);
     a2x_early_bootstrap();
     a2x_one_exec(&argc, &argv);
+    a2x_swift_layout_init();
     /* The early-start library set this process up for a guest the kernel started here directly. It moved the
        process-wide argument vector on to the guest's own; main's copy still starts with the host, and a guest that
        checks its arguments (the Catalyst scene server) stops with "unexpected argument" when it is handed them. */
