@@ -59,6 +59,12 @@ for n in [k for k in range(29) if k != 18]:
     pairs[f'_swift_retain_x{n}']  = f'__arm2x86_swift_retain_x{n}'
     pairs[f'_swift_release_x{n}'] = f'__arm2x86_swift_release_x{n}'
 
+# These collection constructors share two macro-generated wrapper families.
+for name in ('CFArrayCreate', 'CFSetCreate', 'CFBagCreate',
+             'CFArrayCreateMutable', 'CFSetCreateMutable', 'CFBagCreateMutable'):
+    assert '_' + name not in pairs, name
+    pairs['_' + name] = '__arm2x86_abi_' + name
+
 # Host-only ABI routes. rf_host_extra.txt lists one symbol<TAB>wrapper per line.
 # Reject missing wrapper definitions and duplicate routes before building the host.
 _host_sources = (

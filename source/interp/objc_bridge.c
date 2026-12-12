@@ -3820,3 +3820,87 @@ void __arm2x86_rf_method_getImplementation(void) {
     if (method) a2x_record_native_imp(imp, method_getName(method), method_getTypeEncoding(method));
     RX(0) = (unsigned long)imp;
 }
+
+/* CoreFoundation copies these public callback records at creation. Keep the
+ * caller's version/info fields and adapt only declared function-pointer slots.
+ * Preparing the record before native creation covers later native-only calls. */
+static const void *a2x_cf_callback_record(uint64_t *copy, const void *record,
+                                        unsigned words, unsigned first_function) {
+    if (!record) return NULL;
+    memcpy(copy,record,words*sizeof(*copy));
+    for(unsigned i=first_function;i<words;i++) copy[i]=__arm2x86_cb(copy[i]);
+    return copy;
+}
+void __arm2x86_abi_CFAllocatorCreate(void) {
+    typedef uint64_t(*fn)(uint64_t,const void*);
+    uint64_t context[9];
+    const void *c=a2x_cf_callback_record(context,(const void*)A2X_RX(1),9,2);
+    A2X_RX(0)=((fn)a2x_need("CFAllocatorCreate"))(A2X_RX(0),c);A2X_RX(1)=0;
+}
+#define A2X_CF_COLLECTION_CREATE(name,words) \
+void __arm2x86_abi_##name(void) { \
+    typedef uint64_t(*fn)(uint64_t,uint64_t,uint64_t,const void*); \
+    uint64_t callbacks[words]; \
+    const void *c=a2x_cf_callback_record(callbacks,(const void*)A2X_RX(3),words,1); \
+    A2X_RX(0)=((fn)a2x_need(#name))(A2X_RX(0),A2X_RX(1),A2X_RX(2),c);A2X_RX(1)=0; \
+}
+#define A2X_CF_COLLECTION_MUTABLE(name,words) \
+void __arm2x86_abi_##name(void) { \
+    typedef uint64_t(*fn)(uint64_t,uint64_t,const void*); \
+    uint64_t callbacks[words]; \
+    const void *c=a2x_cf_callback_record(callbacks,(const void*)A2X_RX(2),words,1); \
+    A2X_RX(0)=((fn)a2x_need(#name))(A2X_RX(0),A2X_RX(1),c);A2X_RX(1)=0; \
+}
+A2X_CF_COLLECTION_CREATE(CFArrayCreate,5)
+A2X_CF_COLLECTION_CREATE(CFSetCreate,6)
+A2X_CF_COLLECTION_CREATE(CFBagCreate,6)
+A2X_CF_COLLECTION_MUTABLE(CFArrayCreateMutable,5)
+A2X_CF_COLLECTION_MUTABLE(CFSetCreateMutable,6)
+A2X_CF_COLLECTION_MUTABLE(CFBagCreateMutable,6)
+void __arm2x86_abi_CFDictionaryCreate(void) {
+    typedef uint64_t(*fn)(uint64_t,uint64_t,uint64_t,uint64_t,const void*,const void*);
+    uint64_t keys[6],values[5];
+    const void *k=a2x_cf_callback_record(keys,(const void*)A2X_RX(4),6,1);
+    const void *v=a2x_cf_callback_record(values,(const void*)A2X_RX(5),5,1);
+    A2X_RX(0)=((fn)a2x_need("CFDictionaryCreate"))(A2X_RX(0),A2X_RX(1),A2X_RX(2),A2X_RX(3),k,v);A2X_RX(1)=0;
+}
+void __arm2x86_abi_CFDictionaryCreateMutable(void) {
+    typedef uint64_t(*fn)(uint64_t,uint64_t,const void*,const void*);
+    uint64_t keys[6],values[5];
+    const void *k=a2x_cf_callback_record(keys,(const void*)A2X_RX(2),6,1);
+    const void *v=a2x_cf_callback_record(values,(const void*)A2X_RX(3),5,1);
+    A2X_RX(0)=((fn)a2x_need("CFDictionaryCreateMutable"))(A2X_RX(0),A2X_RX(1),k,v);A2X_RX(1)=0;
+}
+
+/* Heap values and comparison context have separate public callback records. */
+void __arm2x86_abi_CFBinaryHeapCreate(void) {
+    typedef uint64_t(*fn)(uint64_t,uint64_t,const void*,const void*);
+    uint64_t callbacks[5],context[5];
+    const void *c=a2x_cf_callback_record(callbacks,(const void*)A2X_RX(2),5,1);
+    const void *x=a2x_cf_callback_record(context,(const void*)A2X_RX(3),5,2);
+    A2X_RX(0)=((fn)a2x_need("CFBinaryHeapCreate"))(A2X_RX(0),A2X_RX(1),c,x);A2X_RX(1)=0;
+}
+
+/* CFRuntime retains the class-record pointer, unlike CF collection callbacks.
+ * Keep its identity/lifetime and bridge only declared guest function slots in
+ * place, as for block descriptors. Optional slots are gated by version flags;
+ * className and requiredAlignment are data, never callback addresses.
+ * Layout: Apple CFRuntime.h, verified against the 26B123 native provider. */
+void __arm2x86_abi_CFRuntimeRegisterClass(void) {
+    unsigned long *record=(void*)A2X_RX(0);
+    if (record) {
+        unsigned long version=record[0];
+        for(unsigned i=2;i<=10;i++) {
+            if (i==9 && !(version & (1UL<<2))) continue;
+            if (i==10 && !(version & (1UL<<3))) continue;
+            unsigned long old=__atomic_load_n(&record[i],__ATOMIC_ACQUIRE);
+            if (!in_text(old)) continue;
+            make_writable(&record[i],sizeof record[i]);
+            unsigned long door=__arm2x86_cb(old);
+            __atomic_compare_exchange_n(&record[i],&old,door,0,
+                                        __ATOMIC_RELEASE,__ATOMIC_ACQUIRE);
+        }
+    }
+    typedef uint64_t(*fn)(const void*);
+    A2X_RX(0)=((fn)a2x_need("_CFRuntimeRegisterClass"))(record);A2X_RX(1)=0;
+}
