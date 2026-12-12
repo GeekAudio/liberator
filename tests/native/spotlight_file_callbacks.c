@@ -39,12 +39,30 @@ static unsigned count_tokens(ipc_info_object_type_t kind) {
 }
 static Callbacks saved[2];
 static void (*initialize_worker)(void);
-static unsigned bad, mode_errors;
-static int first;
+static _Atomic unsigned bad, mode_errors;
+static int late_registration;
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t ready = PTHREAD_COND_INITIALIZER;
+enum { WORKERS = 16 };
+static unsigned arrived;
+/* SIGetMaxTransactionID starts by calling makeThreadId even on a previously
+   active worker. Exercise that initialization without a real index handle. */
+int SIGetMaxTransactionID(Word value) {
+    assert(value == 123);
+    initialize_worker();
+    return 42;
+}
 static const Opaque *opaque;
 static void *worker(void *arg) {
-    Callbacks f = *(Callbacks *)arg;
-    initialize_worker();
+    unsigned i = *(unsigned *)arg;
+    Callbacks f = saved[i % 2];
+    int first = i % 3;
+    if (!late_registration) initialize_worker();
+    /* Force cold-start contention before the first guest entry. */
+    pthread_mutex_lock(&lock);
+    if (++arrived == WORKERS) pthread_cond_broadcast(&ready);
+    else while (arrived < WORKERS) pthread_cond_wait(&ready, &lock);
+    pthread_mutex_unlock(&lock);
     /* Any member can be the first native-to-guest call on a new worker. */
     if (first == 1 && f.unlink_fn("c") != 11) bad++;
     if (first == 2 && f.rename_fn("d", "e") != 12) bad++;
@@ -67,7 +85,8 @@ int SICreateNewIndex(Word a, Word b, Word c, Word d, Word e, Callbacks cb, Word 
     saved[1] = cb;
     return 32;
 }
-int RunIndexCallbacks(const Opaque *ctx) {
+int RunIndexCallbacks(const Opaque *ctx, int late) {
+    late_registration = late;
     opaque = ctx;
     assert(!memcmp(saved, saved + 1, sizeof(Callbacks)));
     void *si = dlopen("/System/Library/PrivateFrameworks/SpotlightIndex.framework/SpotlightIndex",
@@ -84,23 +103,28 @@ int RunIndexCallbacks(const Opaque *ctx) {
     assert(!mach_port_kobject(self, token, &kind, &addr) && kind);
     assert(!mach_port_deallocate(self, token));
     unsigned start = count_tokens(kind);
-    for (int i = 0; i < 16; ++i) {
-        first = i % 3;
-        pthread_t thread;
-        assert(!pthread_create(&thread, NULL, worker, saved + i % 2));
-        assert(!pthread_join(thread, NULL));
+    pthread_t threads[WORKERS];
+    unsigned indices[WORKERS];
+    arrived = 0;
+    for (unsigned i = 0; i < WORKERS; ++i) {
+        indices[i] = i;
+        assert(!pthread_create(&threads[i], NULL, worker, &indices[i]));
     }
+    for (int i = 0; i < WORKERS; ++i) assert(!pthread_join(threads[i], NULL));
     unsigned end = count_tokens(kind);
-    printf("workers=16 opaque=%d errors=%u mode_errors=%u tokens_before=%u tokens_after=%u\n",
-           !!opaque, bad, mode_errors, start, end);
+    printf("workers=%d opaque=%d late=%d errors=%u mode_errors=%u tokens_before=%u tokens_after=%u\n",
+           WORKERS, !!opaque, late, bad, mode_errors, start, end);
     return bad || mode_errors || start != end;
 }
 #else
 extern int SIOpenIndex(Word, Word, Word, Word, Word, Word, Callbacks, Word, Word, Word);
 extern int SICreateNewIndex(Word, Word, Word, Word, Word, Callbacks, Word, Word, Word);
-extern int RunIndexCallbacks(const Opaque *);
+extern int RunIndexCallbacks(const Opaque *, int);
+extern int SIGetMaxTransactionID(Word);
+static int late_registration;
 static int next(int v) { return v + 1; }
 static int test_open(const char *name, int flags, ...) {
+    if (late_registration && SIGetMaxTransactionID(123) != 42) return -1;
     if (!(flags & O_CREAT)) return *name == 'a' ? 9 : -1;
     va_list args;
     va_start(args, flags);
@@ -115,7 +139,9 @@ int main(void) {
     assert(SIOpenIndex(1,2,3,4,5,6,f,7,8,9) == 31);
     assert(SICreateNewIndex(1,2,3,4,5,f,6,7,8) == 32);
     const Opaque ctx = { next };
-    if (RunIndexCallbacks(NULL) || RunIndexCallbacks(&ctx)) return 1;
+    if (RunIndexCallbacks(&ctx, 0) || RunIndexCallbacks(NULL, 0)) return 1;
+    late_registration = 1;
+    if (RunIndexCallbacks(&ctx, 1)) return 1;
     puts("PASS: Spotlight file callbacks preserve variadic mode and leave no task identity tokens");
 }
 #endif

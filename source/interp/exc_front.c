@@ -12,6 +12,7 @@
    guard-page handling keeps working. Only the identity-protected behaviour is fronted; other handlers are left
    as they are. */
 #include <mach/mach.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -144,12 +145,21 @@ static void *front_serve(void *arg) {
     return 0;
 }
 
-static int front_start(void) {
+static int front_start(int prepare) {
     int s = __atomic_load_n(&g_front_state, __ATOMIC_ACQUIRE);
     if (s == 2) return 1;
     if (s == 3) return 0;
     int z = 0;
-    if (!__atomic_compare_exchange_n(&g_front_state, &z, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 0;   /* another thread is starting it */
+    if (!__atomic_compare_exchange_n(&g_front_state, &z, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        /* A second worker must not miss registration just because the first
+           is creating the server. Never block fault() or wait indefinitely
+           if the creator is interrupted or unable to make progress. */
+        for (int i = 0; prepare && z == 1 && i < 1024; ++i) {
+            sched_yield();
+            z = __atomic_load_n(&g_front_state, __ATOMIC_ACQUIRE);
+        }
+        return z == 2;
+    }
     mach_port_options_t o; memset(&o, 0, sizeof o);
     o.flags = MPO_INSERT_SEND_RIGHT;
     mach_port_t p = MACH_PORT_NULL;
@@ -177,7 +187,7 @@ off:
 /* Called from the fault handler on its own thread, on every fault: a program that installs its handler around each
    operation (Spotlight's index does) undoes the front each time, and every fault its handler sees costs a port.
    One thread_get_exception_ports per fault is small beside the signal that brought the fault here. */
-void a2x_exc_front_tick(void) {
+static void front_check(int prepare) {
     static int disabled = -1;
     int off = __atomic_load_n(&disabled, __ATOMIC_RELAXED);
     if (off < 0) {
@@ -195,7 +205,7 @@ void a2x_exc_front_tick(void) {
             if (!MACH_PORT_VALID(p)) continue;
             int keep = 0;
             if (behs[i] == (exception_behavior_t)(EXCEPTION_IDENTITY_PROTECTED | MACH_EXCEPTION_CODES)
-                    && front_start() && p != g_front_port) {
+                    && front_start(prepare) && p != g_front_port) {
                 uint64_t tid = 0; pthread_threadid_np(0, &tid);
                 void *value = (void *)(uintptr_t)tid;
                 if (tid && !pthread_setspecific(g_front_tid, value) && tab_put(tid, p)) {
@@ -210,6 +220,19 @@ void a2x_exc_front_tick(void) {
         }
     }
     mach_port_deallocate(mach_task_self(), th);
+}
+
+void a2x_exc_front_tick(void) { front_check(0); }
+
+/* makeThreadId initializes a thread once. After successful registration,
+   skip the Mach lookup on the hot query path. fault() still checks for a
+   replacement handler independently. Leave the native call's errno intact. */
+void a2x_exc_front_prepare(void) {
+    if (__atomic_load_n(&g_front_state, __ATOMIC_ACQUIRE) == 2 &&
+        pthread_getspecific(g_front_tid)) return;
+    int saved = errno;
+    front_check(1);
+    errno = saved;
 }
 
 /* The generated server uses the reverse of the client port aliases. */

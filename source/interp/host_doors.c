@@ -39,8 +39,8 @@ void __arm2x86_ensure_stack(void) {
        it first calls the guest. If we wait for a signal, that handler has
        already received the first token. Check once here, before any guest
        work, and keep fault()'s check for handlers installed later. */
-    extern void a2x_exc_front_tick(void);
-    a2x_exc_front_tick();
+    extern void a2x_exc_front_prepare(void);
+    a2x_exc_front_prepare();
 }
 
 /* the bridge's door into guest code: arguments are already in the register file, and x0/v0 come back there */
