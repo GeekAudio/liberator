@@ -160,7 +160,7 @@ static int front_start(void) {
     pthread_attr_init(&a); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
     if (pthread_create(&t, &a, front_serve, 0)) {
         pthread_attr_destroy(&a);
-        mach_port_destroy(mach_task_self(), p);
+        mach_port_destruct(mach_task_self(), p, -1, 0);
         g_front_port = MACH_PORT_NULL;
         goto drop_key;
     }
@@ -212,4 +212,7 @@ void a2x_exc_front_tick(void) {
     mach_port_deallocate(mach_task_self(), th);
 }
 
+/* The generated server uses the reverse of the client port aliases. */
+#undef msgh_request_port
+#undef msgh_reply_port
 #include "exc_front_server.c"

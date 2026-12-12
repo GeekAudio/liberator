@@ -51,7 +51,7 @@ int main(void) {
     unsigned refs = send_refs();
     printf("workers=%d occupied=%u missing=%u send_refs=%u initial=%u\n",
            4 * FRONT_SLOTS, occupied, missing, refs, initial);
-    assert(mach_port_destroy(mach_task_self(), original) == KERN_SUCCESS);
+    assert(mach_port_destruct(mach_task_self(), original, -1, 0) == KERN_SUCCESS);
     if (missing || occupied || refs != initial) return 1;
     puts("PASS: exception table slots and send rights released");
 }
