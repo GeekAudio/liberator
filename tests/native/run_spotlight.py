@@ -26,6 +26,7 @@ CASES = {
     'general-mapping-blocks': 'NATIVE_GENERAL_MOCK',
     'mig-dispatch': 'NATIVE_MIG_PROBE',
     'spotlight_path_filter': 'NATIVE_CALLEE',
+    'spotlight_file_callbacks': 'NATIVE_INDEX_PROVIDER',
     'node-query-context': 'NATIVE_CALLEE',
     'objc_destructor_lifetime': None,
 }

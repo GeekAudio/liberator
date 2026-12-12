@@ -124,6 +124,11 @@ def emit(sym, e, out):
             else:   # > 16 bytes: arm64 hands over a POINTER
                 loc = w.x()
                 read.append('    %s %s = *(const %s *)(%s);' % (t, n, t, src(loc)))
+                if t == 'SIFileCallbacks24':
+                    # Only the by-value copy may be changed. The guest keeps its table.
+                    read.append(f'    {n}.open_fn = a2x_si_open_callback({n}.open_fn);')
+                    for field in ('unlink_fn', 'rename_fn'):
+                        read.append(f'    {n}.{field} = __arm2x86_cb({n}.{field});')
         call.append(n)
     rt = rkind if rkind else SCALAR_C_RET.get(e.get('cret'), SCALAR_RET[ret])
     out.append('void __arm2x86_abi_gen_%s(void) {' % sym)

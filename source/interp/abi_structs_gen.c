@@ -3031,6 +3031,9 @@ void __arm2x86_abi_gen_SICreateNewIndex(void) {
     unsigned long a3 = A2X_RX(3);
     unsigned long a4 = A2X_RX(4);
     SIFileCallbacks24 a5 = *(const SIFileCallbacks24 *)(A2X_RX(5));
+    a5.open_fn = a2x_si_open_callback(a5.open_fn);
+    a5.unlink_fn = __arm2x86_cb(a5.unlink_fn);
+    a5.rename_fn = __arm2x86_cb(a5.rename_fn);
     unsigned long a6 = A2X_RX(6);
     unsigned long a7 = A2X_RX(7);
     unsigned long a8 = *(unsigned long *)(__arm_sp + 0);
@@ -3045,6 +3048,9 @@ void __arm2x86_abi_gen_SIOpenIndex(void) {
     unsigned long a4 = A2X_RX(4);
     unsigned long a5 = A2X_RX(5);
     SIFileCallbacks24 a6 = *(const SIFileCallbacks24 *)(A2X_RX(6));
+    a6.open_fn = a2x_si_open_callback(a6.open_fn);
+    a6.unlink_fn = __arm2x86_cb(a6.unlink_fn);
+    a6.rename_fn = __arm2x86_cb(a6.rename_fn);
     unsigned long a7 = A2X_RX(7);
     unsigned long a8 = *(unsigned long *)(__arm_sp + 0);
     unsigned long a9 = *(unsigned long *)(__arm_sp + 8);

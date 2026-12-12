@@ -15,6 +15,7 @@
  *    rebuilt as an x86 va_list (msg_send).
  */
 #include <stdio.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -536,7 +537,7 @@ static void make_writable(void *p, size_t n) {
 /* The trampoline is also understood by __arm2x86_lookup (shim_comp.c), so arm64 code that calls the SAME block later
  *    still lands in translated code: one pointer serves both worlds. */
 #include "block_signature.h"
-static IMP make_imp(unsigned long armimp, const char *types, const char *selname);
+static IMP make_imp(unsigned long armimp, const char *types, const char *selname, int si_open);
 /* Aggregate arguments require the typed route: the two ABIs may allocate them differently. */
 static const char *a2x_block_typed_signature(struct blk *b) {
     const char *sig = a2x_block_descriptor_signature((unsigned)b->flags, b->desc);
@@ -552,22 +553,35 @@ static const char *a2x_block_typed_signature(struct blk *b) {
     return indirect ? sig : NULL;
 }
 /* A block context is argument zero, so instances with the same invoke/signature share one typed door. */
-struct a2x_block_door { unsigned long invoke, door; char *signature; struct a2x_block_door *next; };
+struct a2x_block_door { unsigned long invoke, door; int si_open; char *signature; struct a2x_block_door *next; };
 static struct a2x_block_door *a2x_block_doors;
 static pthread_mutex_t a2x_block_doorm = PTHREAD_MUTEX_INITIALIZER;
-static unsigned long a2x_block_door(unsigned long invoke, const char *signature) {
+static unsigned long a2x_cached_door(unsigned long invoke, const char *signature, int si_open) {
     pthread_mutex_lock(&a2x_block_doorm);
     for (struct a2x_block_door *p = a2x_block_doors; p; p = p->next)
-        if (p->invoke == invoke && !strcmp(p->signature, signature)) {
+        if (p->invoke == invoke && p->si_open == si_open && !strcmp(p->signature, signature)) {
             unsigned long door = p->door; pthread_mutex_unlock(&a2x_block_doorm); return door;
         }
     struct a2x_block_door *p = calloc(1, sizeof *p);
     if (!p || !(p->signature = strdup(signature))) die2("block door allocation", signature);
-    p->invoke = invoke; p->door = (unsigned long)make_imp(invoke, signature, "block invoke");
+    p->invoke = invoke;
+    p->si_open = si_open;
+    p->door = (unsigned long)make_imp(invoke, signature, si_open ? "SI open" : "block invoke", si_open);
     p->next = a2x_block_doors; a2x_block_doors = p;
     pthread_mutex_unlock(&a2x_block_doorm);
     return p->door;
 }
+static unsigned long a2x_block_door(unsigned long invoke, const char *signature) {
+    return a2x_cached_door(invoke, signature, 0);
+}
+
+/* SIOpenIndex and SICreateNewIndex retain a table of three C callbacks.
+   Only open(path, flags, ...) needs a variadic entry. Keep its cached
+   closure distinct from fixed-argument callbacks with the same types. */
+static unsigned long a2x_si_open_callback(unsigned long fn) {
+    return fn && in_text(fn) ? a2x_cached_door(fn, "i16r*0i8i12", 1) : fn;
+}
+
 void *__arm2x86_blk(void *b0) {
     struct blk *b = b0;
     if (!b) return b0;
@@ -2004,7 +2018,7 @@ void __arm2x86_abi_CGRectEqualToRect(void) {
 }
 extern void __arm2x86_call_rf(unsigned long imp);   /* IR door (xlat.py): x0..x7,v0..v7 from rf -> fn -> x0,v0 back */
 void __arm2x86_ensure_stack(void);                    /* xlat main.c: give this thread an arm64 stack if it has none */
-struct imp_ctx { unsigned long imp; ffi_cif cif; ffi_type *at[A2X_MAXARG]; const char *aenc[A2X_MAXARG]; int na; ffi_type *rt; char *types; };
+struct imp_ctx { unsigned long imp; int si_open; ffi_cif cif; ffi_type *at[A2X_MAXARG]; const char *aenc[A2X_MAXARG]; int na; ffi_type *rt; char *types; };
 
 static void imp_handler(ffi_cif *cif, void *ret, void **args, void *ud) {
     struct imp_ctx *c = ud; (void)cif;
@@ -2016,6 +2030,16 @@ static void imp_handler(ffi_cif *cif, void *ret, void **args, void *ud) {
     int ngrn = 0, nsrn = 0; unsigned char stk[512] __attribute__((aligned(16))); size_t ns = 0;
     void *argument_copies[A2X_MAXARG]; unsigned n_copies = 0;
     for (int i = 0; i < c->na; i++) {
+        /* Darwin arm64 reads open's optional mode at [sp]. The native
+           caller supplies it in edx only when creating a file. */
+        if (c->si_open && i == 2) {
+            if (RX(1) & O_CREAT) {
+                unsigned long mode = *(const unsigned int *)args[i];
+                memcpy(stk, &mode, sizeof mode);
+                ns = sizeof mode;
+            }
+            break;
+        }
         ffi_type *ty = c->at[i]; size_t sz = ty->size, al = ty->alignment ? ty->alignment : 1;
         int isd = -1, nh = (ty->type == FFI_TYPE_STRUCT) ? hfa4(ty, &isd) : 0;
         if (ty->type == FFI_TYPE_FLOAT || ty->type == FFI_TYPE_DOUBLE) {
@@ -2555,8 +2579,8 @@ unsigned long __arm2x86_objc_imp_target(unsigned long t) {
     return 0;
 }
 
-static IMP make_imp(unsigned long armimp, const char *types, const char *selname) {
-    struct imp_ctx *c = calloc(1, sizeof *c); c->imp = armimp;
+static IMP make_imp(unsigned long armimp, const char *types, const char *selname, int si_open) {
+    struct imp_ctx *c = calloc(1, sizeof *c); c->imp = armimp; c->si_open = si_open;
     /* WAS strncpy into char[256]: a longer encoding was cut mid-type and parsed as a different signature */
     c->types = strdup(types);
     const char *t = parse_type(c->types, &c->rt);
@@ -2771,7 +2795,7 @@ static void add_methods(Class cls, unsigned long ml, int replace, IMP *cxx_ctor_
         if (A2X_DBGENV("ARM2X86_TRACE_METHODS"))
             fprintf(stderr, "[objc] %s %s types=%s (list %s, entsize %u)\n", class_getName(cls), sn, types,
                     (ef & 0x80000000u) ? "relative" : "absolute", es);
-        IMP ni = make_imp(imp, types, sn);
+        IMP ni = make_imp(imp, types, sn, 0);
         if (!strcmp(sn, ".cxx_construct")) {
             if (cxx_ctor_out) *cxx_ctor_out = ni;
             continue;
