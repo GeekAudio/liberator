@@ -43,6 +43,7 @@ static mach_port_t g_front_port;             /* receive right + one send right, 
 static int g_front_state;                    /* 0 not started, 1 starting, 2 running, 3 unavailable */
 static struct { uint64_t tid; mach_port_t port; } g_front_tab[FRONT_SLOTS];
 static int g_front_tab_lk;
+static pthread_key_t g_front_tid;
 unsigned long a2x_exc_front_declined, a2x_exc_front_passed;
 
 static void tab_lock(void) { while (__atomic_exchange_n(&g_front_tab_lk, 1, __ATOMIC_ACQUIRE)) sched_yield(); }
@@ -56,6 +57,23 @@ static mach_port_t tab_find(uint64_t tid) {
     return p;
 }
 
+/* A worker can disappear while the process stays alive. The table bounds
+   simultaneously registered workers, not all threads since process start. */
+static void tab_release(void *value) {
+    uint64_t tid = (uintptr_t)value;
+    mach_port_t port = MACH_PORT_NULL;
+    tab_lock();
+    for (int i = 0; i < FRONT_SLOTS; ++i) {
+        if (g_front_tab[i].tid != tid) continue;
+        port = g_front_tab[i].port;
+        g_front_tab[i].tid = 0;
+        g_front_tab[i].port = MACH_PORT_NULL;
+        break;
+    }
+    tab_unlock();
+    if (MACH_PORT_VALID(port)) mach_port_deallocate(mach_task_self(), port);
+}
+
 /* remember the program's port for this thread; the table owns the send right it is given */
 static int tab_put(uint64_t tid, mach_port_t port) {
     int at = -1; mach_port_t old = MACH_PORT_NULL;
@@ -66,7 +84,9 @@ static int tab_put(uint64_t tid, mach_port_t port) {
     }
     if (at >= 0) { if (g_front_tab[at].tid == tid) old = g_front_tab[at].port; g_front_tab[at].tid = tid; g_front_tab[at].port = port; }
     tab_unlock();
-    if (old != MACH_PORT_NULL && old != port) mach_port_deallocate(mach_task_self(), old);
+    /* thread_get_exception_ports returns a send reference even when the
+       port name is unchanged. Only the new reference belongs to this slot. */
+    if (MACH_PORT_VALID(old)) mach_port_deallocate(mach_task_self(), old);
     return at >= 0;
 }
 
@@ -134,13 +154,21 @@ static int front_start(void) {
     o.flags = MPO_INSERT_SEND_RIGHT;
     mach_port_t p = MACH_PORT_NULL;
     pthread_t t; pthread_attr_t a;
-    if (mach_port_construct(mach_task_self(), &o, 0, &p) != KERN_SUCCESS) goto off;
+    if (pthread_key_create(&g_front_tid, tab_release)) goto off;
+    if (mach_port_construct(mach_task_self(), &o, 0, &p) != KERN_SUCCESS) goto drop_key;
     g_front_port = p;
     pthread_attr_init(&a); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
-    if (pthread_create(&t, &a, front_serve, 0)) { pthread_attr_destroy(&a); goto off; }
+    if (pthread_create(&t, &a, front_serve, 0)) {
+        pthread_attr_destroy(&a);
+        mach_port_destroy(mach_task_self(), p);
+        g_front_port = MACH_PORT_NULL;
+        goto drop_key;
+    }
     pthread_attr_destroy(&a);
     __atomic_store_n(&g_front_state, 2, __ATOMIC_RELEASE);
     return 1;
+drop_key:
+    pthread_key_delete(g_front_tid);
 off:
     __atomic_store_n(&g_front_state, 3, __ATOMIC_RELEASE);
     return 0;
@@ -150,8 +178,12 @@ off:
    operation (Spotlight's index does) undoes the front each time, and every fault its handler sees costs a port.
    One thread_get_exception_ports per fault is small beside the signal that brought the fault here. */
 void a2x_exc_front_tick(void) {
-    static int off = -1;
-    if (off < 0) off = A2X_DBGENV("ARM2X86_NO_EXCFRONT") ? 1 : 0;
+    static int disabled = -1;
+    int off = __atomic_load_n(&disabled, __ATOMIC_RELAXED);
+    if (off < 0) {
+        off = A2X_DBGENV("ARM2X86_NO_EXCFRONT") ? 1 : 0;
+        __atomic_store_n(&disabled, off, __ATOMIC_RELAXED);
+    }
     if (off || __atomic_load_n(&g_front_state, __ATOMIC_ACQUIRE) == 3) return;
     mach_port_t th = mach_thread_self();
     exception_mask_t masks[EXC_TYPES_COUNT]; mach_port_t ports[EXC_TYPES_COUNT];
@@ -162,14 +194,15 @@ void a2x_exc_front_tick(void) {
             mach_port_t p = ports[i];
             if (!MACH_PORT_VALID(p)) continue;
             int keep = 0;
-            if (p != g_front_port && behs[i] == (exception_behavior_t)(EXCEPTION_IDENTITY_PROTECTED | MACH_EXCEPTION_CODES) && front_start()) {
+            if (behs[i] == (exception_behavior_t)(EXCEPTION_IDENTITY_PROTECTED | MACH_EXCEPTION_CODES)
+                    && front_start() && p != g_front_port) {
                 uint64_t tid = 0; pthread_threadid_np(0, &tid);
-                if (tid && tab_put(tid, p)) {
-                    keep = 1;
+                void *value = (void *)(uintptr_t)tid;
+                if (tid && !pthread_setspecific(g_front_tid, value) && tab_put(tid, p)) {
+                    keep = 1;  /* tab_release now owns this reference, including on failure */
                     if (thread_set_exception_ports(th, masks[i], g_front_port, behs[i], flvs[i]) != KERN_SUCCESS) {
-                        keep = 0; tab_lock();
-                        for (int k = 0; k < FRONT_SLOTS; k++) if (g_front_tab[k].tid == tid) { g_front_tab[k].tid = 0; g_front_tab[k].port = MACH_PORT_NULL; }
-                        tab_unlock();
+                        pthread_setspecific(g_front_tid, NULL);
+                        tab_release(value);
                     }
                 }
             }

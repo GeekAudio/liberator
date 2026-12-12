@@ -49,8 +49,8 @@ def check(host, tmp, sdk, name):
             raise RuntimeError(f'{name}: {result.returncode}\n{result.stdout}{result.stderr}')
         print(name, result.stdout.strip().replace('\n', ' | '), flush=True)
 
-    if name == 'literal-pages':
-        compile_for('x86_64', 'literal-pages.c', name, '-I', HERE.parents[1] / 'source/interp')
+    if name in ('literal-pages', 'exception_front_lifetime'):
+        compile_for('x86_64', name + '.c', name, '-I', HERE.parents[1] / 'source/interp')
         run(tmp / name)
         return 1
     src = name + '.c'
@@ -92,7 +92,7 @@ if __name__ == '__main__':
         # This case builds the shared fault counter before other cases use it.
         total = check(*args, 'block-boundary')
         with concurrent.futures.ThreadPoolExecutor(3) as pool:
-            jobs = [pool.submit(check, *args, name) for name in [*CASES, 'literal-pages']
+            jobs = [pool.submit(check, *args, name) for name in [*CASES, 'literal-pages', 'exception_front_lifetime']
                     if name != 'block-boundary']
             total += sum(job.result() for job in jobs)
         print(f'{total} checks passed')
