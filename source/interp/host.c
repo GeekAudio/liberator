@@ -39,6 +39,7 @@ extern char ***_NSGetArgv(void);
 #define A2X_GUEST_EXT ".a2x64"
 #include "a64i.h"
 #include "dock_tables.h"
+#include "dock_helper.h"
 #include "rf_table.h"
 #include <objc/runtime.h>
 #include <signal.h>
@@ -5705,7 +5706,9 @@ int main(int argc, char **argv, char **envp) {
     /* The guest libc++ is loaded after everything else: initializers run last-loaded first, and its locale and
        iostream state must exist before any other image's initializer touches a stream. libc++abi and libunwind stay native
        (the exception runtime, and layout-identical), which is why its re-exports are not guest definitions. */
-    if (want_libcxx && map_guest_libcxx(&next_slide, trace)) return 3;
+    if (want_libcxx &&
+        !a2x_dock_helper_defer_libcxx(gpath, g_nimg, g_img[0].file, g_img[0].flen) &&
+        map_guest_libcxx(&next_slide, trace)) return 3;
 
     /* the function-start list is searched by every callback argument, so sort it once */
     if (ndlfail)
