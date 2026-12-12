@@ -573,6 +573,7 @@ extern void __arm2x86_rf_class_getMethodImplementation(void);
 extern void __arm2x86_abi_curl_easy_getinfo(void);
 extern void __arm2x86_abi_curl_easy_setopt(void);
 extern void __arm2x86_rf_imp_implementationWithBlock(void);
+extern void __arm2x86_abi_mach_msg_dispatch_chain_init(void);
 extern void __arm2x86_rf_method_getImplementation(void);
 extern void __arm2x86_abi_objc_alloc(void);
 extern void __arm2x86_abi_objc_allocWithZone(void);
@@ -1284,6 +1285,7 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_curl_easy_getinfo", __arm2x86_abi_curl_easy_getinfo },
     { "_curl_easy_setopt", __arm2x86_abi_curl_easy_setopt },
     { "_imp_implementationWithBlock", __arm2x86_rf_imp_implementationWithBlock },
+    { "_mach_msg_dispatch_chain_init", __arm2x86_abi_mach_msg_dispatch_chain_init },
     { "_method_getImplementation", __arm2x86_rf_method_getImplementation },
     { "_objc_alloc", __arm2x86_abi_objc_alloc },
     { "_objc_allocWithZone", __arm2x86_abi_objc_allocWithZone },
@@ -1425,5 +1427,5 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_tcc_credential_create_for_process_with_audit_token", __arm2x86_abi_at_tcc_credential_create_for_process_with_audit_token },
     { "_vproc_swap_integer", __arm2x86_abi_vproc_vproc_swap_integer },
 };
-#define A64_RF_TABLE_N 709
+#define A64_RF_TABLE_N 710
 

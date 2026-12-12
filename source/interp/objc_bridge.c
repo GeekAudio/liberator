@@ -2098,7 +2098,14 @@ static void imp_handler(ffi_cif *cif, void *ret, void **args, void *ud) {
                 memcpy(ret, &RX(0), rt->size > 8 ? 8 : rt->size);
                 if (rt->size > 8) memcpy((unsigned char *)ret + 8, &RX(1), rt->size - 8);
             }
-        } else { ffi_arg v = (ffi_arg)RX(0); memcpy(ret, &v, sizeof v); }   /* libffi wants integer returns as ffi_arg */
+        } else {
+            ffi_arg v = (ffi_arg)RX(0);
+            /* A MIG server returns a stub. Only a declared function pointer
+               crosses a second callback boundary, never an ordinary pointer. */
+            if (rt->type == FFI_TYPE_POINTER && !strncmp(skipq(c->types), "^?", 2))
+                v = (ffi_arg)__arm2x86_cb((unsigned long)v);
+            memcpy(ret, &v, sizeof v);
+        }
     }
     memcpy(__arm2x86_rf, saved, sizeof saved);
 }
@@ -3903,4 +3910,50 @@ void __arm2x86_abi_CFRuntimeRegisterClass(void) {
     }
     typedef uint64_t(*fn)(const void*);
     A2X_RX(0)=((fn)a2x_need("_CFRuntimeRegisterClass"))(record);A2X_RX(1)=0;
+}
+
+/* Metadata's dispatch chain owns no subsystem copy. Its init computes cached
+ * reply sizes; native dispatch later reads the public MIG routine array.
+ * Preserve chain/table identity and policy, adapting only callback slots. */
+/* mach/mig.h's LP64 layout, kept local because the generated ABI file
+ * already declares audit_token_t. No message contents or server policy change. */
+struct a2x_mig_routine {
+    unsigned long impl_routine, stub_routine;
+    uint32_t argc, descr_count;
+    unsigned long arg_descr;
+    uint32_t max_reply_msg;
+};
+struct a2x_mig_subsystem {
+    unsigned long server;
+    int32_t start, end;
+    uint32_t maxsize;
+    unsigned long reserved;
+    struct a2x_mig_routine routine[];
+};
+_Static_assert(sizeof(struct a2x_mig_routine)==40, "MIG routine ABI");
+_Static_assert(__builtin_offsetof(struct a2x_mig_subsystem,routine)==32, "MIG subsystem ABI");
+struct a2x_mig_chain {
+    struct a2x_mig_subsystem *subsystem;
+    uint32_t maxsize, padding;
+    struct a2x_mig_chain *next;
+};
+static void a2x_mig_callback_slot(unsigned long *slot,int server) {
+    unsigned long old=__atomic_load_n(slot,__ATOMIC_ACQUIRE);
+    if (!in_text(old)) return;
+    unsigned long door=server ? a2x_block_door(old,"^?8^v0") : __arm2x86_cb(old);
+    make_writable(slot,sizeof *slot);
+    __atomic_compare_exchange_n(slot,&old,door,0,__ATOMIC_RELEASE,__ATOMIC_ACQUIRE);
+}
+void __arm2x86_abi_mach_msg_dispatch_chain_init(void) {
+    struct a2x_mig_chain *chain=(void*)A2X_RX(0);
+    for(struct a2x_mig_chain *p=chain;p;p=p->next) {
+        struct a2x_mig_subsystem *s=p->subsystem;
+        if (!s) continue;
+        a2x_mig_callback_slot(&s->server,1);
+        int64_t count=(int64_t)s->end-(int64_t)s->start;
+        for(int64_t i=0;i<count;i++)
+            a2x_mig_callback_slot(&s->routine[i].stub_routine,0);
+    }
+    typedef uint32_t(*fn)(void*);
+    A2X_RX(0)=((fn)a2x_need("mach_msg_dispatch_chain_init"))(chain);A2X_RX(1)=0;
 }
