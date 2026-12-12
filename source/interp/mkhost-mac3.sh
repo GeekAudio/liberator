@@ -19,7 +19,8 @@ LDF=${HOST_LD_DIR:+-B$HOST_LD_DIR -fuse-ld=$HOST_LD_DIR/ld}
 # Enable only the per-process Swift bridges verified on this host build.
 case "${A2X_APP_PROFILE:-}" in
     "") APPF= ;;
-    MenuBarAgent|ControlCenter) APPF=-DA2X_SWIFT_CELLS=1 ;;
+    MenuBarAgent) APPF=-DA2X_SWIFT_CELLS=1 ;;
+    ControlCenter) APPF="-DA2X_SWIFT_CELLS=1 -DA2X_CONTROL_CENTER=1" ;;
     *) echo "Unknown A2X_APP_PROFILE" >&2; exit 2 ;;
 esac
 python3 "$D/mksigtable.py" "$D/sig_table.h" || exit 2

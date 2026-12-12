@@ -1,4 +1,4 @@
-/* Swift instantiates a ReferenceWritableKeyPath once, then calls the
+/* Swift instantiates a writable key path once, then calls the
    captured getter and setter for every projection and writeback. Relative
    addresses copied into the native object no longer have a patchable
    image cell. Bind only the arm64e single-component pattern with two
@@ -13,8 +13,14 @@ static void bind_keypath_accessors(const struct image *im) {
         memcpy(r, (const void *)p, sizeof r);
         /* Cache, reserved, root and leaf type references, optional KVC
            string, buffer header, computed component, ID, get, set. */
-        if (r[1] || (uint32_t)r[5] != 0x80000010u ||
-            (r[6] != 0x02400000 && r[6] != 0x02400001)) continue;
+        if (r[1] || (uint32_t)r[5] != 0x80000010u) continue;
+        int32_t component = r[6];
+#if defined(A2X_CONTROL_CENTER)
+        /* ControlCenter also projects value types through mutating
+           setters. The base remains an indirect argument in both cases. */
+        component &= ~0x00800000;
+#endif
+        if (component != 0x02400000 && component != 0x02400001) continue;
         uintptr_t slot = p + r[0];
         if ((slot & 7) || slot - (cache->addr + im->slide) > cache->size - 8) continue;
         uintptr_t typeref = types->addr + im->slide;

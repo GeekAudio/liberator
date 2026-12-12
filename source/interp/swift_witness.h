@@ -1,4 +1,4 @@
-/* Bind the guest's resilient Equatable and Hashable requirements before
+/* Bind verified resilient protocol requirements before
    swift_registerProtocolConformances. Swift builds the actual witness tables
    outside the mapped image. The absolute-cell fast path cannot reach them, and
    AnyHashable otherwise takes a fetch fault on every comparison and hash.
@@ -20,7 +20,7 @@ static unsigned long swift_witness_stub(const struct image *im, uintptr_t fn) {
     return __arm2x86_cb_near(fn, NEAR_SLOTS - A2X_RELCELL_MAX);
 }
 
-static void bind_hash_witnesses(void) {
+static void bind_resilient_witnesses(void) {
     const struct image *im = &g_img[0];
     const struct objc_secs *o = &im->objc;
     if (!o->nsw_proto || !im->swift_const || (o->sw_proto & 3) ||
@@ -35,6 +35,17 @@ static void bind_hash_witnesses(void) {
         dlsym(RTLD_DEFAULT, "$sSH4hash4intoys6HasherVz_tFTq"),
         dlsym(RTLD_DEFAULT, "$sSH13_rawHashValue4seedS2i_tFTq")
     };
+#if defined(A2X_CONTROL_CENTER)
+    /* EnvironmentKey uses an associated type followed by defaultValue
+       (an indirect result) and _valuesEqual. Never redirect the type. */
+    const void *env = dlsym(RTLD_DEFAULT, "$s7SwiftUI14EnvironmentKeyMp");
+    const void *env_methods[] = {
+        dlsym(RTLD_DEFAULT, "$s5Value7SwiftUI14EnvironmentKeyPTl"),
+        dlsym(RTLD_DEFAULT, "$s7SwiftUI14EnvironmentKeyP12defaultValue0F0QzvgZTq"),
+        dlsym(RTLD_DEFAULT, "$s7SwiftUI14EnvironmentKeyP12_valuesEqualySb5ValueQz_AFtFZTq")
+    };
+    unsigned env_bound = 0;
+#endif
     unsigned n = 0;
     const int32_t *list = (const int32_t *)o->sw_proto;
     for (size_t i = 0; i < o->nsw_proto / 4; i++) {
@@ -45,12 +56,31 @@ static void bind_hash_witnesses(void) {
            requirement count follows the four-word conformance header. */
         if (desc[2] || desc[3] != 0x30000) continue;
         unsigned count = desc[4];
+#if defined(A2X_CONTROL_CENTER)
+        const void *protocol;
+        const void **requirements;
+        switch (count) {
+            case 1: protocol = eq; requirements = &equal; break;
+            case 4: protocol = hash; requirements = methods; break;
+            case 3: protocol = env; requirements = env_methods; break;
+            default: continue;
+        }
+#else
         if (count != 1 && count != 4) continue;
+#endif
         if (im->swift_const_end - p < 20 + count * 8) continue;
+#if defined(A2X_CONTROL_CENTER)
+        if (!hash_requirement(desc, protocol)) continue;
+#else
         if (!hash_requirement(desc, count == 1 ? eq : hash)) continue;
+#endif
         unsigned k = 0;
         for (; k < count; k++)
+#if defined(A2X_CONTROL_CENTER)
+            if (!hash_requirement(desc + 5 + 2*k, requirements[k])) break;
+#else
             if (!hash_requirement(desc + 5 + 2*k, count == 1 ? equal : methods[k])) break;
+#endif
         if (k != count) continue;
         for (k = count == 1 ? 0 : 1; k < count; k++) {
             int32_t *cell = desc + 6 + 2*k;
@@ -61,9 +91,16 @@ static void bind_hash_witnesses(void) {
             unsigned long stub = swift_witness_stub(im, fn);
             if (!stub || stub == fn) continue;
             *cell = (int32_t)((long)stub - (long)cell);
+#if defined(A2X_CONTROL_CENTER)
+            if (count == 3) { env_bound++; continue; }
+#endif
             n++;
         }
     }
+#if defined(A2X_CONTROL_CENTER)
+    if (env_bound && A2X_DBGENV("ARM2X86_HOST_TRACE"))
+        fprintf(a2x_errf(), "[host] bound %u SwiftUI environment witnesses\n", env_bound);
+#endif
     if (n && A2X_DBGENV("ARM2X86_HOST_TRACE"))
         fprintf(a2x_errf(), "[host] bound %u relative Swift hash/equality witnesses\n", n);
 }
@@ -155,7 +192,7 @@ static void bind_swift_witnesses(void) {
     if (!im->swift_text || !g_nfstart || A2X_DBGENV("A2X_CELLS_OFF")) return;
     for (unsigned i = 0; i < g_nimg; i++)
         if (img_overlaps(i, A2X_NEAR_AT, A2X_NEAR_AT + A2X_NEAR_LEN)) return;
-    bind_hash_witnesses();
+    bind_resilient_witnesses();
     bind_value_witnesses(im, im->swift_vwt[0]);
     bind_value_witnesses(im, im->swift_vwt[1]);
 #if defined(A2X_SWIFT_CELLS)
