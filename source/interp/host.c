@@ -5232,6 +5232,7 @@ static void a2x_adopt_signature(const char *guest) {
 
 #include <mach/mach.h>
 #include <servers/bootstrap.h>
+#include "dock_xpc.h"
 extern void *xpc_pipe_create_from_port(mach_port_t port, uint64_t flags);
 /* LIBXPC TAKES ITS ROLE FROM THE MAIN EXECUTABLE'S SECTIONS, and the main executable is this host.
       _libxpc_initializer runs getsectbyname("__TEXT", "__launchd" / "__xpcproxy" / "__launchctl") before a line
@@ -5752,6 +5753,7 @@ int main(int argc, char **argv, char **envp) {
           interpreter's own memmove. Dependencies first, the program last. ARM2X86_NO_INITS=1 turns it off. */
     a2x_secinit_as_guest(trace);  /* r14u: Apple's secinit as the guest, after the images, before any guest code */
     xpc_role_from_guest(trace);   /* before any guest code, initialisers included */
+    a2x_dock_xpc_services(gpath);
     run_static_inits(0, gargc, gargv, envp, trace);
 
     late_install_hooks();
