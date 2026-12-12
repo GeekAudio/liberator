@@ -582,6 +582,27 @@ static unsigned long a2x_si_open_callback(unsigned long fn) {
     return fn && in_text(fn) ? a2x_cached_door(fn, "i16r*0i8i12", 1) : fn;
 }
 
+/* The argument following SIFileOps is a separate, owned SIIndexCallbacks
+   table. MDSIndexWrapper allocates it and its destructor frees that same
+   pointer. Keep its identity, context and remaining slots intact.
+   The first two callbacks take CIDocCounts by value. On macOS 27.2 the
+   native syncIndex supplies 96 inline bytes, while arm64 reads a copy
+   through x2 (sync) or x1 (preSync). Both are MEMORY class on x86_64. */
+static void a2x_si_index_callbacks(unsigned long table) {
+    if (!table) return;
+    unsigned long *slots = (unsigned long *)table;
+    static const char *const signatures[] = {
+        "i^vi{CIDocCounts=QQQQQQQQQQQQ}",
+        "i^v{CIDocCounts=QQQQQQQQQQQQ}",
+    };
+    for (unsigned i = 0; i < 2; ++i) {
+        unsigned long fn = __atomic_load_n(&slots[i], __ATOMIC_ACQUIRE);
+        if (!fn || !in_text(fn)) continue;
+        unsigned long native = a2x_cached_door(fn, signatures[i], 0);
+        __atomic_compare_exchange_n(&slots[i], &fn, native, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    }
+}
+
 void *__arm2x86_blk(void *b0) {
     struct blk *b = b0;
     if (!b) return b0;

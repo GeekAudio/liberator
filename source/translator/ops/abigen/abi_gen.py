@@ -105,6 +105,8 @@ def emit(sym, e, out):
         n = 'a%d' % i
         if a == 'i':
             loc = w.x(); read.append('    unsigned long %s = %s;' % (n, src(loc))); decl.append('unsigned long')
+            if i and kinds[i - 1] == ('x', 'SIFileCallbacks24'):
+                read.append(f'    a2x_si_index_callbacks({n});')
         elif a == 'd':
             loc = w.v(); read.append('    double %s = %s;' % (n, vsrc(loc))); decl.append('double')
         elif a == 'f':

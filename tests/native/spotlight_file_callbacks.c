@@ -15,10 +15,28 @@ typedef struct {
 } Callbacks;
 _Static_assert(sizeof(Callbacks) == 24, "file callback ABI");
 
+/* The table is retained separately from the by-value file operations. */
+typedef struct { uint64_t word[12]; } Counts;
+_Static_assert(sizeof(Counts) == 96, "sync count ABI");
+typedef struct {
+    int (*sync)(void *, int, Counts);
+    int (*pre_sync)(void *, Counts);
+    Word reserved[16];
+    void *context;
+} IndexCallbacks;
+_Static_assert(sizeof(IndexCallbacks) == 0x98, "index callback ABI");
+
+static Counts sample(Word tag) {
+    Counts value;
+    for (unsigned i=0; i<12; ++i) value.word[i] = (0x12345678abcdefULL + i) ^ (tag << 48);
+    return value;
+}
+
 #ifdef NATIVE_INDEX_PROVIDER
 #include "spotlight_worker.h"
 
 static Callbacks saved[2];
+static IndexCallbacks *tables[2];
 static _Atomic unsigned bad, mode_errors;
 static int late_registration;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -50,18 +68,25 @@ static void *worker(void *arg) {
     if (f.open_fn("b", O_CREAT | O_RDWR, 0641) != 0641) mode_errors++;
     if (first != 1 && f.unlink_fn("c") != 11) bad++;
     if (first != 2 && f.rename_fn("d", "e") != 12) bad++;
+    /* Exercise both callbacks after the registering call has returned. */
+    IndexCallbacks *table = tables[i % 2];
+    Counts input = sample(i % 2 + 1);
+    if (table->pre_sync(table->context, input) != 111) bad++;
+    if (table->sync(table->context, i + 2, input) != (int)i + 113) bad++;
     /* The provider can call another function held in an opaque context
        after a bridged entry. A2X first sees its address at fault time. */
     if (opaque && opaque->run(17) != 18) bad++;
     return NULL;
 }
-int SIOpenIndex(Word a, Word b, Word c, Word d, Word e, Word f, Callbacks cb, Word g, Word h, Word i) {
-    assert(a==1 && b==2 && c==3 && d==4 && e==5 && f==6 && g==7 && h==8 && i==9);
+int SIOpenIndex(Word a, Word b, Word c, Word d, Word e, Word f, Callbacks cb, IndexCallbacks *g, Word h, Word i) {
+    assert(a==1 && b==2 && c==3 && d==4 && e==5 && f==6 && g && h==8 && i==9);
+    tables[0] = g;
     saved[0] = cb;
     return 31;
 }
-int SICreateNewIndex(Word a, Word b, Word c, Word d, Word e, Callbacks cb, Word f, Word g, Word h) {
-    assert(a==1 && b==2 && c==3 && d==4 && e==5 && f==6 && g==7 && h==8);
+int SICreateNewIndex(Word a, Word b, Word c, Word d, Word e, Callbacks cb, IndexCallbacks *f, Word g, Word h) {
+    assert(a==1 && b==2 && c==3 && d==4 && e==5 && f && g==7 && h==8);
+    tables[1] = f;
     saved[1] = cb;
     return 32;
 }
@@ -85,8 +110,8 @@ int RunIndexCallbacks(const Opaque *ctx, int late) {
     return bad || mode_errors || start != end;
 }
 #else
-extern int SIOpenIndex(Word, Word, Word, Word, Word, Word, Callbacks, Word, Word, Word);
-extern int SICreateNewIndex(Word, Word, Word, Word, Word, Callbacks, Word, Word, Word);
+extern int SIOpenIndex(Word, Word, Word, Word, Word, Word, Callbacks, IndexCallbacks *, Word, Word);
+extern int SICreateNewIndex(Word, Word, Word, Word, Word, Callbacks, IndexCallbacks *, Word, Word);
 extern int RunIndexCallbacks(const Opaque *, int);
 extern int SIGetMaxTransactionID(Word);
 static int late_registration;
@@ -102,10 +127,25 @@ static int test_open(const char *name, int flags, ...) {
 }
 static int test_unlink(const char *path) { return *path == 'c' ? 11 : -1; }
 static int test_rename(const char *from, const char *to) { return *from == 'd' && *to == 'e' ? 12 : -1; }
+static int test_pre_sync(void *ctx, Counts input) {
+    Counts expected = sample(*(Word *)ctx);
+    return memcmp(&expected, &input, sizeof expected) == 0 ? 111 : -100;
+}
+static int test_sync(void *ctx, int reason, Counts input) {
+    return test_pre_sync(ctx, input) + reason;
+}
 int main(void) {
     const Callbacks f = {test_open, test_unlink, test_rename};
-    assert(SIOpenIndex(1,2,3,4,5,6,f,7,8,9) == 31);
-    assert(SICreateNewIndex(1,2,3,4,5,f,6,7,8) == 32);
+    Word tags[] = {1, 2};
+    IndexCallbacks open = {.sync=test_sync, .pre_sync=test_pre_sync, .context=tags};
+    IndexCallbacks create = {.sync=test_sync, .pre_sync=test_pre_sync, .context=tags+1};
+    assert(SIOpenIndex(1,2,3,4,5,6,f,&open,8,9) == 31);
+    assert(SICreateNewIndex(1,2,3,4,5,f,&create,7,8) == 32);
+    assert(open.context == tags && create.context == tags + 1);
+    /* A repeated registration must preserve the retained callback addresses. */
+    IndexCallbacks saved = open;
+    assert(SIOpenIndex(1,2,3,4,5,6,f,&open,8,9) == 31);
+    assert(!memcmp(&saved, &open, sizeof open));
     const Opaque ctx = { next };
     if (RunIndexCallbacks(&ctx, 0) || RunIndexCallbacks(NULL, 0)) return 1;
     late_registration = 1;
