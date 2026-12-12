@@ -38,6 +38,7 @@ extern char ***_NSGetArgv(void);
       instead, and we interpret the file beside us. */
 #define A2X_GUEST_EXT ".a2x64"
 #include "a64i.h"
+#include "dock_tables.h"
 #include "rf_table.h"
 #include <objc/runtime.h>
 #include <signal.h>
@@ -5615,6 +5616,9 @@ int main(int argc, char **argv, char **envp) {
     }
     a2x_report_to_file(gpath, argc, argv);
     a2x_guest_env(gpath);   /* every entry (launcher, CLI, bundle, route) has its guest path here */
+#if A2X_SLOTS
+    if (a2x_dock_tables(gpath)) a64_table_view = a2x_code_view;
+#endif
     { extern void a2x_wl_arm(void); a2x_wl_arm(); }   /* scan results from the older Wi-Fi driver family */
     { extern void a2x_dnil_arm(void); a2x_dnil_arm(); } /* a nil Data from translated code, read by native Swift */
     /* a guest under the standalone host had getprogname() = "a2xhost-mac": +[AOSUtilities isDaemon] read 0 in

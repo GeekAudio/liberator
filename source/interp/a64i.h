@@ -11,6 +11,11 @@
 #pragma once
 #include <stdint.h>
 
+#if A2X_SLOTS
+/* Optional view for reads of inline switch tables, set once before guest execution. */
+extern const void *(*a64_table_view)(unsigned long);
+#endif
+
 typedef struct a64 {
     uint64_t x[31];                 // x0..x30
     uint64_t sp;

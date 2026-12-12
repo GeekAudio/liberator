@@ -1027,6 +1027,7 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
     int id = a64_spec(i, &d), sf = d.sf;
     *fall = 1;
     ZXD = 0;
+    if (id == A64X_LDST_REG && (d.f & A64_LDST_TABLE)) return K_HELPER;
     if (OPT & OPT_INPLACE) { int r = emit_inplace(e, m, A, id, &d, i); if (r >= 0) return r; }
     switch (id) {
     case A64X_ADR: {
