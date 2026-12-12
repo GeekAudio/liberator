@@ -72,8 +72,11 @@ static void bind_hash_witnesses(void) {
    fault at the copy cannot safely rewrite it. Recognize the complete arm64e
    witness prefix in the original chain: eight address-diverse IA pointers
    with the Swift ABI discriminators, consecutive links up to the last one.
-   Bind only initializeWithTake and get/storeEnumTagSinglePayload. These
-   take pointer/integer arguments and return at most one machine word. */
+   Bind initializeWithTake and get/storeEnumTagSinglePayload. For menu
+   updates also bind destroy and initializeWithCopy. The latter two are
+   called for each dictionary element, including through Optional's
+   value witnesses. All take pointer/integer arguments and return at
+   most one machine word. */
 static void bind_value_witnesses(const struct image *im, const struct section64 *sc) {
     static const uint16_t diversity[] = { 0xda4a, 0x04f8, 0xe3ba, 0x8751, 0x48d8, 0xefda, 0x60f0, 0xa0d1 };
     if (!sc || sc->size < 88) return; /* eight functions, size, stride, flags */
@@ -90,8 +93,11 @@ static void bind_value_witnesses(const struct image *im, const struct section64 
         }
         if (k != 8) continue;
         uintptr_t *table = (uintptr_t *)(sc->addr + im->slide + off);
-        for (k = 4; k < 8; k++) {
-            if (k == 5 || (chain[k] & (1ULL << 62))) continue; /* never touch imports */
+        for (k = 1; k < 8; k++) {
+#if !defined(A2X_SWIFT_CELLS)
+            if (k < 4) continue;
+#endif
+            if (k == 3 || k == 5 || (chain[k] & (1ULL << 62))) continue; /* never touch imports */
             uintptr_t fn = im->text_vmaddr + im->slide + (uint32_t)chain[k];
             if (table[k] != fn) continue; /* require an actual matching rebase */
             unsigned long stub = swift_witness_stub(im, fn);

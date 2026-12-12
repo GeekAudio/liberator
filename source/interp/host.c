@@ -141,15 +141,14 @@ __thread unsigned long a2x_native_lr;
 /* 32 = the width of the hand-over's stack window (native_door.ll); chosen by us, one call met so far has 22 */
 #define A2X_STK_ARGS 32
 struct a2x_stk_layout { unsigned long lr; int plain, n; unsigned short offs[A2X_STK_ARGS]; unsigned char sizes[A2X_STK_ARGS]; unsigned tail; };
-#define A2X_STK_SITES 1024
+#define A2X_STK_SITES (1u << 16)
 static struct a2x_stk_layout *a2x_stk_site[A2X_STK_SITES];
 
 /* Reads the stores to the stack that precede the call at lr - 4 and works out how the caller laid its stack
    arguments out. Walks back at most 128 instructions and stops at an earlier call, a return, a jump, or a change
    of the stack pointer, since offsets before any of those mean something else. */
-static struct a2x_stk_layout *a2x_stk_scan(unsigned long lr) {
-    struct a2x_stk_layout *L = calloc(1, sizeof *L);
-    if (!L) return 0;
+static struct a2x_stk_layout *a2x_stk_scan(unsigned long lr, struct a2x_stk_layout *L) {
+    memset(L, 0, sizeof *L);
     L->lr = lr; L->plain = 1;
     if (lr < 8 || (lr & 3) || lr - 4 < __arm_text_base || lr - __arm_text_base > __arm_text_size) return L;
     uint32_t call; memcpy(&call, a2x_code_view(lr - 4), 4);
@@ -199,6 +198,26 @@ static struct a2x_stk_layout *a2x_stk_scan(unsigned long lr) {
     return L;
 }
 
+/* A direct-mapped table leaked an allocation on every collision. Layouts
+   are immutable and shared with nested callbacks. Publish each only once
+   and scan into the caller's buffer if a cluster fills up. */
+static const struct a2x_stk_layout *a2x_stk_lookup(unsigned long lr, struct a2x_stk_layout *scratch) {
+    unsigned h = (unsigned)((lr >> 2) * 0x9E3779B97F4A7C15UL >> 48);
+    for (unsigned k = 0; k < 8; ++k, h = (h + 1) & (A2X_STK_SITES - 1)) {
+        struct a2x_stk_layout *L = __atomic_load_n(&a2x_stk_site[h], __ATOMIC_ACQUIRE);
+        if (!L) {
+            struct a2x_stk_layout *fresh = malloc(sizeof *fresh);
+            if (!fresh) break;
+            a2x_stk_scan(lr, fresh);
+            if (__atomic_compare_exchange_n(&a2x_stk_site[h], &L, fresh, 0,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return fresh;
+            free(fresh);
+        }
+        if (L->lr == lr) return L;
+    }
+    return a2x_stk_scan(lr, scratch);
+}
+
 /* the callee's stack arguments: AAPCS64 puts the 9th argument onward on the arm stack, and SysV expects
       them on ours, so the door copies a bounded window across. 16 words covers every signature we have met;
       a function wanting more would read our frame, which is why the count is fixed and documented. */
@@ -206,13 +225,9 @@ void __arm2x86_stack_args_n(unsigned long asp, unsigned long *out, int W) {
     if (!asp) { memset(out, 0, (size_t)W * sizeof *out); return; }
     unsigned long lr = a2x_native_lr;
     if (lr) {
-        unsigned h = (unsigned)((lr >> 2) * 0x9E3779B97F4A7C15UL >> 54) & (A2X_STK_SITES - 1);
-        struct a2x_stk_layout *L = __atomic_load_n(&a2x_stk_site[h], __ATOMIC_ACQUIRE);
-        if (!L || L->lr != lr) {
-            L = a2x_stk_scan(lr);                      /* an earlier record for another call site in this slot is left to leak: it may be in use */
-            if (L) __atomic_store_n(&a2x_stk_site[h], L, __ATOMIC_RELEASE);
-        }
-        if (L && !L->plain) {
+        struct a2x_stk_layout scratch;
+        const struct a2x_stk_layout *L = a2x_stk_lookup(lr, &scratch);
+        if (!L->plain) {
             int n = 0;
             for (; n < L->n && n < W; n++) {
                 unsigned long v = 0;
@@ -231,13 +246,9 @@ void __arm2x86_stack_args(unsigned long asp, unsigned long *out) { __arm2x86_sta
    0 (out untouched) when its layout already is one 8-byte place per argument or is not known. */
 int a2x_stk_relay(unsigned long lr, unsigned long asp, unsigned long *out, int W) {
     if (!asp || !lr) return 0;
-    unsigned h = (unsigned)((lr >> 2) * 0x9E3779B97F4A7C15UL >> 54) & (A2X_STK_SITES - 1);
-    struct a2x_stk_layout *L = __atomic_load_n(&a2x_stk_site[h], __ATOMIC_ACQUIRE);
-    if (!L || L->lr != lr) {
-        L = a2x_stk_scan(lr);
-        if (L) __atomic_store_n(&a2x_stk_site[h], L, __ATOMIC_RELEASE);
-    }
-    if (!L || L->plain) return 0;
+    struct a2x_stk_layout scratch;
+    const struct a2x_stk_layout *L = a2x_stk_lookup(lr, &scratch);
+    if (L->plain) return 0;
     int n = 0;
     for (; n < L->n && n < W; n++) {
         unsigned long v = 0;
@@ -1247,7 +1258,25 @@ static int load_guest(const char *path, uint64_t slide, int trace, uint64_t *ent
                             g_ld_code_lo = (unsigned long)(want + (sc->addr - sg->vmaddr));
                             g_ld_code_hi = g_ld_code_lo + (unsigned long)sc->size;
 #if A2X_SLOTS
-                            { extern void a2x_slots_note(unsigned long, unsigned long); a2x_slots_note(g_ld_code_lo, g_ld_code_hi); }
+                            extern void a2x_slots_note(unsigned long, unsigned long);
+                            unsigned long end = g_ld_code_hi;
+#if defined(A2X_SWIFT_CELLS)
+                            /* A BL to a contiguous import stub can stay in this slot image
+                               through address calculation and the live pointer load. Keep
+                               the function-start fallback restricted to __text. */
+                            for (uint32_t j = 1; j < sg->nsects - si; ++j) {
+                                const struct section64 *stub = sc + j;
+                                if (strncmp(stub->sectname, "__auth_stubs", 16) &&
+                                    strncmp(stub->sectname, "__stubs", 16)) break;
+                                /* S_SYMBOL_STUBS with whole arm64 instructions, inside __TEXT. */
+                                if ((stub->flags & 0xff) != 0x8 || !stub->size || (stub->size & 3) ||
+                                    stub->addr < sg->vmaddr || stub->addr - sg->vmaddr >= sg->vmsize ||
+                                    stub->size > sg->vmsize - (stub->addr - sg->vmaddr) ||
+                                    want + (stub->addr - sg->vmaddr) != end) break;
+                                end += stub->size;
+                            }
+#endif
+                            a2x_slots_note(g_ld_code_lo, end);
 #endif
                         }
                 }
@@ -1754,7 +1783,7 @@ static int a2x_ret_is_task_resume(unsigned long ret) {
 #include "swift_witness.h"
 static pthread_mutex_t g_relcell_mu = PTHREAD_MUTEX_INITIALIZER;
 static unsigned long g_relcell_site[A2X_RELCELL_SITES];
-static signed char g_relcell_ok[A2X_RELCELL_SITES];
+static signed char g_relcell_kind[A2X_RELCELL_SITES];
 static unsigned g_relcell_nsite, g_relcell_n;
 static int g_relcell_state;                     /* 0 = not checked, 1 = usable, -1 = off */
 
@@ -1762,10 +1791,15 @@ static int g_relcell_state;                     /* 0 = not checked, 1 = usable, 
       Control Center 1.6 s per start once the site table was full, more than the faults it removed. Only return
       sites inside libswiftCore's __TEXT (found once) are looked up, and a full table means "no". */
 static unsigned long g_swc_lo, g_swc_hi;
-static int a2x_relcell_site_ok(unsigned long ret) {
+#include "swift_cells.h"
+static int a2x_swift_site(unsigned long ret) {
     if (!g_swc_lo) {
         g_swc_lo = 1;
         void *f = dlsym(RTLD_DEFAULT, "swift_retain");
+        if (g_swift_layout_known) {
+            g_swift_hashable = (unsigned long)dlsym(RTLD_DEFAULT, "$sSHMp");
+            g_swift_equatable = (unsigned long)dlsym(RTLD_DEFAULT, "$sSQMp");
+        }
         Dl_info fi;
         if (f && dladdr(f, &fi) && fi.dli_fbase) {
             const struct mach_header_64 *mh = (const struct mach_header_64 *)fi.dli_fbase;
@@ -1781,19 +1815,23 @@ static int a2x_relcell_site_ok(unsigned long ret) {
         }
     }
     if (ret < g_swc_lo || ret >= g_swc_hi) return 0;
-    for (unsigned i = 0; i < g_relcell_nsite; i++) if (g_relcell_site[i] == ret) return g_relcell_ok[i];
-    if (g_relcell_nsite >= A2X_RELCELL_SITES) return 0;
+    for (unsigned i = 0; i < g_relcell_nsite; i++) if (g_relcell_site[i] == ret) return g_relcell_kind[i];
+    if (g_relcell_nsite >= A2X_RELCELL_SITES) return CELL_NONE;
     Dl_info di;
-    int ok = dladdr((const void *)(uintptr_t)ret, &di) && di.dli_sname && di.dli_fname
-             && strstr(di.dli_fname, "libswiftCore") && strstr(di.dli_sname, "PayloadEnumFN");
-    if (g_relcell_nsite < A2X_RELCELL_SITES) {
-        g_relcell_site[g_relcell_nsite] = ret; g_relcell_ok[g_relcell_nsite] = (signed char)ok; g_relcell_nsite++;
-    }
-    return ok;
+    int kind = CELL_NONE;
+    if (dladdr((const void *)(uintptr_t)ret, &di) && di.dli_sname && di.dli_fname
+        && (unsigned long)di.dli_fbase == g_swc_lo && strstr(di.dli_fname, "libswiftCore"))
+        kind = a2x_swift_cell_kind(&di, ret);
+    g_relcell_site[g_relcell_nsite] = ret;
+    g_relcell_kind[g_relcell_nsite++] = (signed char)kind;
+    return kind;
 }
 
-static void a2x_relcell_redirect(const _STRUCT_X86_THREAD_STATE64 *ss, unsigned long tgt, unsigned long ret) {
-    if (g_relcell_state < 0) return;
+/* A recognized typed site consumes the attempt even when its slot fails
+   validation. Leave that call on the fault path and skip generic decoding. */
+static int a2x_swift_redirect(const _STRUCT_X86_THREAD_STATE64 *ss, unsigned long tgt, unsigned long ret) {
+    if (g_relcell_state < 0 && !g_swift_layout_known) return 0;
+    int handled = 0;
     pthread_mutex_lock(&g_relcell_mu);
     if (g_relcell_state == 0) {
         /* the pool goes into the reservation between the executable and the first library (0x140000000);
@@ -1802,7 +1840,13 @@ static void a2x_relcell_redirect(const _STRUCT_X86_THREAD_STATE64 *ss, unsigned 
         for (unsigned i = 0; i < g_nimg; i++)
             if (g_img[i].vmlo < A2X_NEAR_AT + A2X_NEAR_LEN && g_img[i].vmend > A2X_NEAR_AT) g_relcell_state = -1;
     }
-    if (g_relcell_state < 0 || g_relcell_n >= A2X_RELCELL_MAX || !a2x_relcell_site_ok(ret)) goto out;
+    int kind = a2x_swift_site(ret);
+    if (kind > CELL_RELATIVE) {
+        a2x_swift_cell_redirect(kind, ss, tgt);
+        handled = 1;
+        goto out;
+    }
+    if (g_relcell_state < 0 || g_relcell_n >= A2X_RELCELL_MAX || kind != CELL_RELATIVE) goto out;
     {
         unsigned long r[14] = { ss->__rax, ss->__rbx, ss->__rcx, ss->__rdx, ss->__rsi, ss->__rdi, ss->__r8, ss->__r9,
                                 ss->__r10, ss->__r11, ss->__r12, ss->__r13, ss->__r14, ss->__r15 };
@@ -1836,6 +1880,7 @@ static void a2x_relcell_redirect(const _STRUCT_X86_THREAD_STATE64 *ss, unsigned 
     }
 out:
     pthread_mutex_unlock(&g_relcell_mu);
+    return handled;
 }
 /* Native code that loads an ABSOLUTE 64-bit guest function pointer from guest data (witness tables, value-witness
    tables, metadata) and runs `call *%rax` / `call *off(%reg)` faults into recover_guest_call on every call
@@ -1978,11 +2023,10 @@ static int recover_guest_call(void *uc_, unsigned long tgt) {
 #if !A2X_SHIP
     if (!getenv("A2X_CELLS_OFF"))
 #endif
-    a2x_relcell_redirect(ss, tgt, ret);     /* registers are still the native caller's here */
-#if !A2X_SHIP
-    if (!getenv("A2X_CELLS_OFF"))
-#endif
-    a2x_abscell_redirect(ss, tgt, ret);
+    {
+        if (!a2x_swift_redirect(ss, tgt, ret))
+            a2x_abscell_redirect(ss, tgt, ret);
+    }
 
     unsigned long xs[32];
     memset(xs, 0, sizeof xs);
@@ -5514,6 +5558,7 @@ int main(int argc, char **argv, char **envp) {
     a2x_setid_guard(argc, argv);
     a2x_early_bootstrap();
     a2x_one_exec(&argc, &argv);
+    a2x_swift_layout_init();
     /* The early-start library set this process up for a guest the kernel started here directly. It moved the
        process-wide argument vector on to the guest's own; main's copy still starts with the host, and a guest that
        checks its arguments (the Catalyst scene server) stops with "unexpected argument" when it is handed them. */

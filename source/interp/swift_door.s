@@ -92,16 +92,14 @@ ___arm2x86_swift_door:
   movq  $16, %r10
   // the guest's own stack words follow, in order, filling the rest of the 512-byte area
 L_sd_copy:
-  xorq  %r11, %r11
-L_sd_loop:
-  movq  %r10, %rdx
-  leaq  (%rdx,%r11,8), %rdx
-  cmpq  $512, %rdx
-  jae   L_sd_done
-  movq  (%r9,%r11,8), %rax
-  movq  %rax, (%rsp,%rdx,1)
-  incq  %r11
-  jmp   L_sd_loop
+  // Copy exactly the remaining 64, 63 or 62 words. The guest can end
+  // at a guard page, so no rounding up or reading a full 64 words first.
+  leaq  (%rsp,%r10), %rdi
+  movq  %r9, %rsi
+  movl  $512, %ecx
+  subq  %r10, %rcx
+  shrq  $3, %rcx
+  rep movsq
 L_sd_done:
 
   movdqu    0(%r15), %xmm0
