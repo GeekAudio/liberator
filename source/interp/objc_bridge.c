@@ -2133,6 +2133,12 @@ static void a2x_bv_put(unsigned long imp, const char *ty) {
     const char *t = skip_type(ty);
     if (!t) return;
     struct a2x_bv_e e; memset(&e, 0, sizeof e); e.imp = imp;
+    /* DockHelper's popupWithMenu:... receives a FloatRect by value. NSInvocation
+       packs two floats per XMM register. The arm64 entry reads s0..s3, so the
+       raw register copy gave it {left, right, 0, 0}. Keep the HFAREG plan even
+       though no argument is wider than 16 bytes. */
+    int dock_popup = !strcmp(ty, "v84@0:8@16q24{FloatRect=ffff}32B48q52B60B64@68@?76") &&
+                     !strcmp(getprogname(), "DockHelper");
     int idx = 0, gi = 2, fi = 0, mem = 0;
     for (;;) {
         while (*t >= '0' && *t <= '9') t++;
@@ -2165,9 +2171,13 @@ static void a2x_bv_put(unsigned long imp, const char *ty) {
         else if (strchr("cislqCISLQB@#:*^", c)) { a->k = A2X_BV_INT; gi++; }
         else return;
         if (gi > 8 || fi > 8) return;
+        /* The only remaining arguments in this signature are the container
+           and reply pointers. recover_guest_call copies both to the guest
+           stack from native stack words 2 and 3. Do not overwrite x8/x9. */
+        if (dock_popup && gi == 8) break;
         t = nx;
     }
-    if (!mem) return;
+    if (!mem && !dock_popup) return;
     if (a2x_bv_n >= A2X_BV_N / 2) {
         static int said; if (!said) { said = 1; fprintf(stderr, "objc_bridge: by-value table full (%u), later IMPs keep the old entry mapping\n", a2x_bv_n); }
         return;
