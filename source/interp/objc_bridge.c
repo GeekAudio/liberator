@@ -2575,15 +2575,17 @@ static IMP make_imp(unsigned long armimp, const char *types, const char *selname
       An oracle on a genuine macOS 27 Mac confirmed both halves: a normally compiled class's C++ ivar IS
       constructed, and a class built this bridge's way misses it, with .cxx_construct demonstrably installed.
     So the chain is run here instead, from a +allocWithZone: of our own (a2x_alloc_with_zone below).
-    AND THE TWO SELECTORS ARE DELIBERATELY NOT REGISTERED AS METHODS. objc4 propagates hasCxxCtor from
+    .cxx_construct is deliberately not registered as a method. objc4 propagates hasCxxCtor from
       the superclass, so a translated class under a NATIVE class that has C++ structors DOES get its
       .cxx_construct called by the runtime — measured, "HAZARD REAL" — and with it in the method list every
       such ivar would be constructed TWICE. Keeping it out of the list leaves exactly one caller: ours. */
-static int a2x_is_cxx_structor(const char *sel, int *is_ctor) {
-    if (!sel || sel[0] != '.') return 0;
-    if (!strcmp(sel, ".cxx_construct")) { *is_ctor = 1; return 1; }
-    if (!strcmp(sel, ".cxx_destruct"))  { *is_ctor = 0; return 1; }
-    return 0;
+static void a2x_enable_cxx_destructor(Class cls) {
+    /* x86_64 objc4 on 26B123: cache_t::_flags is at class byte 30 and
+       FAST_CACHE_HAS_CXX_DTOR is bit 2. Dynamically allocated classes are
+       already realized, so adding the method leaves this bit clear.
+       objc4 inherits the bit when allocating subsequent subclasses. */
+    uint16_t *flags = (uint16_t *)((char *)cls + 30);
+    __atomic_fetch_or(flags, 1u << 2, __ATOMIC_RELAXED);
 }
 
 /* Class -> its OWN .cxx_construct closure. A linear scan would be thousands of compares per allocation
@@ -2727,11 +2729,15 @@ static void add_methods(Class cls, unsigned long ml, int replace, IMP *cxx_ctor_
         if (A2X_DBGENV("ARM2X86_TRACE_METHODS"))
             fprintf(stderr, "[objc] %s %s types=%s (list %s, entsize %u)\n", class_getName(cls), sn, types,
                     (ef & 0x80000000u) ? "relative" : "absolute", es);
-        int is_ctor = 0;
         IMP ni = make_imp(imp, types, sn);
-        if (a2x_is_cxx_structor(sn, &is_ctor)) {
-            /* captured, never installed — see the block above for why both halves matter */
-            if (is_ctor && cxx_ctor_out) *cxx_ctor_out = ni;
+        if (!strcmp(sn, ".cxx_construct")) {
+            if (cxx_ctor_out) *cxx_ctor_out = ni;
+            continue;
+        }
+        if (!strcmp(sn, ".cxx_destruct")) {
+            /* This output is supplied only for a freshly allocated instance class. */
+            if (cxx_ctor_out && class_addMethod(cls, sel, ni, types))
+                a2x_enable_cxx_destructor(cls);
             continue;
         }
         if (replace) class_replaceMethod(cls, sel, ni, types); else class_addMethod(cls, sel, ni, types);
