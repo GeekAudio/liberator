@@ -1752,6 +1752,10 @@ static int a2x_swift_site(unsigned long ret) {
     if (!g_swc_lo) {
         g_swc_lo = 1;
         void *f = dlsym(RTLD_DEFAULT, "swift_retain");
+        if (g_swift_layout_known) {
+            g_swift_hashable = (unsigned long)dlsym(RTLD_DEFAULT, "$sSHMp");
+            g_swift_equatable = (unsigned long)dlsym(RTLD_DEFAULT, "$sSQMp");
+        }
         Dl_info fi;
         if (f && dladdr(f, &fi) && fi.dli_fbase) {
             const struct mach_header_64 *mh = (const struct mach_header_64 *)fi.dli_fbase;

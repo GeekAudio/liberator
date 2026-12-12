@@ -6,10 +6,11 @@
 
 enum a2x_cell_kind {
     CELL_NONE, CELL_RELATIVE, CELL_SINGLE, CELL_MULTI, CELL_MULTI_REG,
-    CELL_GET_R15, CELL_GET_R12, CELL_STORE_R12
+    CELL_GET_R15, CELL_GET_R12, CELL_STORE_R12, CELL_HASH_RESIZE, CELL_HASH_FIND, CELL_EQUAL_FIND
 };
 static int g_swift_layout_known;
 static unsigned g_swift_cell_n;
+static unsigned long g_swift_hashable, g_swift_equatable;
 
 static void a2x_swift_layout_init(void) {
 #if defined(__x86_64__) && defined(A2X_SWIFT_CELLS)
@@ -40,11 +41,33 @@ static int a2x_swift_cell_kind(const Dl_info *di, unsigned long ret) {
             if (delta == 0x29 && !memcmp(pc-5, "\x41\xff\x54\x24\x30", 5)) return CELL_GET_R12;
             if (delta == 0x6f && !memcmp(pc-5, "\x41\xff\x54\x24\x38", 5)) return CELL_STORE_R12;
         }
+        if (!strcmp(s, "$ss17_NativeDictionaryV20_copyOrMoveAndResize8capacity12moveElementsySi_SbtF")
+            && delta == 0x226 && !memcmp(pc-5, "\x41\xff\x54\x24\x20", 5)) return CELL_HASH_RESIZE;
+        if (!strcmp(s, "$ss22__RawDictionaryStorageC4findys10_HashTableV6BucketV6bucket_Sb5foundtxSHRzlF")
+            && delta == 0x1e && !memcmp(pc-3, "\xff\x52\x20", 3)) return CELL_HASH_FIND;
+        if (!strcmp(s, "$ss22__RawDictionaryStorageC4find_9hashValues10_HashTableV6BucketV6bucket_Sb5foundtx_SitSHRzlF")
+            && delta == 0xaa && !memcmp(pc-3, "\xff\x51\x08", 3)) return CELL_EQUAL_FIND;
     }
     return strstr(s, "PayloadEnumFN") ? CELL_RELATIVE : CELL_NONE;
 }
 
 static int stop_rd(unsigned long, unsigned long *);
+
+/* Resolve the witness table's protocol descriptor. A conformance is
+   four-byte aligned and its first word can reference the descriptor
+   directly or via a pointer in the image's import table. */
+static int a2x_swift_protocol(unsigned long table, unsigned long expected) {
+    unsigned long conformance;
+    if (!expected || !stop_rd(table, &conformance) || !conformance || (conformance & 3)) return 0;
+    int32_t relative;
+    mach_vm_size_t size = 0;
+    if (mach_vm_read_overwrite(mach_task_self(), conformance, sizeof relative,
+                               (mach_vm_address_t)&relative, &size) != KERN_SUCCESS
+        || size != sizeof relative || !relative) return 0;
+    unsigned long ref = conformance + (long)(relative & ~1);
+    if ((relative & 1) && !stop_rd(ref, &ref)) return 0;
+    return ref == expected;
+}
 
 /* The fault path has already checked the exact guest function entry.
    For resolved enum tags, rax and the layout reader must name the same
@@ -60,6 +83,22 @@ static unsigned long a2x_swift_slot(int kind, const _STRUCT_X86_THREAD_STATE64 *
         if (cell < 8 || (cell & 7) || !stop_rd(ss->__rsi, &word) || word != cell
             || !stop_rd(cell - 8, &word) || (word >> 56) != (kind == CELL_SINGLE ? 18 : 21)) return 0;
         return cell;
+    }
+    /* Dictionary resizing passes the Hashable table in rdx and r12.
+       The key's type is in rsi. The seed is the first argument and
+       swiftself holds the key. Preserve the full Swift calling convention. */
+    if (kind == CELL_HASH_RESIZE || kind == CELL_HASH_FIND) {
+        unsigned long table = ss->__rdx;
+        if (kind == CELL_HASH_RESIZE && ss->__r12 != table) return 0;
+        if (!table || table > ~0UL - 32 || !a2x_swift_protocol(table, g_swift_hashable)) return 0;
+        return table + 32;
+    }
+    if (kind == CELL_EQUAL_FIND) {
+        unsigned long table = ss->__rcx;
+        if (!table || table > ~0UL - 8 || !ss->__rax || ss->__rax > ~0UL - 8
+            || !stop_rd(ss->__rax + 8, &word) || word != table
+            || !a2x_swift_protocol(table, g_swift_equatable)) return 0;
+        return table + 8;
     }
     unsigned long table = kind == CELL_GET_R15 ? ss->__r15 : ss->__r12;
     unsigned long meta = kind == CELL_STORE_R12 ? ss->__rcx : ss->__rdx;
