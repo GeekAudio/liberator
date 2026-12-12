@@ -17,9 +17,8 @@ block does not define it. Per-path atoms:
   UNK     anything not seen (indirect jmp, GOT call, depth bound, incomplete window)
 Function is N8 only when EVERY path is N8 or C (or a call resolved to an N8/C callee) and at least one is N8.
 """
-import re, subprocess, sys, tempfile
+import os, re, shutil, subprocess, sys, tempfile
 
-LLVM = '/opt/homebrew/opt/llvm/bin'
 R8, R16, R32, R64 = {'al'}, {'ax'}, {'eax'}, {'rax'}
 NOWRITE = {'cmp', 'test', 'push', 'bt', 'nop', 'ucomisd', 'ucomiss', 'comisd', 'comiss', 'ptest', 'vptest',
            'prefetcht0', 'prefetcht1', 'prefetcht2', 'prefetchnta', 'prefetchw', 'endbr64', 'lfence', 'mfence', 'sfence'}
@@ -43,17 +42,51 @@ def load(paths):
     return funcs
 
 
+def _tool(name, bindir=None):
+    key = name.upper().replace('-', '_')
+    if override := os.environ.get(key):
+        if path := shutil.which(override):
+            return path
+        raise FileNotFoundError(f'{key} is not executable: {override}')
+    # Prefer tools from the same installation. On macOS /usr/bin/clang can be an xcrun shim.
+    if bindir and (path := shutil.which(name, path=bindir)):
+        return path
+    if path := shutil.which(name):
+        return path
+    if sys.platform == 'darwin':
+        return shutil.which(name, path='/opt/homebrew/opt/llvm/bin:/usr/local/opt/llvm/bin:'
+                                       '/Library/Developer/CommandLineTools/usr/bin')
+    return None
+
+
+def _commands():
+    objdump = _tool('llvm-objdump')
+    if not objdump and sys.platform == 'darwin' and shutil.which('xcrun'):
+        result = subprocess.run(['xcrun', '--find', 'llvm-objdump'], capture_output=True, text=True)
+        if result.returncode == 0:
+            objdump = result.stdout.strip()
+    if not objdump:
+        raise FileNotFoundError('retwidth needs llvm-objdump on PATH or LLVM_OBJDUMP set to its executable')
+    bindir = os.path.dirname(objdump)
+    if mc := _tool('llvm-mc', bindir):
+        return [mc, '-triple=x86_64-apple-macos', '-filetype=obj'], objdump
+    # Xcode and Swift toolchains can ship the LLVM assembler only as part of Clang.
+    if clang := _tool('clang', bindir):
+        return [clang, '-target', 'x86_64-apple-macos', '-integrated-as', '-x', 'assembler', '-c'], objdump
+    raise FileNotFoundError('retwidth needs llvm-mc or clang on PATH (or set LLVM_MC or CLANG)')
+
+
 def disasm(funcs):
-    d = tempfile.mkdtemp()
+    assembler, objdump = _commands()
     s = ['.text']
     for i, (_n, _a, b) in enumerate(funcs):
         s.append(f'.p2align 4\n_F{i}:')
         s.append('.byte ' + ','.join(str(x) for x in b))
-    open(f'{d}/a.s', 'w').write('\n'.join(s) + '\n')
-    subprocess.run([f'{LLVM}/llvm-mc', '-triple=x86_64-apple-macos', '-filetype=obj', f'{d}/a.s', '-o', f'{d}/a.o'],
-                   check=True)
-    out = subprocess.run([f'{LLVM}/llvm-objdump', '-d', '--no-show-raw-insn', '--x86-asm-syntax=intel', f'{d}/a.o'],
-                         capture_output=True, text=True, check=True).stdout
+    with tempfile.TemporaryDirectory() as d:
+        obj = os.path.join(d, 'a.o')
+        subprocess.run([*assembler, '-', '-o', obj], input='\n'.join(s) + '\n', text=True, check=True)
+        out = subprocess.run([objdump, '-d', '--no-show-raw-insn', '--x86-asm-syntax=intel', obj],
+                             capture_output=True, text=True, check=True).stdout
     per, cur = {}, None
     for line in out.splitlines():
         m = re.match(r'^[0-9a-f]+ <_F(\d+)>:', line)

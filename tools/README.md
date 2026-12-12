@@ -74,5 +74,8 @@ own folder by name; tests put all three folders on the import path. Run the test
 
 - `runtime/`: files the Windows engine carries at run time; referenced by path from the packaging scripts.
 - `retwidth/`: return-width scanner for x86 functions (`retwidth2.py`), the dyld_info-to-scan-input converter, `stubmap.py` (names the cross-image stubs from the PC's address lookup), and `census_native.py` (imported-and-native census against the 8-bit tables, stubs resolved to declared widths). The names it cannot prove are listed in `docs/native-return-width-unproven.md`.
+  The scanner needs `llvm-objdump` and either `llvm-mc` or Clang's integrated assembler. It checks
+  `PATH` and common macOS toolchain locations. Set `LLVM_OBJDUMP`, `LLVM_MC` or `CLANG` to select
+  specific executables. Clang is used when `llvm-mc` is absent.
 - `census/`: the Linux driver census and link-closure scripts (Wi-Fi, sound, NVIDIA) the port plans are measured with.
 - `runs/`: hardware runs R1 to R19, one read-only script each, in the order `runs/ORDER.md` gives.

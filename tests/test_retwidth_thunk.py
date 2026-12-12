@@ -106,6 +106,42 @@ check("NEG: the same call with the stub unnamed is UNK (OUTCALL)", new.run(CALLE
 new.WHOLE = False
 check("NEG: converter refuses an empty dump", subprocess.run([sys.executable, str(R / "tools/retwidth/dyldinfo_to_fdump.py"), "/dev/null"], capture_output=True).returncode != 0)
 import unittest
+from unittest import mock
+
+
+class Toolchain(unittest.TestCase):
+    def commands(self, *tools):
+        # Test discovery independently of which LLVM tools this machine has installed.
+        def find(name, path=None):
+            if name in tools:
+                return str(pathlib.Path(path or '/toolchain/bin') / name)
+        with mock.patch.dict(new.os.environ, {}, clear=True), mock.patch.object(new.shutil, 'which', find):
+            return new._commands()
+
+    def test_standalone_assembler_has_priority(self):
+        assembler, objdump = self.commands('llvm-objdump', 'llvm-mc', 'clang')
+        self.assertEqual(pathlib.Path(objdump).name, 'llvm-objdump')
+        self.assertEqual(pathlib.Path(assembler[0]).name, 'llvm-mc')
+        self.assertIn('-triple=x86_64-apple-macos', assembler)
+
+    def test_clang_still_targets_x86_macho_without_llvm_mc(self):
+        assembler, _ = self.commands('llvm-objdump', 'clang')
+        self.assertEqual(pathlib.Path(assembler[0]).name, 'clang')
+        self.assertIn('x86_64-apple-macos', assembler)
+        self.assertIn('-integrated-as', assembler)
+
+    def test_missing_tools_are_reported(self):
+        with self.assertRaisesRegex(FileNotFoundError, 'llvm-objdump'):
+            self.commands('clang')
+        with self.assertRaisesRegex(FileNotFoundError, 'llvm-mc or clang'):
+            self.commands('llvm-objdump')
+
+    def test_invalid_explicit_assembler_is_not_silently_replaced(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(new.os.environ, {'LLVM_MC': str(pathlib.Path(d) / 'missing')}):
+            with self.assertRaisesRegex(FileNotFoundError, 'LLVM_MC'):
+                new._commands()
+
+
 class Arms(unittest.TestCase):
     """The arms run (and print) at import; discovery loads this module like any other, so nothing may sys.exit here."""
     def test_every_arm_holds(self):
