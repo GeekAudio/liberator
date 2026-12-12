@@ -22,13 +22,9 @@
 #include <pthread.h>
 
 extern unsigned long __arm_text_base, __arm_text_size;
-extern unsigned char *a2x_pg_sealed;     /* host.c: 1 byte per 4 KiB guest page, 1 = sealed PROT_NONE */
-extern unsigned long a2x_alias_delta;
-/* one instruction word at pc, through the read-only alias when the page is sealed (B23b: 2 = unsealed, read live) */
+#include "guest_code.h"
 static inline uint32_t a64_fetch(unsigned long pc) {
-    unsigned long f = pc;
-    if (a2x_pg_sealed && f - 0x100000000UL < 0x260000000UL && a2x_pg_sealed[(f - 0x100000000UL) >> 12] == 1) f += a2x_alias_delta;   /* host.c A2X_GUEST_LEN */
-    uint32_t w; memcpy(&w, (const void *)(uintptr_t)f, 4); return w;
+    uint32_t w; memcpy(&w, a2x_code_view(pc), 4); return w;
 }
 extern __thread unsigned long __arm_sp;
 extern __thread unsigned long __arm_xr[96];
@@ -130,6 +126,7 @@ enum { RT_OK = 0, RT_LEFT_IMAGE = 1, RT_UNIMPL = 2, RT_TRAP = 3, RT_BUDGET = 4 }
    ARM2X86_SLOTS=1 turns it on; ARM2X86_SLOTS_OPT=N picks the options (default 7 = in place, sp in rsp, no
    zero-extend). Off = the old loop, one predicted branch per instruction. */
 #include "a64slot.h"
+#include "near_callback.h"
 #include <pthread.h>
 static int a2x_slots_on = -1;
 /* the crash reporter's annotation record (CrashReporterClient's layout, version 5): `message` shows in the report */
@@ -633,6 +630,12 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
             continue;
         case A64_JUMP:
         case A64_CALL:
+#if A2X_SLOTS
+            if (s.pc - A2X_NEAR_AT < NEAR_SLOTS * NEAR_STUB) {
+                unsigned long fn = __arm2x86_cb_near_target(s.pc);
+                if (fn) s.pc = fn;
+            }
+#endif
             /* A typed closure called by guest code already has AAPCS64 arguments. */
             if (!in_arm_text(s.pc)) {
                 extern unsigned long __arm2x86_objc_imp_target(unsigned long);

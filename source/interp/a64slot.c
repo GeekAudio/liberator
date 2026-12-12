@@ -237,12 +237,9 @@ int slot_break;
    faulted 64 times a page while an image was converted (measured, awk). The interpreter's a64_fetch reads the
    same way. Outside the host (certifier, bench) there is no seal and the word is read in place. */
 #if A2X_SLOTS
-extern unsigned char *a2x_pg_sealed;
-extern unsigned long a2x_alias_delta;
+#include "guest_code.h"
 static uint32_t slot_word(uint64_t a) {
-    /* the whole guest range (host.c A2X_GUEST_LEN): cache-set libraries sit above 0x180000000 */
-    if (a2x_pg_sealed && a - 0x100000000ull < 0x260000000ull && a2x_pg_sealed[(a - 0x100000000ull) >> 12] == 1) a += a2x_alias_delta;
-    uint32_t w; memcpy(&w, (const void *)(uintptr_t)a, 4); return w;
+    uint32_t w; memcpy(&w, a2x_code_view(a), 4); return w;
 }
 #else
 static uint32_t slot_word(uint64_t a) { uint32_t w; memcpy(&w, (const void *)(uintptr_t)a, 4); return w; }
@@ -1027,6 +1024,12 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
     int id = a64_spec(i, &d), sf = d.sf;
     *fall = 1;
     ZXD = 0;
+#if A2X_SLOTS
+    /* ldrsw x16, [x17, x16, lsl #2] is the arm64e switch dispatch load.
+       Its table can live in sealed __text. Let the interpreter choose the
+       correct mapping at run time, even if this site also reads ordinary data. */
+    if (i == 0xb8b07a30u) return K_HELPER;
+#endif
     if (OPT & OPT_INPLACE) { int r = emit_inplace(e, m, A, id, &d, i); if (r >= 0) return r; }
     switch (id) {
     case A64X_ADR: {

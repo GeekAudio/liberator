@@ -205,8 +205,7 @@ struct cb_ret __arm2x86_cb_door(unsigned long a0, unsigned long a1, unsigned lon
       what a slot means, because both feed __arm2x86_cb_common. */
 extern void __arm2x86_cb_common(void);
 
-#define NEAR_SLOTS 4096
-#define NEAR_STUB  32
+#include "near_callback.h"
 static unsigned char *g_near;
 static unsigned g_near_n;
 static unsigned long g_near_fn[NEAR_SLOTS];
@@ -218,7 +217,15 @@ static unsigned long g_near_fn[NEAR_SLOTS];
       separate, always-writable pages (`movl idx(%rip), %r11d`), so registering a function never touches code. */
 static uint32_t *g_near_idx;
 
-unsigned long __arm2x86_cb_near(unsigned long fn, unsigned long want_base, unsigned long want_len) {
+/* A guest can call its own witness through the table Swift constructed.
+   Preserve the guest calling convention, including swiftself. */
+unsigned long __arm2x86_cb_near_target(unsigned long address) {
+    unsigned long offset = address - A2X_NEAR_AT;
+    if (offset % NEAR_STUB || offset / NEAR_STUB >= __atomic_load_n(&g_near_n, __ATOMIC_ACQUIRE)) return 0;
+    return g_near_fn[offset / NEAR_STUB];
+}
+
+unsigned long __arm2x86_cb_near(unsigned long fn, unsigned limit) {
     if (!fn) return 0;
     pthread_mutex_lock(&cb_mu);
     for (unsigned k = 0; k < g_near_n; k++)
@@ -229,9 +236,8 @@ unsigned long __arm2x86_cb_near(unsigned long fn, unsigned long want_base, unsig
               for an image mapped low; just past the main image is comfortably in range for everything.
             AND NOT PROT_EXEC AT mmap TIME: macOS refuses write+execute anonymous memory without the JIT
               entitlement. Write the stubs, THEN make the code pages executable — W^X, no entitlement. */
-        unsigned long at = want_base + 0x20000000UL;
+        unsigned long at = A2X_NEAR_AT;
         size_t code = (size_t)NEAR_SLOTS * NEAR_STUB, tab = (size_t)NEAR_SLOTS * 4;
-        (void)want_len;
         void *p = mmap((void *)(uintptr_t)at, code + tab, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
         if (p == MAP_FAILED || (unsigned long)(uintptr_t)p != at) {
             fprintf(stderr, "[host] cannot place the in-range callback pool at 0x%lx\n", at);
@@ -259,21 +265,20 @@ unsigned long __arm2x86_cb_near(unsigned long fn, unsigned long want_base, unsig
         g_near_idx = t;
         g_near = c;
     }
-    if (g_near_n == NEAR_SLOTS) {
-        fprintf(stderr, "FATAL: the in-range callback pool is full (%u)\n", g_near_n);
-        a2x_stop("the in-range callback pool is full", ""); abort();
+    if (g_near_n >= limit || g_near_n >= NEAR_SLOTS) {
+        pthread_mutex_unlock(&cb_mu);
+        return fn;
     }
-    unsigned i = g_near_n;
     pthread_mutex_unlock(&cb_mu);
     unsigned long linked = __arm2x86_cb(fn);        /* registers fn and gives it its canonical index */
     pthread_mutex_lock(&cb_mu);
     for (unsigned k = 0; k < g_near_n; k++)          /* another thread may have added fn meanwhile */
         if (g_near_fn[k] == fn) { unsigned long r = (unsigned long)(uintptr_t)(g_near + (size_t)k * NEAR_STUB);
                                   pthread_mutex_unlock(&cb_mu); return r; }
-    i = g_near_n;
-    if (i == NEAR_SLOTS) {
-        fprintf(stderr, "FATAL: the in-range callback pool is full (%u)\n", g_near_n);
-        a2x_stop("the in-range callback pool is full", ""); abort();
+    unsigned i = g_near_n;
+    if (i >= limit || i >= NEAR_SLOTS) {
+        pthread_mutex_unlock(&cb_mu);
+        return fn;
     }
     /* the slot must mean the same thing to cb_prepare as a linked stub's does */
     __atomic_store_n(&g_near_idx[i], (uint32_t)(((unsigned long)linked - (unsigned long)(uintptr_t)__arm2x86_cb_slots) / 16UL),

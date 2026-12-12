@@ -112,10 +112,7 @@ static char g_stage_path[1024];
       the linker exists before any code runs, so the range cannot be taken in the first place; the per-app
       host has carried exactly this reservation. 2 GB is address space, not memory: it costs
       nothing until touched, and no single app image comes near it. */
-#define A2X_GUEST_BASE 0x100000000UL
-/* was 0x80000000. Cache-built guest sets (mkguestset.py) sit at their arm64e shared-cache addresses,
-      0x180000000..0x34c000000, so the reservation now runs to 0x360000000 (the host itself is at 0x400000000). */
-#define A2X_GUEST_LEN  0x260000000UL
+#include "near_callback.h"
 __attribute__((section("__ARMRSV,__rsv,zerofill"), used)) static char a2x_rsv[A2X_GUEST_LEN];
 
 /* Guest code pages are sealed PROT_NONE after load, and the interpreter fetches from a read-only alias.
@@ -128,18 +125,11 @@ __attribute__((section("__ARMRSV,__rsv,zerofill"), used)) static char a2x_rsv[A2
    host peek, a store) takes a fault that unseals just that page and retries, so correctness never depends on
    the seal; only the speed of native->guest calls into that one page does. */
 #define A2X_ALIAS_BASE 0x1000000000UL   /* was 0x200000000, inside the larger reservation */
-#define A2X_PG_SHIFT   12
 unsigned char *a2x_pg_sealed;
 unsigned long a2x_alias_delta;
 /* 1 = this sealed page's original was RELEASED at seal time (it reads as zeros); its only bytes are
       in the alias, which shares the original's physical pages. The first unseal copies them back. */
 static unsigned char *a2x_pg_disc;
-static inline const void *a2x_code_view(unsigned long a) {
-    if (a2x_pg_sealed && a >= A2X_GUEST_BASE && a < A2X_GUEST_BASE + A2X_GUEST_LEN
-        && a2x_pg_sealed[(a - A2X_GUEST_BASE) >> A2X_PG_SHIFT] == 1)   /* B23b: 2 = unsealed code page, read live */
-        return (const void *)(uintptr_t)(a + a2x_alias_delta);
-    return (const void *)(uintptr_t)a;
-}
 extern const void *(*a2x_block_probe_view)(unsigned long);
 
 /* The return address of the guest call that is being handed to Intel code; set by the interpreter loop just before
@@ -429,6 +419,8 @@ struct image {
     uint64_t text_vmaddr, vmend;
     uint64_t code_a[A2X_NCODE], code_e[A2X_NCODE];   /* __TEXT* sections holding instructions */
     unsigned ncode;
+    uint64_t swift_const, swift_const_end, swift_text, swift_text_end;
+    const struct section64 *swift_vwt[2];
     /* each mapped segment. A cache-built image's segments are spread over up to 1.5 GB and the
           images of one set interleave, so "between vmlo and vmend" is not "inside this image". */
     uint64_t (*segr)[2];
@@ -1021,6 +1013,29 @@ static const uint8_t *slice_arm64(const uint8_t *f, size_t flen, size_t *out) {
     return 0;
 }
 
+/* Only use file-backed sections at the offset the loader actually mapped.
+   The original arm64e fixup words remain in the file copy of data sections. */
+static void swift_section(struct image *im, const struct mh64 *mh, const struct seg64 *sg,
+                          const struct section64 *sc, size_t flen) {
+    uint64_t addr = sc->addr + im->slide, delta = sc->addr - sg->vmaddr;
+    if (sc->offset > flen || sc->size > flen - sc->offset || delta > sg->filesize ||
+        sc->offset != sg->fileoff + delta || sc->size > sg->filesize - delta) return;
+    if (!strncmp(sg->segname, "__TEXT", 16)) {
+        if (!strncmp(sc->sectname, "__const", 16) && !(sc->flags & 0x80000400u)) {
+            im->swift_const = addr;
+            im->swift_const_end = addr + sc->size;
+        } else if (!strncmp(sc->sectname, "__text", 16) && (sc->flags & 0x80000400u)) {
+            im->swift_text = addr;
+            im->swift_text_end = addr + sc->size;
+        }
+    } else if ((mh->cpusubtype & 0xffffff) == 2 && !(addr & 7)) { /* arm64e */
+        if (!strncmp(sg->segname, "__DATA_CONST", 16) && !strncmp(sc->sectname, "__const", 16))
+            im->swift_vwt[0] = sc;
+        if (!strncmp(sg->segname, "__DATA", 16) && !strncmp(sc->sectname, "__data", 16))
+            im->swift_vwt[1] = sc;
+    }
+}
+
 /* A SECTION MUST LIE INSIDE THE SEGMENT THAT DECLARES IT, AND A LIST SECTION'S SIZE MUST BE A WHOLE
       NUMBER OF ENTRIES. Both were trusted: `sc->addr + slide` was recorded without ever asking whether that
       address is in the range this host just mapped, and `sc->size / 8` silently drops a partial entry. The
@@ -1258,6 +1273,7 @@ static int load_guest(const char *path, uint64_t slide, int trace, uint64_t *ent
                 const struct section64 *sc = (const struct section64 *)((const uint8_t *)sg + sizeof *sg);
                 for (uint32_t t = 0; t < sg->nsects; t++, sc++) {
                     uint64_t a_ = sc->addr + slide, n_ = sc->size / 8;
+                    if (!g_nimg) swift_section(im, mh, sg, sc, flen);
                     if (!strncmp(sg->segname, "__TEXT", 6) && (sc->flags & 0x80000400u) && im->ncode < A2X_NCODE && sc->size) {
                         im->code_a[im->ncode] = a_; im->code_e[im->ncode] = a_ + sc->size; im->ncode++;
                     }
@@ -1363,6 +1379,7 @@ static int load_guest(const char *path, uint64_t slide, int trace, uint64_t *ent
         c = (const struct lc *)((const uint8_t *)c + c->cmdsize);
     }
     if (!have_text) { fprintf(stderr, "[host] %s has no __TEXT\n", path); return 1; }
+    if (!g_ld_fs_seen) im->swift_text = 0; /* no speculative binding on images without starts */
     if (!g_ld_fs_seen && g_ld_code_hi > g_ld_code_lo) {
         unsigned nn = g_nnofs;
         if (nn < NOFS_MAX) {
@@ -1731,12 +1748,10 @@ static int a2x_ret_is_task_resume(unsigned long ret) {
    Only return sites inside those libswiftCore functions are trusted: their callee takes pointer arguments and
    returns one integer, which the callback door carries exactly. Code pages are never written (their bytes are
    read through the alias), cells that straddle a cache line are left alone (a torn read would be a wild call),
-   and the number of cells is capped well under the in-range pool (4,096 stubs, full = abort). */
-extern unsigned long __arm2x86_cb_near(unsigned long fn, unsigned long want_base, unsigned long want_len);
+   and the number of cells is capped to leave room for the Swift witness stubs. */
 #define A2X_RELCELL_SITES 64
 #define A2X_RELCELL_MAX   2048
-#define A2X_NEAR_AT       (A2X_GUEST_BASE + 0x20000000UL)    /* where __arm2x86_cb_near places its pool */
-#define A2X_NEAR_LEN      (4096UL * 32UL)
+#include "swift_witness.h"
 static pthread_mutex_t g_relcell_mu = PTHREAD_MUTEX_INITIALIZER;
 static unsigned long g_relcell_site[A2X_RELCELL_SITES];
 static signed char g_relcell_ok[A2X_RELCELL_SITES];
@@ -1798,7 +1813,7 @@ static void a2x_relcell_redirect(const _STRUCT_X86_THREAD_STATE64 *ss, unsigned 
             int32_t off;
             memcpy(&off, (const void *)(uintptr_t)c, 4);
             if (c + (unsigned long)(long)off != tgt) continue;
-            unsigned long st = __arm2x86_cb_near(tgt, A2X_GUEST_BASE, 0);
+            unsigned long st = __arm2x86_cb_near(tgt, NEAR_SLOTS);
             if (!st || st == tgt) { g_relcell_state = -1; goto out; }   /* the pool could not be placed */
             long d = (long)st - (long)c;
             if (d != (long)(int32_t)d) goto out;
@@ -1825,8 +1840,8 @@ out:
 /* Native code that loads an ABSOLUTE 64-bit guest function pointer from guest data (witness tables, value-witness
    tables, metadata) and runs `call *%rax` / `call *off(%reg)` faults into recover_guest_call on every call
    (swift_release_dealloc, dynamic casts, _arrayForceCast, createBoundGenericType, ...). Here the call
-   instruction just before the return address is decoded (ff /2 with mod 00, 01 or 10; REX.B 0x41 for r8-r15; SIB
-   and rip-relative forms are NOT decoded and are skipped). For each decoded (base register, displacement) the
+   instruction just before the return address is decoded (ff /2 with mod 00, 01 or 10; REX.B 0x41 for r8-r15;
+   no indexed or rip-relative forms). For each decoded (base register, displacement) the
    cell c = reg + disp must be an 8-byte-aligned guest-mapped DATA word (page value 0 in a2x_pg_sealed, never a
    code page) holding exactly tgt. That equality is the proof the call went through c. The cell is then replaced
    by __arm2x86_cb(tgt), the linked 64-bit callback door; an absolute cell has no range limit, so the near pool
@@ -1889,10 +1904,21 @@ static void a2x_abscell_redirect(const _STRUCT_X86_THREAD_STATE64 *ss, unsigned 
            (recover_guest_call does), so a site that tests or moves r12 right after the call stays on the fault path */
         if ((rp[0] == 0x4d && rp[1] == 0x85 && rp[2] == 0xe4) || (rp[0] == 0x4d && rp[1] == 0x89 && (rp[2] & 0x38) == 0x20)
             || (rp[0] == 0x4c && rp[1] == 0x89 && (rp[2] & 0x38) == 0x20) || (rp[0] == 0x4d && rp[1] == 0x85 && rp[2] == 0xe4)) goto out;
-        /* register values by x86 encoding number (rsp = 0: SIB forms are never decoded) */
+        /* register values by x86 encoding number (rsp is never a candidate) */
         unsigned long rv[16] = { ss->__rax, ss->__rcx, ss->__rdx, ss->__rbx, 0, ss->__rbp, ss->__rsi, ss->__rdi,
                                  ss->__r8, ss->__r9, ss->__r10, ss->__r11, ss->__r12, ss->__r13, ss->__r14, ss->__r15 };
-        unsigned long cand[6]; unsigned nc = 0;
+        unsigned long cand[7]; unsigned nc = 0;
+        /* Swift's _ConcreteHashableBox._isEqual calls getEnumTagSinglePayload and
+           initializeWithTake through the value witness table in r12. Like rsp, r12
+           requires a SIB byte even with no index. Accept only call *disp8(%r12)
+           at a witness offset, never a stack slot or an indexed table. */
+        if (ret >= g_abs_rlo[0] + 5 && ret < g_abs_rhi[0] &&
+            rp[-5] == 0x41 && rp[-4] == 0xff && rp[-3] == 0x54 && rp[-2] == 0x24 &&
+            (rp[-1] == 0x30 || rp[-1] == 0x20) && !(ss->__rdx & 7) &&
+            guest_mapped(ss->__rdx - 8, 8) &&
+            !a2x_pg_sealed[(ss->__rdx - 8 - A2X_GUEST_BASE) >> A2X_PG_SHIFT] &&
+            *(const uintptr_t *)(ss->__rdx - 8) == ss->__r12)
+            cand[nc++] = ss->__r12 + rp[-1];
         /* length of modrm+disp (2, 3 or 6), with and without a REX.B prefix in front of 0xff */
         for (int form = 0; form < 3; form++) {
             unsigned len = form == 0 ? 2 : form == 1 ? 3 : 6;
@@ -1905,8 +1931,8 @@ static void a2x_abscell_redirect(const _STRUCT_X86_THREAD_STATE64 *ss, unsigned 
             long disp = 0;
             if (form == 1) disp = (signed char)q[2];
             else if (form == 2) { int32_t d32; memcpy(&d32, q + 2, 4); disp = d32; }
-            if (nc < 6) cand[nc++] = rv[rm] + (unsigned long)disp;                  /* no REX.B reading */
-            if (q[-1] == 0x41 && nc < 6) cand[nc++] = rv[rm + 8] + (unsigned long)disp;   /* REX.B reading */
+            cand[nc++] = rv[rm] + (unsigned long)disp;                  /* no REX.B reading */
+            if (q[-1] == 0x41) cand[nc++] = rv[rm + 8] + (unsigned long)disp;   /* REX.B reading */
         }
         int hit = 0;
         for (unsigned k = 0; k < nc && !hit; k++) {
@@ -3476,6 +3502,10 @@ static int finish_images(unsigned first, uint64_t text, int trace) {
                     : " — registering anyway; ARM2X86_HOST_AUDIT=strict refuses instead");
         if (strict && !strcmp(strict, "strict")) return 8;
     }
+
+#if A2X_SLOTS
+    if (!first) bind_swift_witnesses();
+#endif
 
     /* ── 4. ObjC: publish every guest class, category, protocol and selector to the native runtime ──
         AFTER FIXUPS, NEVER BEFORE. A class structure is full of bound pointers — its metaclass, its method
