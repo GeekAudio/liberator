@@ -2,6 +2,7 @@
 # Installs the NVIDIA driver for macOS 27 from this package. Dry run unless --apply is given; --uninstall puts
 # everything back. --local-ai also stages Local AI (step 3c); without it Local AI is left out.
 # usage: install-driver.sh [--payload <this folder>] [--system <volume> --data <volume>] [--local-ai]
+#        [--nvmtl-air <staged NVMTLDriver.bundle>]
 #        [--legacy-nvidia | --no-legacy-nvidia] [--dry-run | --apply | --uninstall]
 # --legacy-nvidia: the experimental driver for Maxwell and Pascal cards (NVIDIA's own 387 resource manager behind
 # NullMoth's bridge). On a machine with such a card, and no card the standard driver takes, the package's Maxwell/Pascal
@@ -10,19 +11,22 @@
 # request as GG_LEGACY_NVIDIA=1 in the environment (as GG_EFIKIND); an option on the command line wins over it.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
-MODE=dry; SYS=""; DATA=""; PKG=""; FILES=""; MAN=""; AI=0; LEGREQ=""
+MODE=dry; SYS=""; DATA=""; PKG=""; FILES=""; MAN=""; AI=0; LEGREQ=""; AIR_BUNDLE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --apply|--uninstall) MODE=$1;;
     --dry-run|dry) MODE=dry;;
     --local-ai) AI=1;;                       # opt-in: the user asked for Local AI (the app's question, Golden Gate's --local-ai yes)
+    --nvmtl-air)
+      [ -n "${2:-}" ] || { echo "STOP: --nvmtl-air needs a staged bundle"; exit 1; }
+      AIR_BUNDLE=$2; shift;;
     --system) SYS=${2:-}; shift;;
     --data) DATA=${2:-}; shift;;
     --payload) PKG=${2:-}; shift;;
     --legacy-nvidia) LEGREQ=1;;
     --no-legacy-nvidia) LEGREQ=0;;
     --esp) shift;;                           # given by Golden Gate to every installer it runs; not used here
-    *) echo "STOP: usage: install-driver.sh [--payload <folder>] [--system <volume> --data <volume>] [--local-ai] [--legacy-nvidia | --no-legacy-nvidia] [--dry-run | --apply | --uninstall]"; exit 1;;
+    *) echo "STOP: usage: install-driver.sh [--payload <folder>] [--system <volume> --data <volume>] [--local-ai] [--nvmtl-air <bundle>] [--legacy-nvidia | --no-legacy-nvidia] [--dry-run | --apply | --uninstall]"; exit 1;;
   esac
   shift
 done
@@ -201,10 +205,10 @@ KITBUILD=$(sed -n 's/^BuildVersion:[[:space:]]*//p' "$PKG/BUILT-ON.txt" 2>/dev/n
 
 TMPM=$(mktemp /tmp/gg-driver-man.XXXXXX) && LLIST=$(mktemp /tmp/gg-driver-leg.XXXXXX) && MANP=$(mktemp /tmp/gg-driver-mp.XXXXXX) \
   || die "no temporary file"
-LIST=""; ICON_LIST=""; NVK_DIR=""; NVK_IMAGE=""
+LIST=""; ICON_LIST=""; NVK_DIR=""; NVK_IMAGE=""; NVMTL_IMAGE=""
 cleanup_driver_files() {
   rm -f "$TMPM" "$LLIST" "$MANP" ${LIST:+"$LIST"} ${ICON_LIST:+"$ICON_LIST"}
-  if [ -n "$NVK_DIR" ]; then rm -f "$NVK_DIR/libvulkan_nouveau.dylib"; rmdir "$NVK_DIR"; fi
+  if [ -n "$NVK_DIR" ]; then rm -f "$NVK_DIR/libvulkan_nouveau.dylib" "$NVK_DIR/NVMTLDriver"; rmdir "$NVK_DIR"; fi
 }
 trap cleanup_driver_files EXIT
 WMAN=$MAN   # the manifest this run works from: MANIFEST, or MANIFEST with the Maxwell/Pascal collection in place of the standard one
@@ -371,6 +375,22 @@ if [ "$RTX3080" = 1 ] \
     || die "could not prepare the NVK dispatch tables"
 fi
 
+# Optional companion built offline by tools/build/nvmtl_air.py. The signed
+# binary is specific to the package's Info.plist and resource seal. Copy it to
+# private staging before checking the hash or using it as an install source.
+if [ -n "$AIR_BUNDLE" ]; then
+  [ -n "$NVK_IMAGE" ] || die "NVMTL AIR lookup requires the matching Beta 11 RTX 3080 stack"
+  contents=${NVMTL%/MacOS/*}
+  NVMTL_IMAGE=$NVK_DIR/NVMTLDriver
+  [ "$(sha256 "$FILES$contents/Info.plist")" = a40b634f3f1283f6c4875648fc9855e210ccc3c9938f8cbdfbe7d28cdfef300a ] \
+    && [ "$(sha256 "$FILES$contents/_CodeSignature/CodeResources")" = da2e6c53bb5e81096af47fbb7c9f926c450a9177792c42b3e62c97e64503beb2 ] \
+    && [ -f "$AIR_BUNDLE/Contents/MacOS/NVMTLDriver" ] \
+    && cat "$AIR_BUNDLE/Contents/MacOS/NVMTLDriver" > "$NVMTL_IMAGE" \
+    && [ "$(sha256 "$NVMTL_IMAGE")" = 87026ded28029c3c762111b9d66831f06fd71da6c4be435f1cec3de7378a191b ] \
+    && /usr/bin/codesign --verify --strict "$AIR_BUNDLE" \
+    || die "could not verify the staged NVMTL AIR lookup against this package"
+fi
+
 # The CPU renderer leaves only the coloured tiles in System Settings. The old
 # exclusion protected layered app icons on other drivers.
 NVMTL_ALLOW=/Library/GPUBundles/nvmtl-allow.txt
@@ -489,6 +509,11 @@ put() { local kind=$1 a=$2 md=$3 path=$4 d src current; d=$(r "$4"); src=$(srcof
     src=$NVK_IMAGE
     md=$(sum "$src") || die "could not checksum the prepared NVK library"
     say "  NVK: resolve optional Vulkan dispatch entries locally on the RTX 3080"
+  fi
+  if [ "$path" = "$NVMTL" ] && [ -n "$NVMTL_IMAGE" ]; then
+    src=$NVMTL_IMAGE
+    md=$(sum "$src") || die "could not checksum the staged NVMTL driver"
+    say "  NVMTL: defer AIR parsing for absent GL uniforms and function tables"
   fi
   if [ "$path" = "$NVMTL_ALLOW" ] && [ -n "$ICON_LIST" ]; then
     if [ -L "$d" ]; then say "  kept NVMTL rules linked at $d"; return 0; fi

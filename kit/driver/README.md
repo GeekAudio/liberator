@@ -71,6 +71,51 @@ touches the tile, Escape closes it, and a second click works. On the test machin
 individual cold opens took 1.66 s before and 0.98 s after. In eight paired AppKit load
 tests, median library load time fell from 327 ms to 5.3 ms.
 
+### Optional AIR lookup changes for RenderBox
+
+The first DockHelper window waits for RenderBox to create Metal pipelines.
+Two string searches ran on the rendering thread during that wait. The Beta 11
+x86_64 NVMTL plugin checks the same AIR module for up to eight function table
+patterns and splits the module into lines to look up GL buffer names.
+
+The offline builder assembles two changes to this exact executable.
+
+* At `[0xcbb12, 0xcbb90)`, `nvmtl_air_reads_function_table` first searches
+  for the literal `_function_table` shared by all eight patterns. A possible
+  match goes through the original pattern checks.
+* At `[0x20875, 0x20964)`, `nvmtl_gl_uniform_index` checks inherited slots
+  first. The parser reads the name verbatim from the text. If the expected
+  name is absent, the function records that miss in its existing slot cache.
+  A literal hit or existing name table still goes through all the original
+  reflection, access and range checks.
+
+Other reflection queries still build the name table on demand. The shader
+cache identity and buffer initialization are unchanged.
+
+Build with Python 3.10 or later, clang, llvm-objcopy and macOS codesign on an
+Intel Mac. Set NVK_TEST_PAYLOAD as above. Use the complete original signed
+bundle and a new output directory.
+
+    export NVMTL_TEST_BUNDLE="$NVK_TEST_PAYLOAD/Library/GPUBundles/NVMTLDriver.bundle"
+    mkdir -p out
+    python3 tools/build/nvmtl_air.py "$NVMTL_TEST_BUNDLE" "$PWD/out/NVMTLDriver.bundle"
+    python3 -m unittest tests.test_nvmtl_air tests.test_nvk_dispatch
+
+The installer accepts `--nvmtl-air /absolute/path/to/out/NVMTLDriver.bundle`
+on a dry run or install. It requires the same single RTX 3080, macOS build,
+driver and ICD as the NVK adjustment. It checks the package Info.plist,
+resource seal, staged executable hash and bundle signature. Only the executable
+comes from the offline copy. All new users of the plugin see the change.
+Omit the option on a later install to restore the package version. Uninstall
+restores the originals.
+
+In three runs over 82 vertex and fragment functions in RenderBox's default
+library, both versions found one function table user and no GL uniforms.
+Median total time for these two lookups across all 82 functions fell from
+577 to 61 ms. Measure the first menu separately. Verify DockHelper started
+after the click and check its loaded plugin. Record whether the target app
+was running and whether screen capture was active during the measurement.
+
 ## System Settings icons on the RTX 3080
 
 On build 26B123 the CPU fallback can draw a coloured tile without its symbol. The installer lets

@@ -95,6 +95,57 @@ class NvkDispatch(unittest.TestCase):
                 self.assertNotIn("NVK: resolve", self.install("--dry-run"))
         self.assertFalse(self.output.exists())
 
+    def test_uniforms_require_explicit_input_and_exact_stack(self):
+        p = self.volume
+        for ids, message in [(("2206", "2D05"), "requires the matching"),
+                             (("2206",), "could not verify the staged")]:
+            with self.subTest(ids=ids):
+                rc, log = p.run_drv("--apply", "--nvmtl-air", str(p.pkg / "missing.bundle"), ids=ids)
+                self.assertNotEqual(rc, 0, log)
+                self.assertIn(message, log)
+                self.assertFalse(self.output.exists())
+
+    @unittest.skipUnless(os.environ.get("NVK_TEST_PAYLOAD") and os.environ.get("NVMTL_TEST_BUNDLE"),
+                         "requires the Beta 11 payload and complete original bundle")
+    def test_signed_uniforms_and_rollback(self):
+        from tools.build import nvmtl_air as gl
+
+        p = self.volume
+        source = Path(os.environ["NVMTL_TEST_BUNDLE"])
+        staged = p.pkg / "NVMTLDriver.bundle"
+        candidate = gl.stage(source, staged)
+        target = p.data / METAL
+        stock = (p.pkg / "payload" / METAL).read_bytes()
+        base.put(target, stock)
+        # The minimal dispatch fixture ordinarily contains just the executable.
+        root = (p.pkg / "payload" / METAL).parents[2]
+        with (p.pkg / "MANIFEST").open("a") as manifest:
+            for part in (gl.SEAL, Path("Contents/Info.plist")):
+                entry = root / part
+                base.put(entry, (source / part).read_bytes())
+                path = entry.relative_to(p.pkg / "payload")
+                manifest.write(f"F 644 {base.md5(entry)} /{path}\n")
+
+        def install(mode):
+            rc, log = p.run_drv(mode, "--nvmtl-air", str(staged), ids=("2206",))
+            self.assertEqual(rc, 0, log)
+            return log
+
+        self.assertNotIn("NVMTL: defer", self.install("--dry-run"))
+        self.assertIn("NVMTL: defer", install("--dry-run"))
+        self.assertEqual(target.read_bytes(), stock)
+        install("--apply")
+        self.assertEqual(target.read_bytes(), candidate.read_bytes())
+        self.assertEqual((p.pkg / "payload" / METAL).read_bytes(), stock)
+        self.assertIn(", 0 placed", install("--apply"))
+        self.install("--uninstall")
+        self.assertEqual(target.read_bytes(), stock)
+        candidate.write_bytes(stock)
+        rc, log = p.run_drv("--apply", "--nvmtl-air", str(staged), ids=("2206",))
+        self.assertNotEqual(rc, 0)
+        self.assertIn("could not verify the staged", log)
+        self.assertEqual(target.read_bytes(), stock)
+
     def test_wrong_output_is_rejected_before_install(self):
         seek = f"seek={self.offset}"
         self.script.write_text(self.script.read_text().replace(seek, "seek=1"))
