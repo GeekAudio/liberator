@@ -17,9 +17,11 @@ extern void FaultProbeBegin(void);
 extern unsigned FaultProbeEnd(void);
 extern CFTypeRef _MDStoreOIDArrayCreateWithDeallocator(CFAllocatorRef, const void *, uint32_t,
                                                        void (^)(void));
+extern CFTypeRef _MDStoreOIDArrayCreateMutableWithOids(CFAllocatorRef, const void *, uint32_t,
+                                                       uint32_t, void (^)(void));
 int main(void) {
     __block unsigned released = 0;
-    CFTypeRef objects[40];
+    CFTypeRef objects[80];
     FaultProbeBegin();
     for (unsigned i = 0; i < 40; i++) {
         uint64_t *bytes = calloc(2, sizeof *bytes);
@@ -29,14 +31,21 @@ int main(void) {
           released++;
         });
         assert(objects[i]);
+        uint64_t *vector = calloc(2, sizeof *vector);
+        assert(vector);
+        objects[40 + i] = _MDStoreOIDArrayCreateMutableWithOids(NULL, vector, 2, 0, ^{
+          free(vector);
+          released++;
+        });
+        assert(objects[40 + i]);
     }
     assert(!released);
-    for (unsigned i = 0; i < 40; i++)
+    for (unsigned i = 0; i < 80; i++)
         CFRelease(objects[i]);
     unsigned faults = FaultProbeEnd();
     printf("Real MDStore deallocator: releases=%u recoverable_faults=%u\n", released, faults);
     fflush(stdout);
-    assert(released == 40 && faults == 0);
-    puts("PASS: real MetadataUtilities ownership and 40 deferred deallocator lifetimes");
+    assert(released == 80 && faults == 0);
+    puts("PASS: real MetadataUtilities ownership and 80 deferred deallocator lifetimes");
 }
 #endif

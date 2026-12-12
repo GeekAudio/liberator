@@ -16,29 +16,9 @@ typedef struct {
 _Static_assert(sizeof(Callbacks) == 24, "file callback ABI");
 
 #ifdef NATIVE_INDEX_PROVIDER
-#include <dlfcn.h>
-#include <mach/mach.h>
-#include <pthread.h>
+#include "spotlight_worker.h"
 
-static unsigned count_tokens(ipc_info_object_type_t kind) {
-    mach_port_name_array_t names;
-    mach_port_type_array_t types;
-    mach_msg_type_number_t n, nt;
-    mach_port_t self = mach_task_self();
-    assert(!mach_port_names(self, &names, &n, &types, &nt) && n == nt);
-    unsigned count = 0;
-    for (unsigned i = 0; i < n; i++) {
-        if (!(types[i] & MACH_PORT_TYPE_SEND)) continue;
-        ipc_info_object_type_t k;
-        mach_vm_address_t addr;
-        if (!mach_port_kobject(self, names[i], &k, &addr) && k == kind) count++;
-    }
-    vm_deallocate(self, (vm_address_t)names, n * sizeof(*names));
-    vm_deallocate(self, (vm_address_t)types, nt * sizeof(*types));
-    return count;
-}
 static Callbacks saved[2];
-static void (*initialize_worker)(void);
 static _Atomic unsigned bad, mode_errors;
 static int late_registration;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -89,20 +69,8 @@ int RunIndexCallbacks(const Opaque *ctx, int late) {
     late_registration = late;
     opaque = ctx;
     assert(!memcmp(saved, saved + 1, sizeof(Callbacks)));
-    void *si = dlopen("/System/Library/PrivateFrameworks/SpotlightIndex.framework/SpotlightIndex",
-                      RTLD_LAZY | RTLD_LOCAL);
-    assert(si);
-    initialize_worker = dlsym(si, "makeThreadId");
-    assert(initialize_worker);
-    /* Classify this process's own send rights without hardcoding an XNU type number. */
-    mach_port_t self = mach_task_self();
-    task_id_token_t token;
-    ipc_info_object_type_t kind;
-    mach_vm_address_t addr;
-    assert(!task_create_identity_token(self, &token));
-    assert(!mach_port_kobject(self, token, &kind, &addr) && kind);
-    assert(!mach_port_deallocate(self, token));
-    unsigned start = count_tokens(kind);
+    load_spotlight_worker();
+    unsigned start = current_tokens();
     pthread_t threads[WORKERS];
     unsigned indices[WORKERS];
     arrived = 0;
@@ -111,7 +79,7 @@ int RunIndexCallbacks(const Opaque *ctx, int late) {
         assert(!pthread_create(&threads[i], NULL, worker, &indices[i]));
     }
     for (int i = 0; i < WORKERS; ++i) assert(!pthread_join(threads[i], NULL));
-    unsigned end = count_tokens(kind);
+    unsigned end = current_tokens();
     printf("workers=%d opaque=%d late=%d errors=%u mode_errors=%u tokens_before=%u tokens_after=%u\n",
            WORKERS, !!opaque, late, bad, mode_errors, start, end);
     return bad || mode_errors || start != end;

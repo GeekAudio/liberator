@@ -175,6 +175,11 @@ for name in ('mds_concurrent', 'mds_execute_block', 'mdsObjectGeneralBlock'):
 block_spi('mds_create_oneshot_timer', (8,) * 6, 'i64', 4, 5)
 block_spi('mds_create_timer', (8,) * 7, 'i64', 5, 6)
 block_spi('MDStoreOIDArrayApplyBlock', (8,) * 4, 'void', 3)
+# The mutable array retains the fifth argument until the OID vector is
+# released. Metadata re-exports the private MetadataUtilities entry point.
+for name in ('MDStoreOIDArrayCreateMutableWithOids', '_MDStoreOIDArrayCreateMutableWithOids'):
+    block_spi(name, (8, 8, 4, 4, 8), 'i64', 4)
+block_spi('CacheDeleteRegisterInfoCallbacks', (8,) * 5, 'i32', 1, 2, 3, 4)
 block_spi('fakelink_group_iterate_mappings', (8, 8), 'i32', 1)
 block_spi('fakelink_group_iterate_mappings_with_filter', (8, 8, 8), 'i32', 2)
 for name in ('_MDPlistBytesCreateTrustedWithDeallocator',
