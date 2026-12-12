@@ -21,7 +21,10 @@ _Static_assert(sizeof(Counts) == 96, "sync count ABI");
 typedef struct {
     int (*sync)(void *, int, Counts);
     int (*pre_sync)(void *, Counts);
-    Word reserved[16];
+    Word reserved[4];
+    void (*hold_imports)(void *);
+    void (*resume_imports)(void *);
+    Word remaining[10];
     void *context;
 } IndexCallbacks;
 _Static_assert(sizeof(IndexCallbacks) == 0x98, "index callback ABI");
@@ -32,6 +35,7 @@ static Counts sample(Word tag) {
     return value;
 }
 
+enum { WORKERS = 16 };
 #ifdef NATIVE_INDEX_PROVIDER
 #include "spotlight_worker.h"
 
@@ -41,7 +45,6 @@ static _Atomic unsigned bad, mode_errors;
 static int late_registration;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t ready = PTHREAD_COND_INITIALIZER;
-enum { WORKERS = 16 };
 static unsigned arrived;
 /* SIGetMaxTransactionID starts by calling makeThreadId even on a previously
    active worker. Exercise that initialization without a real index handle. */
@@ -71,8 +74,10 @@ static void *worker(void *arg) {
     /* Exercise both callbacks after the registering call has returned. */
     IndexCallbacks *table = tables[i % 2];
     Counts input = sample(i % 2 + 1);
+    table->hold_imports(table->context);
     if (table->pre_sync(table->context, input) != 111) bad++;
     if (table->sync(table->context, i + 2, input) != (int)i + 113) bad++;
+    table->resume_imports(table->context);
     /* The provider can call another function held in an opaque context
        after a bridged entry. A2X first sees its address at fault time. */
     if (opaque && opaque->run(17) != 18) bad++;
@@ -127,6 +132,9 @@ static int test_open(const char *name, int flags, ...) {
 }
 static int test_unlink(const char *path) { return *path == 'c' ? 11 : -1; }
 static int test_rename(const char *from, const char *to) { return *from == 'd' && *to == 'e' ? 12 : -1; }
+static _Atomic unsigned holds[2], resumes[2];
+static void test_hold(void *ctx) { holds[*(Word *)ctx - 1]++; }
+static void test_resume(void *ctx) { resumes[*(Word *)ctx - 1]++; }
 static int test_pre_sync(void *ctx, Counts input) {
     Counts expected = sample(*(Word *)ctx);
     return memcmp(&expected, &input, sizeof expected) == 0 ? 111 : -100;
@@ -137,11 +145,25 @@ static int test_sync(void *ctx, int reason, Counts input) {
 int main(void) {
     const Callbacks f = {test_open, test_unlink, test_rename};
     Word tags[] = {1, 2};
-    IndexCallbacks open = {.sync=test_sync, .pre_sync=test_pre_sync, .context=tags};
-    IndexCallbacks create = {.sync=test_sync, .pre_sync=test_pre_sync, .context=tags+1};
+    IndexCallbacks open = {.sync=test_sync, .pre_sync=test_pre_sync, .reserved={0,0,0,123},
+                           .hold_imports=test_hold, .resume_imports=test_resume, .context=tags};
+    IndexCallbacks create = open;
+    create.context = tags+1;
     assert(SIOpenIndex(1,2,3,4,5,6,f,&open,8,9) == 31);
     assert(SICreateNewIndex(1,2,3,4,5,f,&create,7,8) == 32);
     assert(open.context == tags && create.context == tags + 1);
+#ifdef __arm64__
+    /* A raw guest address can still run via fault recovery. Require a bridge. */
+    if (open.hold_imports == test_hold || open.resume_imports == test_resume ||
+        create.hold_imports == test_hold || create.resume_imports == test_resume) {
+        puts("unbridged import callback");
+        return 1;
+    }
+#else
+    assert(open.hold_imports == test_hold && open.resume_imports == test_resume);
+    assert(create.hold_imports == test_hold && create.resume_imports == test_resume);
+#endif
+    assert(open.reserved[3] == 123 && create.reserved[3] == 123);
     /* A repeated registration must preserve the retained callback addresses. */
     IndexCallbacks saved = open;
     assert(SIOpenIndex(1,2,3,4,5,6,f,&open,8,9) == 31);
@@ -150,6 +172,8 @@ int main(void) {
     if (RunIndexCallbacks(&ctx, 0) || RunIndexCallbacks(NULL, 0)) return 1;
     late_registration = 1;
     if (RunIndexCallbacks(&ctx, 1)) return 1;
+    for (unsigned i=0; i<2; ++i)
+        assert(holds[i] == 3 * WORKERS / 2 && resumes[i] == holds[i]);
     puts("PASS: Spotlight file callbacks preserve variadic mode and leave no task identity tokens");
 }
 #endif

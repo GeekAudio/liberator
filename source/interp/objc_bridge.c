@@ -592,10 +592,14 @@ static void a2x_si_index_callbacks(unsigned long table) {
     if (!table) return;
     unsigned long *slots = (unsigned long *)table;
     static const char *const signatures[] = {
-        "i^vi{CIDocCounts=QQQQQQQQQQQQ}",
-        "i^v{CIDocCounts=QQQQQQQQQQQQ}",
+        [0] = "i^vi{CIDocCounts=QQQQQQQQQQQQ}",
+        [1] = "i^v{CIDocCounts=QQQQQQQQQQQQ}",
+        /* syncIndex calls these with only the context at offset 0x90. */
+        [6] = "v^v",  /* holdImports */
+        [7] = "v^v",  /* resumeImports */
     };
-    for (unsigned i = 0; i < 2; ++i) {
+    for (unsigned i = 0; i < sizeof signatures / sizeof signatures[0]; ++i) {
+        if (!signatures[i]) continue;
         unsigned long fn = __atomic_load_n(&slots[i], __ATOMIC_ACQUIRE);
         if (!fn || !in_text(fn)) continue;
         unsigned long native = a2x_cached_door(fn, signatures[i], 0);
