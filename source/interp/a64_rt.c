@@ -477,9 +477,21 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
     memcpy(enclosing_rfall, __arm2x86_rfall, sizeof enclosing_rfall);
     a64 s;
     memset(&s, 0, sizeof s);
-    memcpy(s.x, xs, 31 * sizeof(unsigned long));
-    s.sp = xs[31];
-    memcpy(s.v, vs, sizeof s.v);
+#if A2X_MENU_SCALAR
+    /* A typed synchronous callback has only integer inputs. Initialize
+       just its live registers in the zeroed guest frame. */
+    if (!vs) {
+        s.sp = xs[31];
+        memcpy(s.x, xs, 6 * sizeof *xs);
+        s.x[8] = xs[8];
+        memcpy(s.x + 20, xs + 20, 3 * sizeof *xs);
+    } else
+#endif
+    {
+        memcpy(s.x, xs, 31 * sizeof(unsigned long));
+        s.sp = xs[31];
+        memcpy(s.v, vs, sizeof s.v);
+    }
     s.pc = target;
     s.x[30] = A64_RET_SENTINEL;
     /* a crash report must never name a frame that has returned: restore the enclosing run's state on exit */
@@ -982,9 +994,15 @@ done:
     memcpy(__arm2x86_rfall, enclosing_rfall, sizeof enclosing_rfall);
     a64_cur_state = prev_state; a64_cur_pc = prev_pc; a64_cur_insn = prev_insn;
     if (rc == RT_OK) {
-        memcpy(xs, s.x, 31 * sizeof(unsigned long));
-        xs[31] = s.sp;
-        memcpy(vs, s.v, sizeof s.v);
+#if A2X_MENU_SCALAR
+        if (!vs) xs[0] = s.x[0];
+        else
+#endif
+        {
+            memcpy(xs, s.x, 31 * sizeof(unsigned long));
+            xs[31] = s.sp;
+            memcpy(vs, s.v, sizeof s.v);
+        }
         /* SUCCESS USED TO BE SILENT, and that made the first A/B of this rung unfalsifiable: a run that
               never engaged the interpreter and a run that engaged it and got the right answer looked
               exactly alike. Under the trace, every completed entry says so and how many instructions it
