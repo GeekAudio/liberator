@@ -37,6 +37,8 @@ extern int __arm2x86_eh_guard(void *fn, unsigned long *out, unsigned long a, uns
 extern void a2x_eh_push(const a64 *); extern void a2x_eh_pop(const a64 *);
 extern int a2x_eh_land(a64 *, void *); extern int a2x_eh_is_resume(unsigned long); extern int a2x_eh_resume(a64 *);
 extern void a2x_eh_fatal(void *);
+extern void __arm2x86_swift_door(unsigned long, unsigned long *, unsigned char *,
+                                  unsigned long, unsigned long, unsigned long *);
 extern int __arm2x86_sig_door(const char *, unsigned long, unsigned long *, unsigned char *, unsigned long);
 
 /* WHERE THE INTERPRETER IS RIGHT NOW. A fault inside interpreted code arrives as a SIGSEGV or SIGBUS with
@@ -253,11 +255,17 @@ extern unsigned a64_door_flags(const char *name);
 extern int a2x_c_vtail_nfixed(const void *fn);
 extern int a64_native_is_sret(const char *name);
 extern int __arm2x86_sig_applies(const char *name);
+#if defined(A2X_SWIFT_CELLS)
+#include "swift_register_call.h"
+#endif
 struct a64_door {
     unsigned long tgt; unsigned gen;
     const char *nm;
     unsigned char chk, rf, swift, sigok, flags;      /* flags: 1 va_list · 2 CFGregorianDate · 4 variadic */
     signed char vnf;                                  /* fixed int args of a prologue-detected C variadic, -1 none */
+#if defined(A2X_SWIFT_CELLS)
+    unsigned char regcall;
+#endif
     unsigned char sret;                               /* takes an indirect result: x8 goes to rdi (vararg.c) */
 };
 #define DOOR_N 8192
@@ -324,6 +332,10 @@ static void door_fill(unsigned long tgt, unsigned gen, struct a64_door *d) {
     /* a C variadic no name rule covers: its nfixed comes from its own prologue (vtail.h, B34) */
     d->sret = (nm && !d->rf && !d->swift && a64_native_is_sret(nm)) ? 1 : 0;
     d->vnf = (nm && !d->sret && !d->rf && !d->swift && !d->chk && !(d->flags & 7)) ? (signed char)a2x_c_vtail_nfixed((const void *)tgt) : -1;
+#if defined(A2X_SWIFT_CELLS)
+    d->regcall = !d->rf && !d->sigok && !(d->flags & 7) && !d->sret && d->vnf < 0
+        ? swift_register_call(nm, tgt, d->swift) : 0;
+#endif
 }
 
 static void door_get(unsigned long tgt, struct a64_door *out) {
@@ -653,9 +665,6 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                 if (!ncall) { rc = RT_LEFT_IMAGE; fault_at = s.pc; goto done; }
                 a64_cur_pc = ipc; a64_cur_insn = 0;   /* the call site; the report reads its word back (host.c) */
                 repub = 1;
-                unsigned long xs2[32];
-                memcpy(xs2, s.x, 31 * sizeof(unsigned long));
-                xs2[31] = s.sp;
                 unsigned long tgt = s.pc;
                 /* A VARIADIC CALLEE NEEDS ITS ARGUMENTS MOVED, not just handed over: arm64 put them on
                       the stack and x86 reads them from registers (vararg.c). The host names the symbol at
@@ -675,6 +684,40 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
 #endif
                 /* a guest cleanup pad ends in _Unwind_Resume: the next guest landing pad, not libunwind */
                 if (a2x_eh_is_resume(tgt) && a2x_eh_resume(&s)) { ncalls++; continue; }
+#if defined(A2X_SWIFT_CELLS)
+                if (dd.regcall) {
+                    /* A release, copy or comparison can re-enter the guest.
+                       Publish its stack before taking either native door. */
+                    __arm_sp = s.sp;
+                    if (dd.regcall == SWIFT_REGISTERS) {
+                        unsigned long error = s.x[21];
+                        __arm2x86_swift_door(tgt, (unsigned long *)(void *)s.x,
+                                             (unsigned char *)s.v, 0, 0, 0);
+                        s.x[21] = a64_swifterr_out(nm, tgt, error, s.x[21]);
+                    } else {
+                        unsigned long out = 0;
+                        a2x_eh_push(&s);
+                        int threw = __arm2x86_eh_guard((void *)(uintptr_t)tgt, &out,
+                                                       s.x[0], s.x[1], s.x[2], s.x[3], 0);
+                        a2x_eh_pop(&s);
+                        if (threw) {
+                            if (!a2x_eh_land(&s, (void *)out)) a2x_eh_fatal((void *)out);
+                            ncalls++;
+                            continue;
+                        }
+                        if (dd.regcall == C_POINTER) s.x[0] = out;
+                        if (dd.regcall == C_BOOL) s.x[0] = out & 0xff;
+                    }
+                    ncalls++;
+                    a64_mark_argregs(&a64_s6, &a64_s7, &s);
+                    s.pc = s.x[30];
+                    if (s.pc == A64_RET_SENTINEL) goto done;
+                    continue;
+                }
+#endif
+                unsigned long xs2[32];
+                memcpy(xs2, s.x, 31 * sizeof(unsigned long));
+                xs2[31] = s.sp;
                 /* The ARM stack probe takes its byte count in x9 and preserves
                    the argument registers. Calling the Intel helper through the
                    C adapter corrupts arguments before the function saves them.
@@ -790,8 +833,7 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
                       swiftcc symbol as `$s...` (`_$s...` in the symbol table), and nothing else does. A
                       C-convention helper that merely lives in a Swift library — __swift_memcpy40_8,
                       __swift_closure_destructor — is not mangled, and correctly takes the C door. */
-                extern void __arm2x86_swift_door(unsigned long, unsigned long *, unsigned char *,
-                                                 unsigned long, unsigned long, unsigned long *);
+
                 /* the mangling / key-path / swiftasync tests are a function of the name: door_swift() */
                 int swiftcall = dd.swift;
                 if (!nm) {

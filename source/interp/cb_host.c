@@ -249,12 +249,16 @@ unsigned long __arm2x86_cb_near(unsigned long fn, unsigned limit) {
         unsigned long common = (unsigned long)(uintptr_t)&__arm2x86_cb_common;
         for (unsigned i = 0; i < NEAR_SLOTS; i++) {
             unsigned char *st = c + (size_t)i * NEAR_STUB;
-            /* movl disp32(%rip), %r11d ; movabsq $cb_common, %rax ; jmpq *%rax ; int3 padding */
+            /* Like the linked callback slots, keep %rax intact. Swift
+               getters receive their indirect result there (guest x8).
+               movl idx(%rip), %r11d ; jmpq *3(%rip) ; pad ; .quad common */
             int32_t disp = (int32_t)((long)(uintptr_t)&t[i] - (long)(uintptr_t)(st + 7));
             st[0] = 0x44; st[1] = 0x8b; st[2] = 0x1d; memcpy(st + 3, &disp, 4);
-            st[7] = 0x48; st[8] = 0xb8; memcpy(st + 9, &common, 8);
-            st[17] = 0xff; st[18] = 0xe0;
-            memset(st + 19, 0xcc, NEAR_STUB - 19);
+            st[7] = 0xff; st[8] = 0x25;
+            int32_t target = 3;
+            memcpy(st + 9, &target, 4);
+            memset(st + 13, 0xcc, NEAR_STUB - 13);
+            memcpy(st + 16, &common, 8);
         }
         if (mprotect(p, code, PROT_READ | PROT_EXEC)) {
             fprintf(stderr, "[host] the in-range callback pool cannot be made executable\n");

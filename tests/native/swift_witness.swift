@@ -43,6 +43,21 @@ private func run(_ count: Int) -> Int {
     guard case .ref(let other, 9) = packet.value, other === token, other.number == 33 else { return -1 }
     return one + two + three
 }
+// The native Swift runtime invokes the destructor of each capture with
+// swiftself. Exercise several lifetimes after the value witnesses above.
+@inline(never)
+private func makeCallback(_ n: Int) -> () -> Int {
+    let object = Ref(n)
+    return { object.number + n }
+}
+@inline(never)
+private func checkCaptures(_ count: Int) -> Int {
+    var callbacks = [() -> Int]()
+    for i in 0..<count { callbacks.append(makeCallback(i)) }
+    var result = 0
+    for call in callbacks { result += call() }
+    return result
+}
 @main struct Check {
     static func main() {
         var old = rusage()
@@ -62,5 +77,8 @@ private func run(_ count: Int) -> Int {
         #if CHECK_BOUND_WITNESSES
         guard new.ru_minflt - old.ru_minflt < 1000 else { exit(4) }
         #endif
+        let count = 1500
+        guard checkCaptures(count) == count * (count - 1), destroyed == count + 2 else { exit(5) }
+        print("captures destroyed", destroyed - 2)
     }
 }

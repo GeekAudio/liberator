@@ -10,7 +10,12 @@
 typedef unsigned long word;
 extern void __arm2x86_swift_door(word, word *, unsigned char *, word, word, word *);
 extern void capture(void);
+extern void capture_registers(void);
 __asm__(".text\n"
+        "_capture_registers:\n"
+        "movq %r13,(%rax)\n"       // swiftself -> indirect result
+        "movq %r9,%rax\n"          // sixth integer -> first return value
+        "retq\n"
         "_capture:\n"
         "movq $64,%rcx\n"
         "leaq 8(%rsp),%rsi\n"
@@ -34,7 +39,16 @@ int main(void) {
         if (popped) return 2;
         for (unsigned i = 0; i < 64; ++i) if (out[i] != i + 1) return 3;
     }
+    // Register-only calls must not touch the stack argument area.
+    word xs[32] = {0}, result = 0, popped = 9;
+    unsigned char vs[32 * 16] = {0};
+    xs[5] = 123;
+    xs[8] = (word)&result;
+    xs[20] = 456;
+    xs[21] = 789;
+    __arm2x86_swift_door((word)capture_registers, xs, vs, (word)(mem + page), 0, &popped);
+    if (popped || xs[0] != 123 || result != 456 || xs[21] != 789) return 4;
     munmap(mem, 2 * page);
-    puts("Swift 62/63/64-word stack tails passed");
+    puts("Swift register and 62/63/64-word stack calls passed");
     return 0;
 }

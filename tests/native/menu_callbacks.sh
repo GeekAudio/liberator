@@ -1,9 +1,9 @@
 #!/bin/bash
 # Intel macOS 27.2 (26B123). Run with an absolute path to an A2X host
 # built by A2X_APP_PROFILE=MenuBarAgent bash source/interp/mkhost-mac3.sh ...
-# The test exercises only local guests. It does not launch MenuBarAgent.
+# The ControlCenter profile uses the same bridges. Only local test guests run.
 set -e
-host=${1:?path to the MenuBarAgent profile host}
+host=${1:?path to a menu profile host}
 src=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
@@ -26,13 +26,17 @@ for arch in x86_64 arm64 arm64e; do
     if [[ "$arch" == arm64e ]]; then flags=(-D CHECK_BOUND_WITNESSES); fi
     "$clang" -O2 -target "$target" -isysroot "$sdk" "${ldflags[@]}" \
         "$src/swift_cells.c" -L"$sdk/usr/lib/swift" -lswiftCore -o "$out/cells-$arch"
-    for test in swift_dictionary swift_witness; do
+    for test in swift_dictionary swift_witness swift_keypath menu_views; do
+        extra=()
+        if [[ "$test" == menu_views ]]; then
+            extra=("$src/menu_views.m" -framework Foundation)
+        fi
         "$swift" -O -target "$target" -sdk "$sdk" -parse-as-library "${flags[@]}" \
             -module-cache-path "$out/modules" -emit-object "$src/$test.swift" -o "$out/$test.o"
         "$clang" -target "$target" -isysroot "$sdk" "${ldflags[@]}" \
-            "$out/$test.o" -L"$sdk/usr/lib/swift" -lswiftCore -o "$out/$test-$arch"
+            "$out/$test.o" "${extra[@]}" -L"$sdk/usr/lib/swift" -lswiftCore -o "$out/$test-$arch"
     done
-    for test in cells swift_dictionary swift_witness; do
+    for test in cells swift_dictionary swift_witness swift_keypath menu_views; do
         if [[ "$arch" == x86_64 ]]; then
             "$out/$test-$arch"
         else

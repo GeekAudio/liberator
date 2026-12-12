@@ -77,6 +77,10 @@ ___arm2x86_swift_door:
   // nint is the answer, from LIVENESS rather than a signature: x0-x7 are caller-saved on arm64, so the
   //    interpreter poisons x6/x7 wherever a real callee would have destroyed them (a64_rt.c
   //    A64_POISON_ARGREGS) and a surviving poison means the guest never wrote that register for this call.
+  // Only callers with a verified register-only signature pass nint=0.
+  // Keep the full swiftcc register mapping, including x8 and swiftself.
+  testq %r8, %r8
+  jz    L_sd_done
   movq  %rcx, %r9                  // the guest's stack-argument area
   xorq  %r10, %r10                 // byte offset into the outgoing area
   movq  520(%rsp), %rax

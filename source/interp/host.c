@@ -305,6 +305,11 @@ static int is_function_start(unsigned long a) {
     struct fsnap *s = __atomic_load_n(&g_fsnap, __ATOMIC_ACQUIRE);
     const unsigned long *v = s ? s->a : g_fstart;
     unsigned n = s ? s->n : g_nfstart;
+#if defined(A2X_SWIFT_CELLS)
+    /* Swift type metadata often shares the text segment but sits past
+       its last function. Reject it before searching the sorted starts. */
+    if (!n || a < v[0] || a > v[n - 1]) return 0;
+#endif
     unsigned lo = 0, hi = n;
     while (lo < hi) {
         unsigned mid = (lo + hi) / 2;
@@ -432,6 +437,10 @@ struct image {
     unsigned ncode;
     uint64_t swift_const, swift_const_end, swift_text, swift_text_end;
     const struct section64 *swift_vwt[2];
+#if defined(A2X_SWIFT_CELLS)
+    const struct section64 *method_lists, *method_names, *method_types;
+    const struct section64 *keypath_types, *keypath_cache, *capture_desc;
+#endif
     /* each mapped segment. A cache-built image's segments are spread over up to 1.5 GB and the
           images of one set interleave, so "between vmlo and vmend" is not "inside this image". */
     uint64_t (*segr)[2];
@@ -1029,9 +1038,26 @@ static const uint8_t *slice_arm64(const uint8_t *f, size_t flen, size_t *out) {
 static void swift_section(struct image *im, const struct mh64 *mh, const struct seg64 *sg,
                           const struct section64 *sc, size_t flen) {
     uint64_t addr = sc->addr + im->slide, delta = sc->addr - sg->vmaddr;
+#if defined(A2X_SWIFT_CELLS)
+    /* The per-pattern lazy cache is a single pointer in zero-fill storage.
+       Record the range to recognize references, never read or write it. */
+    if ((mh->cpusubtype & 0xffffff) == 2 && !strncmp(sg->segname, "__DATA", 16) &&
+        !strncmp(sc->sectname, "__bss", 16) && (sc->flags & 0xff) == 1 &&
+        delta <= sg->vmsize && sc->size <= sg->vmsize - delta)
+        im->keypath_cache = sc;
+#endif
     if (sc->offset > flen || sc->size > flen - sc->offset || delta > sg->filesize ||
         sc->offset != sg->fileoff + delta || sc->size > sg->filesize - delta) return;
     if (!strncmp(sg->segname, "__TEXT", 16)) {
+#if defined(A2X_SWIFT_CELLS)
+        if ((mh->cpusubtype & 0xffffff) == 2 && !(sc->flags & 0x80000400u)) {
+            if (!strncmp(sc->sectname, "__swift5_capture", 16)) im->capture_desc = sc;
+            if (!strncmp(sc->sectname, "__swift5_typeref", 16)) im->keypath_types = sc;
+            if (!strncmp(sc->sectname, "__objc_methlist", 16)) im->method_lists = sc;
+            if (!strncmp(sc->sectname, "__objc_methname", 16)) im->method_names = sc;
+            if (!strncmp(sc->sectname, "__objc_methtype", 16)) im->method_types = sc;
+        }
+#endif
         if (!strncmp(sc->sectname, "__const", 16) && !(sc->flags & 0x80000400u)) {
             im->swift_const = addr;
             im->swift_const_end = addr + sc->size;
