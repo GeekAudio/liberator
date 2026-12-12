@@ -634,10 +634,12 @@ extern void __arm2x86_abi_sbx_sandbox_check(void);
 extern void __arm2x86_abi_at_sandbox_check_by_audit_token(void);
 extern void __arm2x86_abi_spi_sandbox_container_path_for_audit_token(void);
 extern void __arm2x86_abi_spi_sandbox_extension_issue_file_to_process(void);
+extern void __arm2x86_abi_swift_getDynamicType(void);
 extern void __arm2x86_abi_swift_getFunctionReplacement(void);
 extern void __arm2x86_abi_swift_getObjCClassFromMetadata(void);
 extern void __arm2x86_abi_swift_getObjCClassMetadata(void);
 extern void __arm2x86_abi_swift_getObjectType(void);
+extern void __arm2x86_abi_swift_getTypeByMangledNameInContext2(void);
 extern void __arm2x86_abi_swift_once(void);
 extern void __arm2x86_swift_release_x0(void);
 extern void __arm2x86_swift_release_x1(void);
@@ -1331,10 +1333,12 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_sandbox_check_by_audit_token", __arm2x86_abi_at_sandbox_check_by_audit_token },
     { "_sandbox_container_path_for_audit_token", __arm2x86_abi_spi_sandbox_container_path_for_audit_token },
     { "_sandbox_extension_issue_file_to_process", __arm2x86_abi_spi_sandbox_extension_issue_file_to_process },
+    { "_swift_getDynamicType", __arm2x86_abi_swift_getDynamicType },
     { "_swift_getFunctionReplacement", __arm2x86_abi_swift_getFunctionReplacement },
     { "_swift_getObjCClassFromMetadata", __arm2x86_abi_swift_getObjCClassFromMetadata },
     { "_swift_getObjCClassMetadata", __arm2x86_abi_swift_getObjCClassMetadata },
     { "_swift_getObjectType", __arm2x86_abi_swift_getObjectType },
+    { "_swift_getTypeByMangledNameInContext2", __arm2x86_abi_swift_getTypeByMangledNameInContext2 },
     { "_swift_once", __arm2x86_abi_swift_once },
     { "_swift_release_x0", __arm2x86_swift_release_x0 },
     { "_swift_release_x1", __arm2x86_swift_release_x1 },
@@ -1397,5 +1401,5 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_tcc_credential_create_for_process_with_audit_token", __arm2x86_abi_at_tcc_credential_create_for_process_with_audit_token },
     { "_vproc_swap_integer", __arm2x86_abi_vproc_vproc_swap_integer },
 };
-#define A64_RF_TABLE_N 695
+#define A64_RF_TABLE_N 697
 

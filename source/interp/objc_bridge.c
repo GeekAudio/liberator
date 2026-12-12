@@ -71,6 +71,30 @@ static int hfa(ffi_type *t, int *isd);
          size == count * base. {double; float} is SSE on x86 yet NOT an HFA on arm64, which the element list cannot say,
          so each union's HFA answer is recorded here and hfa() reads it first. Not an HFA: <= 16 bytes rides x registers,
          larger goes by reference — the existing struct paths, unchanged. */
+/* Objective-C encodings describe C++ object layout, not C++ call ABI.
+ * libc++ std::function is non-trivial for calls on both Darwin ABIs: the
+ * caller constructs the parameter and passes its address. Treating its
+ * encoding as a C aggregate makes libffi copy a live C++ object (including
+ * a small callable's self pointer). The caller retains destruction duties.
+ *
+ * Restrict this rule to the verified libc++ __value_func encoding. Layout
+ * alone cannot establish the call ABI of an arbitrary C++ class. Keep
+ * parse_type unchanged for return values and aggregate members.
+ */
+static const char *parse_argument(const char *t, ffi_type **out) {
+    const char *start = skipq(t);
+    const char *end = parse_type(t, out);
+    if (*out && (*out)->type == FFI_TYPE_STRUCT &&
+        !strncmp(start, "{function<", sizeof("{function<") - 1)) {
+        const char *body = start + 1;
+        while (body < end && *body != '=') body++;
+        if ((size_t)(end - body) >= sizeof("={__value_func<") - 1 &&
+            !memcmp(body, "={__value_func<", sizeof("={__value_func<") - 1))
+            *out = &ffi_type_pointer;
+    }
+    return end;
+}
+
 struct uinfo { struct uinfo *next; ffi_type *t; int nh, isd; };
 static struct uinfo *gU;   /* append-only, prepended under gTm; read lock-free (a node is complete before it is linked) */
 static struct uinfo *ufind(ffi_type *t) {
@@ -983,7 +1007,7 @@ static struct a2x_plan *a2x_plan_add(Class cls, SEL sel, const char *types) {
     t = parse_type(t, &p->rt); while (*t >= '0' && *t <= '9') t++;
     while (*t) {
         if (p->na == 24) { free(p->types); free(p); return 0; }   /* refused here, reported by the uncached path */
-        p->aenc[p->na] = skipq(t); t = parse_type(t, &p->at[p->na]);
+        p->aenc[p->na] = skipq(t); t = parse_argument(t, &p->at[p->na]);
         while (*t >= '0' && *t <= '9') t++; p->na++;
     }
     if (p->na < 2 || ffi_prep_cif(&p->cif, FFI_DEFAULT_ABI, (unsigned)p->na, p->rt, p->at) != FFI_OK) {
@@ -1368,7 +1392,7 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
     }
     /* the encoding is "<ret><frame>@0:8<arg>16..." — offsets are interleaved digits; skip them */
     const char *t = types; t = parse_type(t, &rt); while (*t >= '0' && *t <= '9') t++;
-    while (*t) { if (na == A2X_MAXARG) die2("too many arguments for the bridge", sel_getName(sel)); aenc_l[na] = skipq(t); t = parse_type(t, &at_l[na]);
+    while (*t) { if (na == A2X_MAXARG) die2("too many arguments for the bridge", sel_getName(sel)); aenc_l[na] = skipq(t); t = parse_argument(t, &at_l[na]);
                  while (*t >= '0' && *t <= '9') t++; na++; }
     if (na < 2) die2("encoding has no self/_cmd", types);
     sig = types;
@@ -1526,27 +1550,34 @@ static void msg_send(int super, struct a2x_plan *direct_plan, unsigned long dire
     int stret = rt->type == FFI_TYPE_STRUCT && rt->size > 16;
     void (*fn)(void) = direct_target ? (void (*)(void))direct_target : super ? (stret ? (void (*)(void))objc_msgSendSuper2_stret : (void (*)(void))objc_msgSendSuper2)
                              : (stret ? (void (*)(void))objc_msgSend_stret : (void (*)(void))objc_msgSend);
-    /* the result buffer has the return's own size (>= 16: ffi writes a whole ffi_arg / both halves of a 16-byte pair).
-       x86: > 16 bytes is the hidden pointer of the _stret entry; arm64: the caller's buffer at x8 (copied below). */
+    int isd = -1, nh = (rt->type == FFI_TYPE_STRUCT) ? hfa4(rt, &isd) : 0;
+    uint64_t caller_x8 = RX(8);
     size_t rsz = rt->size < 16 ? 16 : (rt->size + 15) & ~15UL;
     if (rsz > 65536) die2("return larger than 64 KiB", sig);
-    unsigned char *ret = (unsigned char *)(((uintptr_t)__builtin_alloca(rsz + 15) + 15) & ~(uintptr_t)15);
-    memset(ret, 0, rsz);
+    unsigned char *ret;
+    if (stret && !nh) {
+        if (!caller_x8) die2("missing indirect result buffer", sig);
+        /* Both ABIs return this value in memory. Construct it at its final
+           address so an inline C++ callable continues to point to itself. */
+        ret = (unsigned char *)caller_x8;
+        memset(ret, 0, rt->size);
+    } else {
+        /* libffi can write a whole register even for a narrow result. */
+        ret = (unsigned char *)(((uintptr_t)__builtin_alloca(rsz + 15) + 15) & ~(uintptr_t)15);
+        memset(ret, 0, rsz);
+    }
     a2x_sret_via_x8 = 0;   /* only a callee that writes through x8 sets this (see the note above) */
-    uint64_t caller_x8 = RX(8);
     /* the integer-only path returned long before here (see the simple path above), so every send that
        reaches this line needs libffi to place its arguments: a float, a struct, an HFA, a va_list, more
        than eight arguments, or a memory return. */
     ffi_call(cif, fn, ret, av);
     /* the result, written back the arm64 way */
-    if (rt->type == FFI_TYPE_VOID) return;
-    int isd = -1, nh = (rt->type == FFI_TYPE_STRUCT) ? hfa4(rt, &isd) : 0;
+    if (rt->type == FFI_TYPE_VOID || (stret && !nh)) return;
     if (rt->type == FFI_TYPE_FLOAT || rt->type == FFI_TYPE_DOUBLE) { memset(RV(0), 0, 16); memcpy(RV(0), ret, rt->size); }
     else if (nh >= 1 && nh <= 4) {
         unsigned char *leaf[4]; size_t off = 0; int k = 0; hfa_leaves(rt, ret, &off, leaf, &k);
         for (int j = 0; j < nh; j++) { memset(RV(j), 0, 16); memcpy(RV(j), leaf[j], isd ? 8 : 4); }
-    } else if (rt->type == FFI_TYPE_STRUCT && rt->size > 16) memcpy((void *)RX(8), ret, rt->size);
-    else if (rt->type == FFI_TYPE_STRUCT && a2x_sret_via_x8) {
+    } else if (rt->type == FFI_TYPE_STRUCT && a2x_sret_via_x8) {
         /* the callee returned this through x8, so the arm64 caller reads its own buffer, not x0/x1.
            x0/x1 are set as well: they are call-clobbered, so a caller that ignores them is unharmed, and at -O0
            AAPCS64's "the result block's address is returned in x0" still holds. */
@@ -2509,7 +2540,7 @@ static IMP make_imp(unsigned long armimp, const char *types, const char *selname
         if (c->na == A2X_MAXARG) die2("too many arguments for the bridge", selname);
         c->aenc[c->na] = skipq(t);
         a2x_lane_used = 0;
-        t = parse_type(t, &c->at[c->na]);
+        t = parse_argument(t, &c->at[c->na]);
         int haveoff = (*t >= '0' && *t <= '9');
         unsigned long off = 0;
         while (*t >= '0' && *t <= '9') off = off * 10 + (unsigned long)(*t++ - '0');
@@ -2987,11 +3018,28 @@ static int a2x_guest_swift_class(unsigned long c) {
             return (*(unsigned long *)(gCls[i].a + 0x20) & 3) != 0;
     return 0;
 }
+extern void *a2x_arm_objc_metadata(void *metadata);
+extern void *a2x_arm_metadata_tree(void *metadata);
+
+void __arm2x86_abi_swift_getTypeByMangledNameInContext2(void) {
+    void *(*lookup)(const char *, size_t, const void *, const void *) =
+        a2x_need("swift_getTypeByMangledNameInContext2");
+    void *metadata = lookup((const char *)A2X_RX(0), (size_t)A2X_RX(1),
+                            (const void *)A2X_RX(2), (const void *)A2X_RX(3));
+    A2X_RX(0) = (unsigned long)a2x_arm_metadata_tree(metadata);
+}
+
+void __arm2x86_abi_swift_getDynamicType(void) {
+    void *(*lookup)(const void *, const void *, _Bool) = a2x_need("swift_getDynamicType");
+    void *metadata = lookup((const void *)A2X_RX(0), (const void *)A2X_RX(1), (_Bool)A2X_RX(2));
+    A2X_RX(0) = (unsigned long)a2x_arm_metadata_tree(metadata);
+}
+
 void __arm2x86_abi_swift_getObjCClassMetadata(void) {
     unsigned long c = __arm2x86_mapcls(A2X_RX(0));
     if (a2x_guest_swift_class(c)) { A2X_RX(0) = c; return; }
     static unsigned long (*f)(unsigned long); if (!f) f = a2x_need("swift_getObjCClassMetadata");
-    A2X_RX(0) = f(c);
+    A2X_RX(0) = (unsigned long)a2x_arm_objc_metadata((void *)f(c));
 }
 /* the matched pair: with the above, metadata for one of our Swift classes IS the class, so hand it straight
       back rather than letting the native unwrapper assert on a class without the stable-ABI bit. */
@@ -3090,7 +3138,7 @@ void __arm2x86_abi_swift_getObjectType(void) {
         if (a2x_guest_swift_class((unsigned long)k)) { A2X_RX(0) = (unsigned long)k; return; }
     }
     static unsigned long (*f)(unsigned long); if (!f) f = a2x_need("swift_getObjectType");
-    A2X_RX(0) = f(o);
+    A2X_RX(0) = (unsigned long)a2x_arm_objc_metadata((void *)f(o));
 }
 void __arm2x86_abi_swift_getObjCClassFromMetadata(void) {
     unsigned long m = __arm2x86_mapcls(A2X_RX(0));
@@ -3708,7 +3756,7 @@ static void a2x_record_native_imp(IMP imp, SEL sel, const char *types) {
     while (*t >= '0' && *t <= '9') ++t;
     while (*t) {
         if (p->na == A2X_MAXARG) die2("native IMP argument count", types);
-        p->aenc[p->na] = skipq(t); t = parse_type(t, &p->at[p->na++]);
+        p->aenc[p->na] = skipq(t); t = parse_argument(t, &p->at[p->na++]);
         while (*t >= '0' && *t <= '9') ++t;
     }
     if (p->na < 2 || ffi_prep_cif(&p->cif, FFI_DEFAULT_ABI, p->na, p->rt, p->at) != FFI_OK)
