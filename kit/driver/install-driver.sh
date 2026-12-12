@@ -46,6 +46,7 @@ say() { echo "$*"; if [ "$MODE" != dry ] && [ -d "$STATE" ]; then echo "$(date '
 die() { say "STOP: $*"; exit 1; }
 # <<< common.sh kitdie
 sum() { /sbin/md5 -q "$1" 2>/dev/null; }
+sha256() { /usr/bin/shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'; }
 # The AuxKC loader and its job: the kit's own names, and removal of the earlier Apple-named ones by content.
 . "$HERE/auxkcload-job.sh" || die "auxkcload-job.sh is missing next to this script"
 # Every file an install replaces is kept, never deleted: the copy that was in place goes to a dated folder under
@@ -200,8 +201,12 @@ KITBUILD=$(sed -n 's/^BuildVersion:[[:space:]]*//p' "$PKG/BUILT-ON.txt" 2>/dev/n
 
 TMPM=$(mktemp /tmp/gg-driver-man.XXXXXX) && LLIST=$(mktemp /tmp/gg-driver-leg.XXXXXX) && MANP=$(mktemp /tmp/gg-driver-mp.XXXXXX) \
   || die "no temporary file"
-LIST=""; ICON_LIST=""
-trap 'rm -f "$TMPM" "$LLIST" "$MANP" ${LIST:+"$LIST"} ${ICON_LIST:+"$ICON_LIST"}' EXIT
+LIST=""; ICON_LIST=""; NVK_DIR=""; NVK_IMAGE=""
+cleanup_driver_files() {
+  rm -f "$TMPM" "$LLIST" "$MANP" ${LIST:+"$LIST"} ${ICON_LIST:+"$ICON_LIST"}
+  if [ -n "$NVK_DIR" ]; then rm -f "$NVK_DIR/libvulkan_nouveau.dylib"; rmdir "$NVK_DIR"; fi
+}
+trap cleanup_driver_files EXIT
 WMAN=$MAN   # the manifest this run works from: MANIFEST, or MANIFEST with the Maxwell/Pascal collection in place of the standard one
 walk() { local fn=$1 src=${2:-$WMAN} line kind rest a b path
   while IFS= read -r line || [ -n "$line" ]; do
@@ -339,15 +344,38 @@ else fwnote="no NVRM beside this package to compare with"; fi
 echo "  firmware: ${FWDIR##*/} ($fwnote)"
 echo "  ok: $nfile files, $nlink links$([ "$left" = 0 ] || echo "; $left files in the folder are never installed (NVIDIAShared.bundle, air-opt, hidden work folders, caches)")"
 
-# On 26B123 the CPU renderer leaves only the coloured tiles in System Settings. The old
-# exclusion protected layered app icons on other drivers. Only lift it for the verified
-# RTX 3080 stack (1AEF is its audio function), after the package has passed verification.
+# Both adjustments require the verified 26B123 RTX 3080 stack. 1AEF is the GPU's audio function.
+NVK=/Library/GPUBundles/nvmtl/libvulkan_nouveau.dylib
+NVMTL=/Library/GPUBundles/NVMTLDriver.bundle/Contents/MacOS/NVMTLDriver
+RTX3080=0
+if [ "$BUILD" = 26B123 ] && [ "$PICK" != legacy ] && [ "$(printf '%s\n' "$NV_IDS" | grep -vx 1AEF)" = 2206 ] \
+    && grep -Fxq "F 755 2495059cf4f9bae5139e0706b1ee7fab $NVMTL" "$WMAN" \
+    && grep -Fxq "F 755 908504968c9757d82340911ce5d63fda $NVK" "$WMAN"; then
+  RTX3080=1
+fi
+
+# NVK's generated Vulkan dispatch tables have 2,964 optional entries. A flat weak
+# lookup walks all loaded images for each missing function on the first Metal call.
+# In this exact ICD the initial SET_DYLIB_SPECIAL_IMM covers only those entries.
+# Change the opcode from FLAT_LOOKUP (0x3e) to SELF (0x30). Unimplemented entries
+# stay weak and NULL. The next ordinal starts the ordinary libSystem imports.
+if [ "$RTX3080" = 1 ] \
+    && [ "$(sha256 "$FILES$NVK")" = 089b4a452f0849a5dedb200cc0105b4f1327acb5f678063cbb1746407fd83f14 ] \
+    && [ "$(sha256 "$FILES$NVMTL")" = 87a4741e23a0fda3ad531a57650e5b5e3c15f1d733af24bce40a0ebed03f5381 ]; then
+  NVK_DIR=$(mktemp -d /tmp/gg-driver-nvk.XXXXXX) || die "no NVK staging directory"
+  NVK_IMAGE=$NVK_DIR/libvulkan_nouveau.dylib
+  cat "$FILES$NVK" > "$NVK_IMAGE" \
+    && printf '\060' | dd of="$NVK_IMAGE" bs=1 seek=17061944 conv=notrunc 2>/dev/null \
+    && [ "$(sha256 "$NVK_IMAGE")" = fe6ed5a7f6320bcfdb9ad4e5dfe463ee6f5bfde17e717ed1d9098f00f9ee1a7b ] \
+    && /usr/bin/codesign -s - "$NVK_IMAGE" && /usr/bin/codesign --verify --strict "$NVK_IMAGE" \
+    || die "could not prepare the NVK dispatch tables"
+fi
+
+# The CPU renderer leaves only the coloured tiles in System Settings. The old
+# exclusion protected layered app icons on other drivers.
 NVMTL_ALLOW=/Library/GPUBundles/nvmtl-allow.txt
 ICON_MD=5c26c97a688b7b1f04dec067f1d06fe3
-if [ "$BUILD" = 26B123 ] && [ "$PICK" != legacy ] && [ "$(printf '%s\n' "$NV_IDS" | grep -vx 1AEF)" = 2206 ] \
-    && grep -Fxq "F 644 1de7e3b4f0205d2fc29dc76cf923d724 $NVMTL_ALLOW" "$WMAN" \
-    && grep -Fxq 'F 755 2495059cf4f9bae5139e0706b1ee7fab /Library/GPUBundles/NVMTLDriver.bundle/Contents/MacOS/NVMTLDriver' "$WMAN" \
-    && grep -Fxq 'F 755 908504968c9757d82340911ce5d63fda /Library/GPUBundles/nvmtl/libvulkan_nouveau.dylib' "$WMAN"; then
+if [ "$RTX3080" = 1 ] && grep -Fxq "F 644 1de7e3b4f0205d2fc29dc76cf923d724 $NVMTL_ALLOW" "$WMAN"; then
   ICON_LIST=$(mktemp /tmp/gg-driver-icons.XXXXXX) || die "no temporary file"
   sed '/^# the icon agent draws on the CPU:/d; /^-iconservicesagent$/d' "$FILES$NVMTL_ALLOW" > "$ICON_LIST" \
     && [ "$(sum "$ICON_LIST")" = "$ICON_MD" ] || die "unexpected NVMTL rules after enabling Metal for iconservicesagent"
@@ -390,7 +418,6 @@ KC_B7_BOOT=e8aadd4736a06f34b403ee256e419d673ba8d8b412e44c0fdb7df7f87acd55ca
 # The pair an earlier beta left on a PC it set up. It gets this kit's pair too, through its own two deltas; without
 # that the newer NVIDIA auxiliary collection below is never placed, and the drivers that load stay the old ones.
 KC_B3_BOOT=de7681c1b13678bbc128db07b421f80be0a31d759bce33d9e8d79639a9457f0d; KC_B3_SYS=03dff057af0406eb98fb3ab5605afdfe92256491ee15fcebc85f1560bbf8c73e
-sha256() { /usr/bin/shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'; }
 if [ -z "$SYS" ]; then
   G=$(diskutil info / 2>/dev/null | awk -F': *' '/APFS Volume Group/{print $2}')
   PBK=/System/Volumes/Preboot/$G/boot/System/Library/KernelCollections; SKC=/System/Library/KernelCollections
@@ -458,6 +485,11 @@ put() { local kind=$1 a=$2 md=$3 path=$4 d src current; d=$(r "$4"); src=$(srcof
   # the loader and its job are placed in step 2b (the kit's own names, re-signed with its entitlement), never by this loop:
   # a copy placed here and then re-signed would no longer match its MANIFEST checksum
   case "$path" in "$AUX_OLD_BIN_PATH"|"$AUX_OLD_JOB_PATH"|"$AUX_BIN_PATH"|"$AUX_JOB_PATH") return 0;; esac
+  if [ "$path" = "$NVK" ] && [ -n "$NVK_IMAGE" ]; then
+    src=$NVK_IMAGE
+    md=$(sum "$src") || die "could not checksum the prepared NVK library"
+    say "  NVK: resolve optional Vulkan dispatch entries locally on the RTX 3080"
+  fi
   if [ "$path" = "$NVMTL_ALLOW" ] && [ -n "$ICON_LIST" ]; then
     if [ -L "$d" ]; then say "  kept NVMTL rules linked at $d"; return 0; fi
     if [ -f "$d" ]; then

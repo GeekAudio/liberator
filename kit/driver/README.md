@@ -44,6 +44,33 @@ The auxiliary-collection loader runs under the kit's own names: job `com.nullmot
 `/usr/libexec/auxkcload`); an install removes those two files when, and only when, their content is the kit's own.
 `auxkcload-job.sh` holds the shared logic.
 
+## First Dock menu on the RTX 3080
+
+On 26B123 the first DockHelper window initializes Metal. NVMTL loads the Nouveau Vulkan
+library, whose generated dispatch tables ask dyld to search all loaded images for 2,964
+optional implementations. The stock library uses a single flat lookup ordinal for these
+weak imports. All were null on the tested stack.
+
+For a single 10de:2206 and the matching Beta 11 NVMTL and NVK hashes, the installer stages
+a copy with that ordinal set to the library itself (0x3e to 0x30 at file offset 17061944).
+Missing functions stay null. The next ordinal begins the regular libSystem imports. The
+installer checks the staged bytes before ad hoc signing and verifies the signature before
+placement. The package payload stays unchanged. This affects all new users of that NVK
+library. An application supplying its own implementations of the private entries will no
+longer supply them through flat lookup.
+
+Run the regression on macOS from the repository root. The default test builds a small
+library with a weak import. To exercise the original hashes, set NVK_TEST_PAYLOAD to
+the unmodified driver payload directory containing Library/GPUBundles.
+
+    python3 -m unittest tests.test_nvk_dispatch tests.test_settings_icons tests.test_legacy_nvidia_27
+
+For an end-to-end check, use the first Calendar context menu after a fresh login. Time
+from right mouse down to the first layer 101 window owned by DockHelper. Verify the menu
+touches the tile, Escape closes it, and a second click works. On the test machine two
+individual cold opens took 1.66 s before and 0.98 s after. In eight paired AppKit load
+tests, median library load time fell from 327 ms to 5.3 ms.
+
 ## System Settings icons on the RTX 3080
 
 On build 26B123 the CPU fallback can draw a coloured tile without its symbol. The installer lets
