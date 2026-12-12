@@ -44,6 +44,25 @@ The auxiliary-collection loader runs under the kit's own names: job `com.nullmot
 `/usr/libexec/auxkcload`); an install removes those two files when, and only when, their content is the kit's own.
 `auxkcload-job.sh` holds the shared logic.
 
+## System Settings icons on the RTX 3080
+
+On build 26B123 the CPU fallback can draw a coloured tile without its symbol. The installer lets
+`iconservicesagent` use Metal on a single RTX 3080 (PCI 10de:2206) with the tested NVMTL and NVK
+binaries. It checks the original package first, then removes the stock exclusion from the installed
+copy of `nvmtl-allow.txt`. It preserves custom rules and linked files on this configuration.
+
+IconServices can still return an old tile after the new policy takes effect. In a new login session
+on a 2x display, run the following from the repository root as the logged-in user.
+
+    clang -fobjc-arc -framework Foundation -framework CoreGraphics tests/native/settings_icons.m -o settings_icons
+    ./settings_icons
+
+The test checks 24 pt and 32 pt images through the same IconServices requests as System Settings.
+A zero foreground count means the symbol is missing. A negative count indicates an invalid image
+or a failed lookup. For zero counts, `./settings_icons --refresh-blank` asks IconServices to render
+only those entries again. Recheck with `./settings_icons` and reopen System Settings. No cache
+removal is needed. Also check Safari, Maps and FaceTime in the Dock for transparent layered icons.
+
 ## Local AI (opt-in)
 
 `--local-ai` also stages Local AI: **[Hackintosh-cuda](https://github.com/GeekAudio/Hackintosh-cuda) by
