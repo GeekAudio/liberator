@@ -440,6 +440,9 @@ struct image {
 #if defined(A2X_SWIFT_CELLS)
     const struct section64 *method_lists, *method_names, *method_types;
     const struct section64 *keypath_types, *keypath_cache, *capture_desc;
+#if defined(A2X_CONTROL_CENTER)
+    const struct section64 *keypath_got, *keypath_descriptors, *swift_contexts;
+#endif
 #endif
     /* each mapped segment. A cache-built image's segments are spread over up to 1.5 GB and the
           images of one set interleave, so "between vmlo and vmend" is not "inside this image". */
@@ -1051,6 +1054,9 @@ static void swift_section(struct image *im, const struct mh64 *mh, const struct 
     if (!strncmp(sg->segname, "__TEXT", 16)) {
 #if defined(A2X_SWIFT_CELLS)
         if ((mh->cpusubtype & 0xffffff) == 2 && !(sc->flags & 0x80000400u)) {
+#if defined(A2X_CONTROL_CENTER)
+            if (!strncmp(sc->sectname, "__constg_swiftt", 16)) im->swift_contexts = sc;
+#endif
             if (!strncmp(sc->sectname, "__swift5_capture", 16)) im->capture_desc = sc;
             if (!strncmp(sc->sectname, "__swift5_typeref", 16)) im->keypath_types = sc;
             if (!strncmp(sc->sectname, "__objc_methlist", 16)) im->method_lists = sc;
@@ -1068,6 +1074,12 @@ static void swift_section(struct image *im, const struct mh64 *mh, const struct 
     } else if ((mh->cpusubtype & 0xffffff) == 2 && !(addr & 7)) { /* arm64e */
         if (!strncmp(sg->segname, "__DATA_CONST", 16) && !strncmp(sc->sectname, "__const", 16))
             im->swift_vwt[0] = sc;
+#if defined(A2X_CONTROL_CENTER)
+        if (!strncmp(sg->segname, "__DATA_CONST", 16)) {
+            if (!strncmp(sc->sectname, "__got", 16)) im->keypath_got = sc;
+            if (!strncmp(sc->sectname, "__auth_ptr", 16)) im->keypath_descriptors = sc;
+        }
+#endif
         if (!strncmp(sg->segname, "__DATA", 16) && !strncmp(sc->sectname, "__data", 16))
             im->swift_vwt[1] = sc;
     }
