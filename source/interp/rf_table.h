@@ -455,6 +455,7 @@ extern void __arm2x86_abi_hfa_PXRectWithOriginAndSize(void);
 extern void __arm2x86_abi_spi_RBImageSimpleTransform(void);
 extern void __arm2x86_abi_gen_SICreateNewIndex(void);
 extern void __arm2x86_abi_gen_SIOpenIndex(void);
+extern void __arm2x86_abi_SIPathFilterCreate(void);
 extern void __arm2x86_abi_spi_SIPersistentIDStoreCheckAccessAndScopesForOIDs(void);
 extern void __arm2x86_abi_spi_SIPersistentIDStoreCheckSandboxForOIDs(void);
 extern void __arm2x86_abi_gen_SIUserCtxCreate(void);
@@ -1154,6 +1155,7 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_RBImageSimpleTransform", __arm2x86_abi_spi_RBImageSimpleTransform },
     { "_SICreateNewIndex", __arm2x86_abi_gen_SICreateNewIndex },
     { "_SIOpenIndex", __arm2x86_abi_gen_SIOpenIndex },
+    { "_SIPathFilterCreate", __arm2x86_abi_SIPathFilterCreate },
     { "_SIPersistentIDStoreCheckAccessAndScopesForOIDs", __arm2x86_abi_spi_SIPersistentIDStoreCheckAccessAndScopesForOIDs },
     { "_SIPersistentIDStoreCheckSandboxForOIDs", __arm2x86_abi_spi_SIPersistentIDStoreCheckSandboxForOIDs },
     { "_SIUserCtxCreate", __arm2x86_abi_gen_SIUserCtxCreate },
@@ -1401,5 +1403,5 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_tcc_credential_create_for_process_with_audit_token", __arm2x86_abi_at_tcc_credential_create_for_process_with_audit_token },
     { "_vproc_swap_integer", __arm2x86_abi_vproc_vproc_swap_integer },
 };
-#define A64_RF_TABLE_N 697
+#define A64_RF_TABLE_N 698
 

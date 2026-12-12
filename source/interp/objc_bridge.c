@@ -1893,6 +1893,28 @@ void __arm2x86_abi_swift_once(void) {
 #include "abi_swiftrepl.c" /* a function address compared by the Swift runtime must arrive unchanged */
 #include "abi_spi.c"     /* the rest of the stack-argument sweep */
 
+/* SIPathFilterCreate has a C callback with a 32-byte result. x86_64 puts the
+   result buffer in rdi ahead of context and path; ARM64 puts it in x8. Use the
+   measured signature at registration so the callback never has to infer the
+   ABI from a selector or the address of the caller's result buffer. */
+typedef struct { uint64_t values[2]; uint16_t flags[6]; } A2XPathFilterResult;
+_Static_assert(sizeof(A2XPathFilterResult) == 32, "SIPathFilterCreate result size");
+typedef A2XPathFilterResult (*A2XPathFilter)(void *, const char *);
+typedef const void *(*A2XPathRetain)(const void *);
+typedef void (*A2XPathRelease)(const void *);
+
+void __arm2x86_abi_SIPathFilterCreate(void) {
+    void *(*create)(void *, void *, A2XPathRetain, A2XPathRelease, A2XPathFilter) =
+        a2x_need("SIPathFilterCreate");
+    unsigned long filter = A2X_RX(4);
+    if (in_text(filter))
+        filter = a2x_block_door(filter, "{?=QQSSSSSS}16^v0r*8");
+    A2X_RX(0) = (unsigned long)create((void *)A2X_RX(0), (void *)A2X_RX(1),
+        (A2XPathRetain)__arm2x86_cb(A2X_RX(2)),
+        (A2XPathRelease)__arm2x86_cb(A2X_RX(3)), (A2XPathFilter)filter);
+    A2X_RX(1) = 0;
+}
+
 void __arm2x86_abi_NSPointInRect(void) {
     static signed char (*f)(a2x_p2, a2x_r4); if (!f) f = a2x_need("NSPointInRect");
     a2x_p2 p = { A2X_VD(0), A2X_VD(1) }; a2x_r4 r = { A2X_VD(2), A2X_VD(3), A2X_VD(4), A2X_VD(5) };
