@@ -1929,6 +1929,30 @@ void __arm2x86_abi_swift_once(void) {
 #include "abi_swiftrepl.c" /* a function address compared by the Swift runtime must arrive unchanged */
 #include "abi_spi.c"     /* the rest of the stack-argument sweep */
 
+/* mds passes the completion function in the second ARM64 stack slot.
+   The generic door only converts register callbacks. Keep the options,
+   source and opaque pointers intact, including a null completion. */
+typedef void (*A2XBulkCompletion)(void *, int);
+void __arm2x86_abi_SIBulkSetAttributes(void) {
+    unsigned char (*bulk)(void *, const void *, const void *, long, const void *,
+                          const void *, const void *, unsigned, unsigned,
+                          A2XBulkCompletion, void *, void *, unsigned) =
+        a2x_need("SIBulkSetAttributes");
+    const unsigned char *stack = (const unsigned char *)__arm_sp;
+    unsigned source, transaction;
+    unsigned long completion;
+    void *context, *extra;
+    memcpy(&source, stack, sizeof source);
+    memcpy(&completion, stack + 8, sizeof completion);
+    memcpy(&context, stack + 16, sizeof context);
+    memcpy(&extra, stack + 24, sizeof extra);
+    memcpy(&transaction, stack + 32, sizeof transaction);
+    A2X_RX(0) = bulk((void *)A2X_RX(0), (const void *)A2X_RX(1), (const void *)A2X_RX(2),
+                     (long)A2X_RX(3), (const void *)A2X_RX(4), (const void *)A2X_RX(5),
+                     (const void *)A2X_RX(6), (unsigned)A2X_RX(7), source,
+                     (A2XBulkCompletion)__arm2x86_cb(completion), context, extra, transaction);
+}
+
 /* SIPathFilterCreate has a C callback with a 32-byte result. x86_64 puts the
    result buffer in rdi ahead of context and path; ARM64 puts it in x8. Use the
    measured signature at registration so the callback never has to infer the

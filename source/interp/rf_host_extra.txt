@@ -137,6 +137,7 @@ _sandbox_check	__arm2x86_abi_sbx_sandbox_check
 _vproc_swap_integer	__arm2x86_abi_vproc_vproc_swap_integer
 _NodeCreateNewNodeQuery	__arm2x86_abi_ds_NodeCreateNewNodeQuery
 _NodeCreateSemanticNodeQuery	__arm2x86_abi_ds_NodeCreateSemanticNodeQuery
+_SIBulkSetAttributes	__arm2x86_abi_SIBulkSetAttributes
 _SIPathFilterCreate	__arm2x86_abi_SIPathFilterCreate
 # b4-mdplist: MDPlistObject24 (24-byte struct by value / sret) + MDQueryBatchingParams (48 bytes). Mach-O names as imported by the arm64 Spotlight programs.
 _MDPlistArrayGetCount	__arm2x86_abi_gen_MDPlistArrayGetCount

@@ -463,6 +463,7 @@ extern void __arm2x86_abi_hfa_PXRectWithAspectRatioFittingRect(void);
 extern void __arm2x86_abi_hfa_PXRectWithCenterAndSize(void);
 extern void __arm2x86_abi_hfa_PXRectWithOriginAndSize(void);
 extern void __arm2x86_abi_spi_RBImageSimpleTransform(void);
+extern void __arm2x86_abi_SIBulkSetAttributes(void);
 extern void __arm2x86_abi_gen_SICreateNewIndex(void);
 extern void __arm2x86_abi_gen_SIOpenIndex(void);
 extern void __arm2x86_abi_SIPathFilterCreate(void);
@@ -1175,6 +1176,7 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_PXRectWithCenterAndSize", __arm2x86_abi_hfa_PXRectWithCenterAndSize },
     { "_PXRectWithOriginAndSize", __arm2x86_abi_hfa_PXRectWithOriginAndSize },
     { "_RBImageSimpleTransform", __arm2x86_abi_spi_RBImageSimpleTransform },
+    { "_SIBulkSetAttributes", __arm2x86_abi_SIBulkSetAttributes },
     { "_SICreateNewIndex", __arm2x86_abi_gen_SICreateNewIndex },
     { "_SIOpenIndex", __arm2x86_abi_gen_SIOpenIndex },
     { "_SIPathFilterCreate", __arm2x86_abi_SIPathFilterCreate },
@@ -1427,5 +1429,5 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
     { "_tcc_credential_create_for_process_with_audit_token", __arm2x86_abi_at_tcc_credential_create_for_process_with_audit_token },
     { "_vproc_swap_integer", __arm2x86_abi_vproc_vproc_swap_integer },
 };
-#define A64_RF_TABLE_N 710
+#define A64_RF_TABLE_N 711
 
