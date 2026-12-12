@@ -21,6 +21,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <sys/mman.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 #include <objc/runtime.h>
 extern FILE *a2x_errf(void);   /* the runtime's report stream (ARM2X86_ERRFILE, else stderr) */
@@ -2585,10 +2586,34 @@ static IMP make_imp(unsigned long armimp, const char *types, const char *selname
       An oracle on a genuine macOS 27 Mac confirmed both halves: a normally compiled class's C++ ivar IS
       constructed, and a class built this bridge's way misses it, with .cxx_construct demonstrably installed.
     So the chain is run here instead, from a +allocWithZone: of our own (a2x_alloc_with_zone below).
-    AND THE TWO SELECTORS ARE DELIBERATELY NOT REGISTERED AS METHODS. objc4 propagates hasCxxCtor from
-      the superclass, so a translated class under a NATIVE class that has C++ structors DOES get its
-      .cxx_construct called by the runtime — measured, "HAZARD REAL" — and with it in the method list every
-      such ivar would be constructed TWICE. Keeping it out of the list leaves exactly one caller: ours. */
+    Keep .cxx_construct out of the runtime's method list to avoid a second
+    constructor call when the native parent has a constructor. Destruction
+    remains the runtime's responsibility, in subclass-to-superclass order. */
+
+/* objc_allocateClassPair has no public setter for the destructor flag.
+   The cache flag below was verified with native bare, weak and inherited
+   classes on this build. Never write it on an existing class or on an
+   unknown runtime. */
+static int a2x_dtor_available;
+static pthread_once_t a2x_dtor_once = PTHREAD_ONCE_INIT;
+static void a2x_check_dtor_runtime(void) {
+#if defined(__x86_64__) && defined(A2X_FINDER_DTORS)
+    char version[32];
+    size_t len = sizeof version;
+    a2x_dtor_available = sysctlbyname("kern.osversion", version, &len, 0, 0) == 0
+        && len == sizeof("26B123") && !memcmp(version, "26B123", len);
+#endif
+}
+
+static void a2x_prepare_destructor(Class cls, int own) {
+    if (!a2x_dtor_available) return;
+    Class parent = class_getSuperclass(cls);
+    const unsigned short dtor = 4;
+    const size_t flags = 30;  /* x86_64 cache flags on 26B123 */
+    if (own || (parent && (__atomic_load_n((unsigned short *)((char *)parent + flags), __ATOMIC_RELAXED) & dtor)))
+        __atomic_fetch_or((unsigned short *)((char *)cls + flags), dtor, __ATOMIC_RELAXED);
+}
+
 static int a2x_is_cxx_structor(const char *sel, int *is_ctor) {
     if (!sel || sel[0] != '.') return 0;
     if (!strcmp(sel, ".cxx_construct")) { *is_ctor = 1; return 1; }
@@ -2704,8 +2729,9 @@ static void a2x_add_properties(Class ns, unsigned long pl) {
         for (unsigned i = 0; i < na; i++) { free((void *)av[i].name); free((void *)av[i].value); }
     }
 }
-static void add_methods(Class cls, unsigned long ml, int replace, IMP *cxx_ctor_out) {
-    if (!ml) return;
+static int add_methods(Class cls, unsigned long ml, int replace, IMP *cxx_ctor_out) {
+    if (!ml) return 0;
+    int owns_dtor = 0;
     uint32_t ef = *(uint32_t *)ml, n = *(uint32_t *)(ml + 4), es = ef & 0xFFFC;
     for (uint32_t i = 0; i < n; i++) {
         unsigned long e = ml + 8 + (unsigned long)i * es; SEL sel; const char *types; unsigned long imp;
@@ -2740,12 +2766,16 @@ static void add_methods(Class cls, unsigned long ml, int replace, IMP *cxx_ctor_
         int is_ctor = 0;
         IMP ni = make_imp(imp, types, sn);
         if (a2x_is_cxx_structor(sn, &is_ctor)) {
-            /* captured, never installed — see the block above for why both halves matter */
             if (is_ctor && cxx_ctor_out) *cxx_ctor_out = ni;
+            if (!is_ctor && !replace && cxx_ctor_out && ni && a2x_dtor_available
+                && (!strcmp(types, "v16@0:8") || !strcmp(types, "v@:"))
+                && class_addMethod(cls, sel, ni, types))
+                owns_dtor = 1;
             continue;
         }
         if (replace) class_replaceMethod(cls, sel, ni, types); else class_addMethod(cls, sel, ni, types);
     }
+    return owns_dtor;
 }
 
 struct armcls { unsigned long a; Class n; int pending; unsigned long bits0; };   /* pending = a Swift class not yet realized; bits0 = its class word at +0x20 BEFORE realization (the class_ro_t) */
@@ -2810,7 +2840,7 @@ static unsigned long a2x_stub_of_class(Class k) {
     int32_t r = *(const int32_t *)p;
     return r ? p + (long)r : 0;
 }
-static void add_methods(Class cls, unsigned long ml, int replace, IMP *cxx_ctor_out);
+static int add_methods(Class cls, unsigned long ml, int replace, IMP *cxx_ctor_out);
 /* returns 1 when a category was attached to a class in the receiver's chain during this call */
 static int a2x_stubcat_poll(id rcv) {
     Class c = object_getClass(rcv);
@@ -3503,7 +3533,8 @@ void __arm2x86_objc_register(unsigned long cl, unsigned long ncl, unsigned long 
                 for (uint32_t k = 0; k < n; k++) { unsigned long e = iv + 8 + (unsigned long)k * es;
                     uint32_t al = *(uint32_t *)(e + 24), sz = *(uint32_t *)(e + 28);
                     class_addIvar(ns, *(const char **)(e + 8), sz, (uint8_t)(al == 0xFFFFFFFFu ? 3 : al), *(const char **)(e + 16)); } }
-            add_methods(ns, *(unsigned long *)(ro + 32), 0, &cxxctor);
+            pthread_once(&a2x_dtor_once, a2x_check_dtor_runtime);
+            int owns_dtor = add_methods(ns, *(unsigned long *)(ro + 32), 0, &cxxctor);
             add_methods(object_getClass((id)ns), *(unsigned long *)(mro + 32), 0, 0);
             a2x_add_properties(ns, *(unsigned long *)(ro + 64));
             unsigned long pl = *(unsigned long *)(ro + 40);
@@ -3526,6 +3557,7 @@ void __arm2x86_objc_register(unsigned long cl, unsigned long ncl, unsigned long 
                   if (nro & 1) nro = *(unsigned long *)(nro & ~1ul);   /* class_rw_ext_t: ro is its first field */
                   if (nro) { make_writable((void *)nro, 4); *(uint32_t *)nro |= 0x80u; }
                   else fprintf(a2x_errf(), "objc_bridge: %s - cannot set RO_IS_ARC (ro=%#lx)\n", class_getName(ns), nro); } }
+            a2x_prepare_destructor(ns, owns_dtor);
             objc_registerClassPair(ns);
             /* the Swift tail: flags, instanceAddressPoint, instance/class sizes, the context DESCRIPTOR at +0x40 and
                the ivar destroyer. Copied verbatim from the guest class, which already holds the right values; objc
