@@ -8,7 +8,7 @@
 
 
 Fixes #
+- [ ] I checked this change myself, tested it as described above, and can explain every line.
+- [ ] An AI tool wrote a large part of this change (tick if so; it is fine, it tells the reviewer where to look).
 
-- [ ] I wrote this change and this description myself (not an AI tool), and I can explain every line.
-
-<!-- Please read CONTRIBUTING.md. AI-written pull requests are closed without review. -->
+<!-- Please read CONTRIBUTING.md. AI help is welcome; unchecked or untested pull requests are closed without review. -->
