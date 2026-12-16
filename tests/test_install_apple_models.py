@@ -34,7 +34,16 @@ class Dry(unittest.TestCase):
             os.makedirs(os.path.join(t, d), exist_ok=True)
         for f in ("KernelCollections/BootKernelExtensions.kc", "KernelCollections/SystemKernelExtensions.kc", "Kernels/kernel"):
             open(os.path.join(t, "sys/System/Library", f), "w").close()
-        for path, body in (("kmutil", "#!/bin/bash\necho com.apple.kpi.bsd\n"), ("pay/ggmacho", "#!/bin/bash\nexit 0\n")):
+        # A dry run links the collection too: create writes the IDs it was asked for, inspect -A prints them back.
+        km = ('#!/bin/bash\nif [ "$1" = create ]; then out=""; ids=""; while [ $# -gt 0 ]; do case "$1" in -A) out=$2; shift;;'
+              ' -b) ids="$ids $2"; shift;; esac; shift; done; printf "%s\\n" $ids > "$out"; exit 0; fi\n'
+              'if [ "$1" = inspect ]; then while [ $# -gt 0 ]; do [ "$1" = -A ] && cat "$2"; shift; done; exit 0; fi\n'
+              'echo com.apple.kpi.bsd\n')
+        audio = os.path.join(t, "pay/payload/Library/Extensions/NMXAudio.kext/Contents")
+        os.makedirs(audio, exist_ok=True)
+        with open(os.path.join(audio, "Info.plist"), "w") as fh:
+            fh.write(PLIST % ("com.nullmoth.NMXAudio", "NMXAudio"))
+        for path, body in (("kmutil", km), ("pay/ggmacho", "#!/bin/bash\nexit 0\n")):
             with open(os.path.join(t, path), "w") as fh:
                 fh.write(body)
             os.chmod(os.path.join(t, path), 0o755)
@@ -96,13 +105,13 @@ class Dry(unittest.TestCase):
 
     def test_an_spi_mac_with_the_spi_driver_among_those_carried_is_accepted(self):
         for model in ("MacBookPro13,1", "MacBookPro13,3", "MacBook9,1"):
-            rc, out = self.run_model(model, [SPI])
+            rc, out = self.run_model(model, [SPI, INTEL])   # with a graphics driver: the dry run now links
             self.assertEqual(rc, 0, f"{model}: {out}")
             self.assertIn("SPI bus", out)
 
     def test_2016_and_2017_macs_are_told_there_is_no_internal_audio_and_2015_ones_are_not(self):
         for model in ("MacBookPro13,3", "MacBookPro14,1", "MacBook9,1"):
-            rc, out = self.run_model(model, [SPI])
+            rc, out = self.run_model(model, [SPI, INTEL])
             self.assertEqual(rc, 0, out)
             self.assertIn("no driver for its internal speakers", out, model)
         for model in ("MacBookPro12,1", "MacPro6,1"):

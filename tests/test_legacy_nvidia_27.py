@@ -281,5 +281,110 @@ class GoldenGate(unittest.TestCase):
         self.assertIn('legacy_wanted() { [ "$LEGNV" = 1 ] && [ "$(legacynv_pick 1 $GPUS)" = legacy ]; }', GG)
 
 
+def gg_func(name):
+    start = GG.index("\n" + name + "() {") + 1
+    first = GG[start:GG.index("\n", start) + 1]
+    if first.rstrip().endswith("}"):                       # a one-line function
+        return first
+    return GG[start:GG.index("\n}\n", start) + 3]
+
+
+class OpenRmLeftOutForOlderCards(unittest.TestCase):
+    """NM-K0QGS1J8 (GTX 1050 Ti, 10DE:1C82, Beta 11): the boot loader still injected NVRM.kext on the Maxwell/Pascal
+    route, NVRM claimed the card and answered go(2) with 0xe00002c7, and NVAccel and the userland driver look for
+    NVRMLegacy only when NVRM is absent. Arms run the Golden Gate functions in bash on a real property list."""
+
+    HELPERS = ("pex", "upper", "cget", "bundle_at", "index_of", "note", "bad", "card_supported",
+               "identity_row_of_model", "carry_user_startup", "open_rm_off_without_its_card")
+
+    def config(self, path, nvrm_enabled=True):
+        add = [{"BundlePath": "Lilu.kext", "Enabled": True, "ExecutablePath": "Contents/MacOS/Lilu"},
+               {"BundlePath": "NVRM.kext", "Enabled": nvrm_enabled, "ExecutablePath": "Contents/MacOS/NVRM"}]
+        with open(path, "wb") as f:
+            plistlib.dump({"Kernel": {"Add": add}}, f)
+
+    def run_gg(self, gfx, gpus, extra=""):
+        with tempfile.TemporaryDirectory() as d:
+            oc = os.path.join(d, "OC")
+            os.makedirs(os.path.join(oc, "Kexts"))
+            ac = os.path.join(oc, "config.plist")
+            self.config(ac)
+            script = "set -u\n" + "".join(gg_func(n) for n in self.HELPERS) + (
+                'HERE="%s"; IDENTITY_TABLE=""; AC="%s"; GFX="%s"; GPUS="%s"\n'
+                'open_rm_off_without_its_card; echo "rc=$?"\n%s'
+                % (ROOT / "mac/Resources", ac, gfx, gpus, extra.replace("@D", d)))
+            r = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, timeout=60)
+            with open(ac, "rb") as f:
+                add = plistlib.load(f)["Kernel"]["Add"]
+            return r.stdout + r.stderr, [(e["BundlePath"], e["Enabled"]) for e in add]
+
+    def test_a_pascal_card_alone_turns_nvrm_off_and_says_why(self):
+        out, add = self.run_gg("nvidia", "1C82")
+        self.assertIn("rc=0", out)
+        self.assertEqual(add, [("Lilu.kext", True), ("NVRM.kext", False)])
+        self.assertIn("NOTE no NVIDIA card here is one NullMoth's resource manager (NVRM) drives (1C82)", out)
+
+    def test_a_maxwell_card_alone_turns_nvrm_off_too(self):
+        _, add = self.run_gg("nvidia", "13c2")
+        self.assertEqual(add[1], ("NVRM.kext", False))
+
+    def test_a_card_older_than_kepler_alone_turns_nvrm_off(self):
+        # Tesla/Fermi cards have no Metal driver; whichever path such a machine reaches, NVRM is not left on for it
+        for gpus in ("06C0", "1080", "0A65"):
+            out, add = self.run_gg("nvidia", gpus)
+            self.assertEqual(add[1], ("NVRM.kext", False), gpus)
+            self.assertIn("NOTE no NVIDIA card here is one NullMoth's resource manager (NVRM) drives (%s)" % gpus, out)
+
+    def test_the_test_path_a_fermi_only_machine_gets_never_stages_nvrm(self):
+        # the shipping kit lists NVRM.kext under only.nvidia, and not_for_this leaves that set out on the test path
+        script = "set -u\n" + "".join(gg_func(n) for n in ("pex", "kv", "in_kit_list", "not_for_this")) + (
+            'KIT="%s"; MANIFEST=v3-kit.json; EFIKIND=pc; HYBRID=0\n'
+            'for GFX in test nvidia; do not_for_this NVRM.kext && echo "$GFX out" || echo "$GFX kept"; done\n' % (ROOT / "kit"))
+        out = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, timeout=60).stdout.split("\n")
+        self.assertEqual(out[:2], ["test out", "nvidia kept"])
+
+    def test_control_a_fermi_card_beside_an_rtx_card_keeps_nvrm_on(self):
+        self.assertEqual(self.run_gg("nvidia", "06C0 2D05")[1][1], ("NVRM.kext", True))
+
+    def test_control_an_rtx_card_keeps_nvrm_on(self):
+        out, add = self.run_gg("nvidia", "2D05")
+        self.assertEqual(add[1], ("NVRM.kext", True))
+        self.assertNotIn("NOTE", out)
+
+    def test_control_an_rtx_card_beside_a_pascal_one_keeps_nvrm_on(self):
+        _, add = self.run_gg("nvidia", "1C82 2D05")
+        self.assertEqual(add[1], ("NVRM.kext", True))
+
+    def test_control_no_card_read_or_another_graphics_path_changes_nothing(self):
+        self.assertEqual(self.run_gg("nvidia", "")[1][1], ("NVRM.kext", True))
+        self.assertEqual(self.run_gg("apple", "1C82")[1][1], ("NVRM.kext", True))
+
+    def test_a_renewal_does_not_carry_the_old_enabled_nvrm_back(self):
+        # the config in use (an earlier kit's) has NVRM on; the renewed set keeps its own entry, off, and gains no second one
+        carry = ('mkdir -p "@D/old/Kexts/NVRM.kext"; python3 -c "import plistlib; plistlib.dump({\'Kernel\': {\'Add\': '
+                 '[{\'BundlePath\': \'NVRM.kext\', \'Enabled\': True}]}}, open(\'@D/old/config.plist\', \'wb\'))"\n'
+                 'carry_user_startup "@D/old/config.plist" "@D/OC"; echo "carry=$?"\n')
+        out, add = self.run_gg("nvidia", "1C82", carry)
+        self.assertIn("carry=0", out)
+        self.assertEqual(add, [("Lilu.kext", True), ("NVRM.kext", False)])
+        self.assertNotIn("kept the user's own kext: NVRM.kext", out)
+
+    def test_apply_kit_makes_the_choice_before_the_config_is_checked(self):
+        ak = gg_func("apply_kit")
+        self.assertLess(ak.index("legacy_wifi \"$kd\" || return 1"), ak.index("open_rm_off_without_its_card || return 1"))
+        self.assertLess(ak.index("open_rm_off_without_its_card || return 1"), ak.index('plutil -lint "$AC"'))
+
+    def test_mutant_without_the_card_check_fails_the_rtx_control(self):
+        global GG
+        anchor = '  for g in $GPUS; do card_supported "$g" && return 0; done\n'
+        self.assertEqual(GG.count(anchor), 1)
+        saved = GG
+        try:
+            GG = GG.replace(anchor, "")
+            self.assertEqual(self.run_gg("nvidia", "2D05")[1][1], ("NVRM.kext", False))
+        finally:
+            GG = saved
+
+
 if __name__ == "__main__":
     unittest.main()

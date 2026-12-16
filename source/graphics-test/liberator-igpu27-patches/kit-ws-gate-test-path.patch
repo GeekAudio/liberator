@@ -1,0 +1,50 @@
+diff -ru a/bringup/ws-gate.sh b/bringup/ws-gate.sh
+--- a/bringup/ws-gate.sh
++++ b/bringup/ws-gate.sh
+@@ -41,6 +41,31 @@
+ GFXPATH=/Library/NullMoth/bringup/graphics-path
+ graphics_path() { cat "$GFXPATH" 2>/dev/null; }
+ apple_accel()   { "$IOREG" -r -c IOAccelerator -d 1 2>/dev/null; }
++nmx_fb()        { "$IOREG" -r -c NMXGPUFB -d 1 2>/dev/null; }
++nmx_gpu()       { "$IOREG" -r -c NMXGPU -d 1 -l 2>/dev/null; }
++# The built-in AMD/Intel path ("test"): NMXGPU attaches from its own thread once its firmware folder is mounted, then
++# publishes its framebuffer. A window server started before that draws on the firmware's framebuffer and does not move
++# to NMXGPU's when it arrives, so the first start waits for the framebuffer, for NMXGPU saying it left the GPU alone
++# (nullmoth-gpu-state), or for the bound. Nothing is armed: this path has no accelerator display pipe yet, so the
++# window server composites in software onto NMXGPU's framebuffer (or the firmware's).
++await_nmx_fb() {
++  local i st
++  say "== first WindowServer start this boot: waiting for the AMD/Intel driver's framebuffer (up to $((WAIT_TRIES * 2)) s)"
++  for i in $(seq 1 "$WAIT_TRIES"); do
++    if nmx_fb | grep -q '<class NMXGPUFB'; then
++      say "framebuffer after ~$((i * 2)) s - starting WindowServer on it"
++      echo "nmx $(date '+%T')" >> "$MARK"; return 0
++    fi
++    st=$(nmx_gpu | grep -o '"nullmoth-gpu-state" = "[^"]*"' | head -1)
++    if [ -n "$st" ]; then
++      say "the AMD/Intel driver left the GPU to the firmware ($st) - starting WindowServer on the firmware's framebuffer"
++      echo "firmware $(date '+%T') nmx-left" >> "$MARK"; return 1
++    fi
++    sleep 2
++  done
++  say "timed out: no AMD/Intel framebuffer after $((WAIT_TRIES * 2)) s - starting WindowServer on the firmware's framebuffer"
++  echo "firmware $(date '+%T') no-nmx-framebuffer" >> "$MARK"; return 1
++}
+ # Apple's accelerator comes from the same auxiliary kernel collection as NVAccel does, as late in the start. A window
+ # server started before it exists picks the software compositor and never looks again, so it waits here, bounded.
+ # There is nothing to arm: Apple's driver publishes its own display pipe.
+@@ -209,12 +234,9 @@
+   if [ ! -e "$MARK" ]; then
+     : > "$MARK"
+     place_cryptexes
+-    if [ "$(graphics_path)" = apple ]; then await_apple_accel; else arm_pipe; fi
++    case "$(graphics_path)" in apple) await_apple_accel;; test) await_nmx_fb;; *) arm_pipe;; esac
+   fi
+-  if [ "$(graphics_path)" != apple ]; then
+-    await_fb_link
+-    record_preconditions
+-  fi
++  case "$(graphics_path)" in apple|test) ;; *) await_fb_link; record_preconditions;; esac
+   start_windowserver "$@"
+ }
+ 

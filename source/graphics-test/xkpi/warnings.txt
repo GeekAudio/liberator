@@ -1,0 +1,16 @@
+# Compiler warning ceilings, read by xkpi/warn_ceiling.sh: "<component> <most warnings allowed>". A build with more stops.
+# Lower a number when warnings are fixed; never raise one to let a new warning through.
+#
+nmxaccel 0
+nmxvt 0
+nmxaudio 0
+xkpi-runtime 0
+nmxgpu-amd 0
+nmxgpu-i915 0
+nmxgpu-xe 0
+nmxgpu-nouveau 0
+nmxnpu-core 0
+nmxnpu 0
+nmxgpu-link 0
+nmxnpu-link 0
+nmxaudio-link 0

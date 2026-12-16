@@ -48,7 +48,8 @@ def facts(td, forced=True, no_codec=False):
          "--tahoe-ext", ext, "--gfx-ids", f"{base.CFL} {base.CPUPM}", "--model", "Macmini8,1"]
     r = subprocess.run(a, capture_output=True, text=True, env=env)
     p = os.path.join(data, "Library/NullMoth/golden-gate/apple-hardware-facts.log")
-    return r.returncode, open(p).read() if os.path.exists(p) else None
+    # "done": the install ran to its end as far as this user can take it (base.finished)
+    return base.finished(r.returncode, r.stdout + r.stderr), open(p).read() if os.path.exists(p) else None
 
 
 def main():
@@ -64,9 +65,9 @@ def main():
         rc, out, log = failing(os.path.join(td, "c"), 'exit 0;')
         arm("kmutil exiting 0 but writing no collection is saved too",
             rc == 1 and log is not None and "kmutil exit code: 0" in log and "no collection file was written" in log, out + str(log))
-        rc, log = facts(os.path.join(td, "d"))
+        done, log = facts(os.path.join(td, "d"))
         arm("on a Mac the hardware facts (PCI ids, audio codec, storage) are saved before linking",
-            rc == 0 and log is not None and "vendor-id" in log and "00780610" in log and "10134208" in log and "T2=1" in log
+            done and log is not None and "vendor-id" in log and "00780610" in log and "10134208" in log and "T2=1" in log
             and "/dev/disk0" in log, str(log))
         arm("the home folder is not shown in the hardware facts", log is not None and HOME_FAKE not in log, str(log))
         arm("the Wi-Fi controller macOS published (or none) is in the hardware facts", log is not None and "AirPort_BrcmNIC" in log, str(log))
@@ -76,12 +77,12 @@ def main():
             src = fh.read()
         arm("the collector never greps for a literal 'class IOFramebuffer' or 'class IOHDACodecDevice' string",
             "class IOFramebuffer" not in src and "class IOHDACodecDevice" not in src, "literal class string found")
-        rc, log2 = facts(os.path.join(td, "f"), no_codec=True)
+        done, log2 = facts(os.path.join(td, "f"), no_codec=True)
         arm("with no HDA codec objects the audio devices are listed instead",
-            rc == 0 and log2 is not None and "no HDA codec objects" in log2 and "NMXAudioDevice" in log2, str(log2))
+            done and log2 is not None and "no HDA codec objects" in log2 and "NMXAudioDevice" in log2, str(log2))
         arm("control: with codec objects present the fallback is not used", "no HDA codec objects" not in log and "10134208" in log, log)
-        rc, log = facts(os.path.join(td, "e"), forced=False)
-        arm("control: a model given by hand (a test run) saves nothing", rc == 0 and log is None, str(log))
+        done, log = facts(os.path.join(td, "e"), forced=False)
+        arm("control: a model given by hand (a test run) saves nothing", done and log is None, str(log))
     print("all passed" if not base.FAILS else f"{len(base.FAILS)} failed")
     return 1 if base.FAILS else 0
 

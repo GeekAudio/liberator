@@ -1,0 +1,3 @@
+build/
+.DS_Store
+Daemon/rt/up/*.pristine-*

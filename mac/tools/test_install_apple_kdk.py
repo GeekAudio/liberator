@@ -46,6 +46,17 @@ def touch(path, text="x", mode=None):
         os.chmod(path, mode)
 
 
+def loader_stand_in(td):
+    """The NVIDIA package beside this one, as an install needs it: its loader and its job helpers. Placing the loader
+    needs root (chown root:wheel, a signed copy), so that one step and the retiring of an old loader are stood in for."""
+    drv = os.path.join(td, "driver")
+    os.makedirs(drv, exist_ok=True)
+    shutil.copy(os.path.join(HERE, "..", "..", "kit", "driver", "auxkcload-job.sh"), drv)
+    with open(os.path.join(drv, "auxkcload-job.sh"), "a") as fh:
+        fh.write("\naux_place() { return 0; }\naux_retire_old() { return 0; }\n")
+    touch(os.path.join(drv, "payload", "Library", "NullMoth", "bringup", "auxkcload"))
+
+
 def world(td):
     pay = os.path.join(td, "pkg")
     p = os.path.join(pay, "payload")
@@ -56,6 +67,7 @@ def world(td):
     touch(os.path.join(pay, "MANIFEST"), "# no checked files in this stand-in\n")
     # ggmacho stand-in: addlc copies the file, rebuild runs the test's dscx/rebuild.py stand-in
     touch(os.path.join(pay, "ggmacho"), '#!/bin/sh\ncase "$1" in addlc) cp "$2" "$3";; rebuild) exec python3 "$(dirname "$0")/dscx/rebuild.py" "$2" "$3" "$4";; esac\n', 0o755)
+    loader_stand_in(td)
     sysv, data = os.path.join(td, "sys"), os.path.join(td, "data")
     for f in ("System/Library/KernelCollections/BootKernelExtensions.kc", "System/Library/KernelCollections/SystemKernelExtensions.kc",
               "System/Library/Kernels/kernel"):
@@ -96,6 +108,7 @@ exit 1
 ''', 0o755)
     # curl stand-in: writes the "image" when the download is allowed, fails otherwise
     touch(os.path.join(bins, "curl"), '''#!/bin/bash
+[ -z "${CURL_LOG:-}" ] || echo download >> "$CURL_LOG"
 [ "${NET:-0}" = 1 ] || exit 6
 while [ $# -gt 0 ]; do [ "$1" = -o ] && echo image > "$2"; shift; done; exit 0
 ''', 0o755)
@@ -168,10 +181,51 @@ def main():
         arm("a downloaded image whose package Apple did not sign is not used, nothing placed",
             rc == 1 and aux is None and "not signed by Apple" in out, out)
 
-        rc, out, aux, data = run(d(), "--dry-run", env_extra={"NET": "1"})
+        # a dry run links too, so it downloads the image into its own work folder and opens it there
+        rc, out, aux, data = run(d(), "--dry-run", env_extra={"NET": "1"}, prep=lambda td_, inst, tree: kit(tree))
         arm("a dry run names the drivers without code and the download, and changes nothing",
             rc == 0 and aux is None and "keep their code only in Tahoe's kernel collection" in out and "will be downloaded" in out
             and not os.path.exists(os.path.join(data, "Library")), out)
+        # finish runs the dry run and the install back to back: the dry run keeps its download in the caller's private
+        # folder (--kdk-keep), the install is given that image (--kdk), and the 1.2 GB is downloaded once
+        w = d()
+        keep, log = os.path.join(w, "keep"), os.path.join(w, "curl.log")
+        image = os.path.join(keep, f"Kernel_Debug_Kit_{VER}_build_{BUILD}.dmg")
+        def prep(td_, inst, tree):
+            kit(tree)
+        rc1, out1, aux1, data = run(w, "--dry-run", ("--kdk-keep", keep), env_extra={"NET": "1", "CURL_LOG": log}, prep=prep)
+        clean = not os.path.exists(os.path.join(data, "Library"))
+        rc2, out2, aux2, _ = run(w, "--apply", ("--kdk", image), env_extra={"NET": "1", "CURL_LOG": log}, prep=prep)
+        downloads = len(open(log).read().split()) if os.path.exists(log) else 0
+        arm("a dry run with --kdk-keep and then the install with that image: one download in all, the dry run changes nothing on the volumes, and the install links from the kept image and finishes",
+            rc1 == 0 and aux1 is None and clean and os.path.isfile(image) and f"Kernel Debug Kit image {image}" in out2
+            and "code from the Kernel Debug Kit" in out2 and rc2 == 0 and aux2 is not None and CFL in aux2 and downloads == 1,
+            out1 + out2 + f" downloads={downloads}")
+        w = d()
+        keep = os.path.join(w, "keep")
+        rc1, out1, _, _ = run(w, "--dry-run", ("--kdk-keep", keep), env_extra={"NET": "1"}, prep=prep)
+        rc2, out2, aux2, _ = run(w, "--apply", ("--kdk", os.path.join(keep, os.path.basename(image))),
+                                 env_extra={"NET": "0", "KIT_SIGNED": "0"}, prep=prep)
+        arm("the image a dry run kept is checked for Apple's signature again at the install: unsigned is not used, nothing placed",
+            rc1 == 0 and rc2 == 1 and aux2 is None and "not signed by Apple" in out2, out1 + out2)
+        # the image an install was given goes where the next run looks for it: dry run, install, dry run, install = one
+        # download, and the image given with --kdk stays where it was
+        w = d()
+        log = os.path.join(w, "curl.log")
+        home = os.path.join(w, "data", "Library", "NullMoth", "golden-gate", "apple", "kdk", os.path.basename(image))
+        outs, rcs, given = "", [], []
+        for keep in (os.path.join(w, "keep1"), os.path.join(w, "keep2")):    # each run of finish has its own private folder
+            for mode in ("--dry-run", "--apply"):
+                kept = [os.path.join(keep, f) for f in os.listdir(keep)] if os.path.isdir(keep) else []
+                extra = ("--kdk-keep", keep) if mode == "--dry-run" else (("--kdk", kept[0]) if kept else ())
+                given += [kept[0]] if mode == "--apply" and kept else []
+                rc, out, _, _ = run(w, mode, extra, env_extra={"NET": "1", "CURL_LOG": log}, prep=prep)
+                rcs.append(rc); outs += out
+        downloads = len(open(log).read().split()) if os.path.exists(log) else 0
+        arm("dry run, install, dry run, install: one download in all; a copy of the image the install was given is kept where the next run finds it, and the given file stays",
+            rcs == [0, 0, 0, 0] and downloads == 1 and os.path.isfile(home) and f"Kernel Debug Kit image {home}" in outs
+            and len(given) == 1 and os.path.isfile(given[0]),
+            "\n".join(l for l in outs.splitlines() if "chown" not in l)[-1500:] + f" rcs={rcs} downloads={downloads}")
         HDA = "com.apple.driver.AppleHDA"
 
         def hda_no_code(td, installed, tree):   # iMac19,1, Beta 6: AppleHDA code-less on Tahoe, absent from the kit
@@ -226,6 +280,22 @@ def main():
         placed = os.path.join(t, "sys") + IP
         arm("control: a program that cannot be rebuilt is left out by name, nothing half-written is placed, the install finishes",
             rc == 0 and not os.path.exists(placed) and f"left out (could not rebuild: UNPLACED 1 pointer): {MTL}" in out, out)
+        # Kaby Lake and Ice Lake together, Metal and OpenGL: every program only in the cache is rebuilt into its own bundle
+        progs = [f"AppleIntel{c}Graphics{k}Driver" for c in ("KBL", "ICL") for k in ("MTL", "GL")]
+        def both(td_, inst, tree):
+            cache_only(td_, inst, tree)
+            for m in progs:
+                c = os.path.join(td_, "tahoe-ext", m + ".bundle", "Contents")
+                os.makedirs(c, exist_ok=True)
+                plistlib.dump({"CFBundleIdentifier": "com.apple." + m, "CFBundleExecutable": m}, open(os.path.join(c, "Info.plist"), "wb"))
+            touch(os.path.join(td_, "dyld", "dyld_shared_cache_x86_64.map"), "mapping  EX 1MB 0x1 -> 0x2\n\n" + "".join(
+                f"/System/Library/Extensions/{m}.bundle/Contents/MacOS/{m}\n  __TEXT 0x1 -> 0x2\n" for m in progs))
+        t = d()
+        rc, out, aux, _ = run(t, "--apply", env_extra={"GG_DSCDIRS": os.path.join(t, "dyld")}, prep=both)
+        where = [os.path.join(t, "sys", "System", "Library", "Extensions", f"{m}.bundle", "Contents", "MacOS", m) for m in progs]
+        arm("Kaby Lake and Ice Lake Metal and OpenGL drivers only in Tahoe's cache are all rebuilt and placed in macOS 27's bundles",
+            rc == 0 and all(os.path.isfile(w) for w in where) and all(f"rebuilt {m}" in out for m in progs)
+            and "4 graphics programs are only in" in out and "left out (could not rebuild" not in out, out)
         t = d()
         rc, out, aux, _ = run(t, "--apply", env_extra={"GG_DSCDIRS": os.path.join(t, "nothing-here")}, prep=cache_only)
         arm("control: with no system cache found, the bundle is still copied and the missing program is named",

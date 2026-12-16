@@ -169,7 +169,8 @@ ai_stage() {
 $f
 EOF
     rm -f "$d/$n.ggnew"
-    cp "$s" "$d/$n.ggnew" && chown root:wheel "$d/$n.ggnew" && chmod "$m" "$d/$n.ggnew" && mv -fh "$d/$n.ggnew" "$d/$n" \
+    cp "$s" "$d/$n.ggnew" && chown root:wheel "$d/$n.ggnew" && chmod "$m" "$d/$n.ggnew" && unquarantine "$d/$n.ggnew" \
+      && mv -fh "$d/$n.ggnew" "$d/$n" \
       || { rm -f "$d/$n.ggnew"; say "  Local AI: could not place $AIDEST/$n; not staged"; return 1; }
   done
   [ "$(/usr/bin/shasum -a 256 "$d/$name.zip" 2>/dev/null | awk '{print $1}')" = "$sha" ] \
@@ -238,6 +239,8 @@ if [ "$MODE" = "--uninstall" ]; then
   [ -d "$STATE" ] || die "nothing to uninstall: $STATE does not exist"
   restored=0; removed=0; failed=0
   undo() { local path=$4 d; d=$(r "$4")
+    # A file the install made immutable (the aux collection) can be neither removed nor replaced until it is unlocked.
+    if [ -f "$d" ] && [ ! -L "$d" ]; then chflags noschg,nouchg "$d" 2>/dev/null || true; fi
     if [ -f "$ADDED" ] && grep -Fxq -- "$path" "$ADDED"; then
       if [ -e "$d" ] || [ -L "$d" ]; then rm -f "$d" && removed=$((removed+1)) || failed=$((failed+1)); fi
     elif [ -e "$ORIG$path" ] || [ -L "$ORIG$path" ]; then
@@ -245,7 +248,10 @@ if [ "$MODE" = "--uninstall" ]; then
     fi; }
   walk undo
   # the loader job and program under the kit's own names: removed only when the job is the file this kit writes
-  if [ -f "$(r "$AUX_JOB_PATH")" ] && aux_job_text | cmp -s - "$(r "$AUX_JOB_PATH")"; then
+  # The loader is one job for every package: it stays while another package's extensions are still installed.
+  if [ -n "$(kc_installed_kexts "$DATA" driver)" ]; then
+    echo "  the collection loader is kept: another package's extensions still use it"
+  elif [ -f "$(r "$AUX_JOB_PATH")" ] && aux_job_text | cmp -s - "$(r "$AUX_JOB_PATH")"; then
     [ -n "$SYS" ] || /bin/launchctl bootout "system/$AUX_LABEL" >/dev/null 2>&1
     rm -f "$(r "$AUX_JOB_PATH")" "$(r "$AUX_BIN_PATH")" && removed=$((removed+2)) || failed=$((failed+1))
   fi
@@ -438,6 +444,12 @@ KCCLASH=$({ for k in "$FILES"/Library/Extensions/*.kext; do [ -d "$k" ] && print
   || die "two extensions define the same class, and the kernel would refuse the collection at start: $KCCLASH"
 echo "== 2. the driver's files"
 want=0; have=0; made=0; nsys=0; ndata=0
+# MEASURED on macOS 27.2: neither `cp -X` nor `ditto --noextattr --norsrc` drops com.apple.quarantine - the copy
+# carries it (macOS applies it to the destination; only com.apple.provenance is left when it is removed). launchd
+# refuses a job file that has it with error 155, and a kit unpacked from a downloaded archive has it on everything: a
+# laptop reported every one of the kit's jobs refused that way, so the collection loader never ran and macOS 27 started
+# with no driver at all. Removing the attribute is the only thing that works; do not "simplify" this back to cp -X.
+unquarantine() { /usr/bin/xattr -d com.apple.quarantine "$1" 2>/dev/null; return 0; }
 put() { local kind=$1 a=$2 md=$3 path=$4 d src; d=$(r "$4"); src=$(srcof "$4")
   # the loader and its job are placed in step 2b (the kit's own names, re-signed with its entitlement), never by this loop:
   # a copy placed here and then re-signed would no longer match its MANIFEST checksum
@@ -471,7 +483,8 @@ put() { local kind=$1 a=$2 md=$3 path=$4 d src; d=$(r "$4"); src=$(srcof "$4")
     [ -z "$lock" ] || chflags noschg,nouchg "$d" || die "could not unlock $path to replace it; nothing was placed there"
   fi
   case "$kind" in
-    F) cp "$src" "$d.ggnew" && chown root:wheel "$d.ggnew" && chmod "$a" "$d.ggnew" && mv -fh "$d.ggnew" "$d" || { rm -f "$d.ggnew"; [ -z "$lock" ] || chflags "$lock" "$d"; die "could not place $path"; }
+    F) cp -X "$src" "$d.ggnew" && chown root:wheel "$d.ggnew" && chmod "$a" "$d.ggnew" && unquarantine "$d.ggnew" \
+       && mv -fh "$d.ggnew" "$d" || { rm -f "$d.ggnew"; [ -z "$lock" ] || chflags "$lock" "$d"; die "could not place $path"; }
        [ -z "$lock" ] || chflags "$lock" "$d" || die "placed $path but could not lock it again ($lock)";;
     L) ln -s "$a" "$d.ggnew" && chown -h root:wheel "$d.ggnew" && mv -fh "$d.ggnew" "$d" || { rm -f "$d.ggnew"; die "could not place the link $path"; };;
     E) : > "$d.ggnew" && chown root:wheel "$d.ggnew" && chmod "$a" "$d.ggnew" && mv -fh "$d.ggnew" "$d" || { rm -f "$d.ggnew"; die "could not make $path"; };;

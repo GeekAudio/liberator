@@ -34,6 +34,7 @@ aux_md5() { /sbin/md5 -q "$1" 2>/dev/null; }
 aux_label() { printf '%s' "$AUX_LABEL"; }
 aux_bin_path() { printf '%s' "$AUX_BIN_PATH"; }
 aux_job_path() { printf '%s' "$AUX_JOB_PATH"; }
+aux_old_bin_path() { printf '%s' "$AUX_OLD_BIN_PATH"; }   # earlier kits carried the loader here
 
 # The job file this kit installs.
 aux_job_text() {
@@ -92,7 +93,11 @@ aux_place() { local sysroot=$1 dataroot=$2 src=$3 bin job
   bin="$dataroot$AUX_BIN_PATH"; job="$sysroot$AUX_JOB_PATH"; AUX_ERR=""
   [ -f "$src" ] || { AUX_ERR="the loader program is not in the package ($src)"; return 1; }
   mkdir -p "${bin%/*}" "${job%/*}" || { AUX_ERR="could not make the folders for the loader"; return 1; }
-  cp "$src" "$bin.ggnew" && chown root:wheel "$bin.ggnew" && chmod 755 "$bin.ggnew" || { rm -f "$bin.ggnew"; AUX_ERR="could not place the loader program"; return 1; }
+  # The attribute goes with the copy whatever cp is told (measured: cp, cp -X and ditto --noextattr all keep it), and
+  # launchd refuses a job that has it with error 155. This is the loader the field report was about.
+  cp "$src" "$bin.ggnew" && chown root:wheel "$bin.ggnew" && chmod 755 "$bin.ggnew" \
+    && { /usr/bin/xattr -d com.apple.quarantine "$bin.ggnew" 2>/dev/null; true; } \
+    || { rm -f "$bin.ggnew"; AUX_ERR="could not place the loader program"; return 1; }
   # the signature carried an Apple-style identifier; give the copy the kit's own (best effort: an unsigned copy still runs)
   # --preserve-metadata keeps the kext-collection-management entitlement: the kernel refuses a loadfilesetkc request from a
   # client without it, and the auxiliary collection (with the GPU driver in it) then stays unloaded for the whole boot.
@@ -100,7 +105,8 @@ aux_place() { local sysroot=$1 dataroot=$2 src=$3 bin job
   /usr/bin/codesign -d --entitlements - "$bin.ggnew" 2>/dev/null | grep -q kext-collection-management \
     || { rm -f "$bin.ggnew"; AUX_ERR="the loader program has no kext-collection-management entitlement; the kernel would refuse it"; return 1; }
   mv -f "$bin.ggnew" "$bin" || { rm -f "$bin.ggnew"; AUX_ERR="could not place the loader program"; return 1; }
-  aux_job_text > "$job.ggnew" && chown root:wheel "$job.ggnew" && chmod 644 "$job.ggnew" && mv -f "$job.ggnew" "$job" \
+  aux_job_text > "$job.ggnew" && chown root:wheel "$job.ggnew" && chmod 644 "$job.ggnew" \
+    && { /usr/bin/xattr -d com.apple.quarantine "$job.ggnew" 2>/dev/null; true; } && mv -f "$job.ggnew" "$job" \
     || { rm -f "$job.ggnew"; AUX_ERR="could not place the loader job"; return 1; }
   return 0
 }

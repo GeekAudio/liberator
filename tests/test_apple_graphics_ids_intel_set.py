@@ -64,5 +64,15 @@ class IntelSet(unittest.TestCase):
             self.assertEqual(out, [], err)
 
 
+class IntelSetIdsMatchTheApp(unittest.TestCase):
+    def test_golden_gate_and_the_mac_app_name_the_same_intel_set_ids(self):
+        import re  # noqa: PLC0415
+        swift = (pathlib.Path(__file__).resolve().parents[1] / "mac/Sources/App+Scan.swift").read_text()
+        app = sorted(re.findall(r'"([0-9A-F]{4})"', re.search(r"intelLegacyIds: Set<String> = \[([^\]]*)\]", swift).group(1)))
+        gg = re.search(r'\nINTEL_SET_IDS="([^"]*)"', TEXT).group(1).split()
+        self.assertEqual(len(app), 36)
+        self.assertEqual(sorted(gg), app)
+
+
 if __name__ == "__main__":
     unittest.main()

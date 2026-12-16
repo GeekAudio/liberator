@@ -151,9 +151,12 @@ echo "STEP the macOS 27 volumes"
 b=$(/usr/libexec/PlistBuddy -c 'Print :ProductBuildVersion' "$SYS/System/Library/CoreServices/SystemVersion.plist" 2>/dev/null)
 [ "$b" = "$WANT_BUILD" ] || die "the system volume holds build ${b:-?}; this package is for $WANT_BUILD"
 for f in "$BOOTKC" "$SYSKC" "$KERNEL"; do [ -f "$f" ] || die "not found: $f (macOS 27 must be laid down first)"; done
-LOADER="$PAYLOAD/../driver/payload/usr/libexec/auxkcload"
-LJOB="$PAYLOAD/../driver/payload/System/Library/LaunchDaemons/com.apple.kernelmanagement.auxkcload.plist"
-[ -f "$LOADER" ] && [ -f "$LJOB" ] || die "the kit's collection loader is not beside this package (driver/payload)"
+# The package carries the loader at the kit's own path, and earlier kits carried it at the old Apple-style one.
+# install-driver.sh:524 looks it up the same way. A kit since Beta 8 has only the first, so looking only at the second
+# made this package refuse every install (field: that refusal, 8 times in 12-09..12-14).
+LOADER="$PAYLOAD/../driver/payload$(aux_bin_path)"
+[ -f "$LOADER" ] || LOADER="$PAYLOAD/../driver/payload$(aux_old_bin_path)"
+[ -f "$LOADER" ] || die "the kit's collection loader is not beside this package (driver/payload)"
 # NMXAudio rides in the same collection: on an iGPU-only PC it is the sound driver as much as on an NVIDIA one
 AUDIO="$PAYLOAD/../driver/payload/Library/Extensions/NMXAudio.kext"
 say "boot and system collections, kernel and loader are present"
@@ -287,11 +290,18 @@ keep() {  # $1 = a path about to be replaced: kept once, the first time only
   grep -qxF "${r%%/*}:/${r#*/}" "$ADDED" 2>/dev/null && return 0
   mkdir -p "${k%/*}" && mv "$1" "$k" || die "could not keep $1"
 }
+# MEASURED on macOS 27.2: neither `cp -X` nor `ditto --noextattr --norsrc` drops com.apple.quarantine - the copy
+# carries it (macOS applies it to the destination; only com.apple.provenance is left when it is removed). launchd
+# refuses a job file that has it with error 155, and a kit unpacked from a downloaded archive has it on everything: a
+# laptop reported every one of the kit's jobs refused that way, so the collection loader never ran and macOS 27 started
+# with no driver at all. Removing the attribute is the only thing that works; do not "simplify" this back to cp -X.
+unquarantine() { /usr/bin/xattr -dr com.apple.quarantine "$1" 2>/dev/null; return 0; }
 put() {   # $1 = source (file or folder), $2 = destination, $3 = mode for a file
   keep "$2"; mkdir -p "${2%/*}" || die "could not make ${2%/*}"
   rm -rf "$2.gg-new"
   if [ -d "$1" ]; then cp -RX "$1" "$2.gg-new" && chown -R root:wheel "$2.gg-new" 2>/dev/null; chmod -R go-w "$2.gg-new"
   else cp -X "$1" "$2.gg-new" && chown root:wheel "$2.gg-new" 2>/dev/null; chmod "$3" "$2.gg-new"; fi
+  unquarantine "$2.gg-new"
   rm -rf "$2" && mv -f "$2.gg-new" "$2" || die "could not place $2"
   rec "$2"
 }
@@ -300,10 +310,10 @@ main() {
 put "$WORK/fw" "$FW" 755
 while IFS= read -r k; do [ -n "$k" ] || continue; case "$k" in "$P"/*) put "$k" "$DATA/Library/Extensions/${k##*/}" 755;; esac; done <<< "$KEXTS"
 put "$WORK/aux.kc" "$AUX" 744
-# $LJOB (the package's Apple-labelled job file) is not used: the job is written here under the kit's own label.
-put "$LOADER" "$DATA$(aux_bin_path)" 755
-/usr/bin/codesign --force --sign - --identifier "$(aux_label)" "$DATA$(aux_bin_path)" >/dev/null 2>&1 || say "note: the loader could not be re-signed under its own name"
-aux_job_text > "$WORK/auxkcload.plist" && put "$WORK/auxkcload.plist" "$SYS$(aux_job_path)" 644
+# aux_place keeps the kext-collection-management entitlement through the re-signing; without it the kernel refuses the
+# loadfilesetkc request and the collection stays unloaded for the whole boot. Signing it here by hand lost it.
+aux_place "$SYS" "$DATA" "$LOADER" || die "${AUX_ERR:-the collection loader could not be placed}"
+rec "$DATA$(aux_bin_path)"; rec "$SYS$(aux_job_path)"
 aux_retire_old "$SYS" 1
 if [ "$ACCEL" = 1 ]; then
   for f in "$P"/Library/GPUBundles/nvmtl/*; do put "$f" "$DATA/Library/GPUBundles/nvmtl/${f##*/}" 755; done

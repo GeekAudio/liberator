@@ -15,6 +15,7 @@
 #include <IOKit/IOLib.h>
 #include "crumb.h"
 #include "confollow.h"
+#include "msidest.h"
 static struct cf_state gCF;      // console-follow policy state (setConsoleInfo below)
 static IOLock         *gCFLock;  // two configurator work loops can call setConsoleInfo at once
 #include <IOKit/IODeviceMemory.h>
@@ -341,6 +342,51 @@ static void A2XDumpPM(const char *tag, IOService *s)
     i->release();
 }
 
+// The services that are busy and have no busy child: the ones holding IOKit awake. WindowServer parks in
+// IOKitWaitQuiet until the registry goes quiet, so these names are the whole answer to a machine that reaches the
+// bring-up and then shows nothing (an i5-12400F reported every processor nub at busy 1 and a black screen).
+static void A2XStuckCensus(int max)
+{
+    IORegistryIterator *it = IORegistryIterator::iterateOver(gIOServicePlane, kIORegistryIterateRecursively);
+    int n = 0;
+    if (!it) return;
+    IORegistryEntry *e;
+    while ((e = it->getNextObject()) && n < max) {
+        IOService *s = OSDynamicCast(IOService, e);
+        if (!s || !s->getBusyState()) continue;
+        bool busyChild = false;
+        OSIterator *ci = s->getClientIterator();
+        if (ci) {
+            OSObject *o;
+            while ((o = ci->getNextObject())) {
+                IOService *c = OSDynamicCast(IOService, o);
+                if (c && c->getBusyState()) { busyChild = true; break; }
+            }
+            ci->release();
+        }
+        if (busyChild) continue;
+        IORegistryEntry *pe = s->getParentEntry(gIOServicePlane);
+        IOLog("ACPI:   stuck %s (%s) under %s busy %u%s\n", s->getName(), s->getMetaClass()->getClassName(),
+              pe ? pe->getName() : "-", s->getBusyState(), s->isInactive() ? " inactive" : "");
+        n++;
+    }
+    it->release();
+}
+
+// One census, once, when the registry has not gone quiet by the time a desktop should be up. It needed a boot
+// argument before, which no machine in the field has, so a report from a stuck start carried nothing about what was
+// holding it. A machine that goes quiet logs nothing at all.
+static void A2XQuietCheck(void *, wait_result_t)
+{
+    IOSleep(90 * 1000);
+    IOService *root = IOService::getServiceRoot();
+    UInt32 busy = root ? root->getBusyState() : 0;
+    if (busy) {
+        IOLog("ACPI: IOKit is not quiet 90 s after the start (root busy %u); WindowServer waits for it\n", busy);
+        A2XStuckCensus(12);
+    }
+}
+
 static void A2XBusyDumpOnce(unsigned secs)
 {
     if (gA2XBusyMode == 2) {
@@ -350,31 +396,7 @@ static void A2XBusyDumpOnce(unsigned secs)
         A2XDumpVectorCounts();
         A2XDumpGPUFacts();
         A2XKickReport();
-        IORegistryIterator *it = IORegistryIterator::iterateOver(gIOServicePlane, kIORegistryIterateRecursively);
-        int n = 0;
-        if (it) {
-            IORegistryEntry *e;
-            while ((e = it->getNextObject()) && n < 12) {
-                IOService *s = OSDynamicCast(IOService, e);
-                if (!s || !s->getBusyState()) continue;
-                bool busyChild = false;
-                OSIterator *ci = s->getClientIterator();
-                if (ci) {
-                    OSObject *o;
-                    while ((o = ci->getNextObject())) {
-                        IOService *c = OSDynamicCast(IOService, o);
-                        if (c && c->getBusyState()) { busyChild = true; break; }
-                    }
-                    ci->release();
-                }
-                if (busyChild) continue;
-                IORegistryEntry *pe = s->getParentEntry(gIOServicePlane);
-                IOLog("ACPI:   stuck %s (%s) under %s busy %u%s\n", s->getName(), s->getMetaClass()->getClassName(),
-                      pe ? pe->getName() : "-", s->getBusyState(), s->isInactive() ? " inactive" : "");
-                n++;
-            }
-            it->release();
-        }
+        A2XStuckCensus(12);
         return;
     }
     IOLog("ACPI: t=%us\n", secs);
@@ -798,13 +820,36 @@ bool A2XACPIPlatformExpert::start(IOService *provider)
         fCPUInt = NULL;     // possibly already the kernel handler: never released
     }
 
-    if (fCPUInt) { IOPCIPlatformInitialize(); fCPUInt->limitMessagesToBootCPU(); fCPUInt->startProcessors(); }
+    // PCI messages and the I/O APICs are aimed at the processor that runs this code (msidest.h). a2xmsiown=1 takes
+    // the MADT's entry as absent for one boot, so a machine whose MADT is fine can exercise the other path.
+    if (fCPUInt) {
+        UInt32 own = 0, madt = fBSPApicID, dest = 0, ignore = 0;
+        bool ownKnown = fCPUInt->ownApicID(&own);
+        bool madtKnown = fBSPFound && !(PE_parse_boot_argn("a2xmsiown", &ignore, sizeof ignore) && ignore);
+        int path = a2x_msi_dest(ownKnown, own, madtKnown, madt, &dest);
+        if (path != A2X_DEST_NONE) { fBSPApicID = dest; fBSPFound = true; }
+        IOPCIPlatformInitialize(); fCPUInt->limitMessagesToBootCPU(); fCPUInt->startProcessors();
+        IOInterruptController *msi = fCPUInt->messageController();
+        // The same sentence goes on the platform's registry entry: this early line reaches the screen but not the
+        // system log, so a report can only carry it from there (ioreg -rc A2XACPIPlatformExpert, key pci-messages).
+        char line[224];
+        snprintf(line, sizeof line, "controller %s sources 0x%x+%u, destination %s local APIC 0x%x (MADT entry %s0x%x, own %s0x%x)",
+                 msi ? msi->getMetaClass()->getClassName() : "none", msi ? fCPUInt->messageBase() : 0,
+                 msi ? fCPUInt->messageCount() : 0, path == A2X_DEST_OWN ? "the boot processor's own" : path == A2X_DEST_MADT
+                 ? "the MADT's" : "none:", fBSPApicID, madtKnown ? "" : "none, ", madt, ownKnown ? "" : "unread, ", own);
+        IOLog("ACPI: PCI messages: %s\n", line);
+        setProperty("pci-messages", line);
+    }
     // Boot diagnostic only: busy-service and timer dumps on the serial console, with boot-arg a2xbusydump=1.
     if (UInt32 dump = 0; PE_parse_boot_argn("a2xbusydump", &dump, sizeof(dump)) && dump) {
         gA2XBusyMode = dump;
         thread_t t;
         if (kernel_thread_start(A2XBusyDump, NULL, &t) == KERN_SUCCESS) thread_deallocate(t);
         if (kernel_thread_start(A2XIHMonitor, NULL, &t) == KERN_SUCCESS) thread_deallocate(t);
+    }
+    {   // the one census above, on every start
+        thread_t t;
+        if (kernel_thread_start(A2XQuietCheck, NULL, &t) == KERN_SUCCESS) thread_deallocate(t);
     }
     if (UInt32 hw = 0; PE_parse_boot_argn("a2x_hangwd", &hw, sizeof(hw))) gA2XHangWD = hw ? (hw < 120 ? 120 : hw) : 0;
     if (gA2XHangWD) {
@@ -861,7 +906,7 @@ IOReturn A2XACPIPlatformExpert::registerInterruptController(OSSymbol *name, IOIn
 }
 
 // IOPCIFamily asks the platform for its message controller and, per allocated source, for the message address
-// and data a device writes. source = (cpu << 8) | vector, as the kernel delivers it; only CPU 0 runs.
+// and data a device writes. source = (cpu << 8) | vector, as the kernel delivers it; only CPU 0 sources get an address.
 extern "C" boolean_t ml_at_interrupt_context(void);
 
 IOReturn A2XACPIPlatformExpert::callPlatformFunction(const OSSymbol *fn, bool wait, void *p1, void *p2,

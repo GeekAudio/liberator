@@ -63,7 +63,7 @@ def main():
         bx = os.path.join(sysv, "System/Library/Extensions/AMDMTLBronzeDriver.bundle/Contents/MacOS/AMDMTLBronzeDriver")
         placed = open(bx, "rb").read() if os.path.exists(bx) else b""
         lc = subprocess.run(["otool", "-L", bx], capture_output=True, text=True).stdout if placed else ""
-        arm("the measured Metal driver is placed with amd_onequeue as a load command", rc == 0 and ONEQ in lc, out[-1500:] + lc)
+        arm("the measured Metal driver is placed with amd_onequeue as a load command", base.finished(rc, out) and ONEQ in lc, out[-1500:] + lc)
         arm("both helpers are placed", all(os.path.exists(os.path.join(data, f.lstrip("/"))) for f in
             (ONEQ, "/Library/NullMoth/lib/rbdest.dylib")), out[-800:])
         arm("nothing is installed under /usr/local/lib/nullmoth", not os.path.exists(os.path.join(data, "usr/local/lib/nullmoth/rbdest.dylib")))
@@ -76,7 +76,7 @@ def main():
         bx = os.path.join(sysv, "System/Library/Extensions/AMDMTLBronzeDriver.bundle/Contents/MacOS/AMDMTLBronzeDriver")
         same = os.path.exists(bx) and open(bx, "rb").read() == real + b"\0"
         arm("control: a Metal driver of another build is copied unchanged and no helper is placed",
-            rc == 0 and same and not os.path.exists(os.path.join(data, ONEQ.lstrip("/")))
+            base.finished(rc, out) and same and not os.path.exists(os.path.join(data, ONEQ.lstrip("/")))
             and "is another build" in out, out[-1500:])
         env = open(os.path.join(data, "Library/NullMoth/a2x/env")).read()
         arm("control: without the helpers the widget host keeps the CPU renderer", "NotificationCenter RB_DISABLE_GPU=1" in env, env)

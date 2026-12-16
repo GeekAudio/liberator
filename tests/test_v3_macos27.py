@@ -173,6 +173,24 @@ class SyntheticReference(unittest.TestCase):
         self.assertNotIn("RealtekBluetoothFirmware.kext", names)
         self.assertIn("A2XACPIPlatform.kext", names)
 
+    def test_card_specific_arguments_and_kexts_stay_out_of_a_build_made_here(self):
+        """The kit lists what belongs to one kind of card (only.arcxe, only.rdna4). Golden Gate decides those per
+        machine; a build made here is for an NVIDIA PC and must carry neither. The control proves both would be
+        added without the lists."""
+        def build(only):
+            tmp = tempfile.mkdtemp(prefix="v3only-", dir=self.tmp)
+            fx = Fixture(tmp)
+            kit = dict(fx.kit, boot_args=list(fx.kit["boot_args"]) + ["arcxefb=1"], only=only)
+            v3_macos27.apply(fx.efi, kit, [], fx.report)
+            cfg = fx.built()
+            return cfg["NVRAM"]["Add"][NV]["boot-args"].split(), [e["BundlePath"] for e in cfg["Kernel"]["Add"]]
+        args, names = build({})
+        self.assertIn("arcxefb=1", args)              # control: with no list the argument is added
+        self.assertIn("A2XSMBIOS.kext", names)        # control: and so is the kext
+        args, names = build({"arcxe": ["arcxefb=1"], "rdna4": ["A2XSMBIOS.kext"]})
+        self.assertNotIn("arcxefb=1", args)
+        self.assertNotIn("A2XSMBIOS.kext", names)
+
     def test_a_kit_without_v_is_refused(self):
         mpath = os.path.join(self.f.kit_path, v3_macos27.MANIFEST)
         with open(mpath) as fh:

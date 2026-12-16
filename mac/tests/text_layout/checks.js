@@ -44,7 +44,7 @@ if (chinese) {
 } else {
   check(!document.querySelector(".chinese-prose") && document.querySelector("h1").textContent === "Your Mac, mapped", "English fallback layout");
 }
-const machine = {version:"0.11.0",macos:"26.7.4",major:26,arch:"x86_64",gpus:[{name:"NVIDIA GeForce RTX 3080",vendor:"10DE",supported:true,tested:false}],
+const machine = {version:"0.12.0",macos:"26.7.4",major:26,arch:"x86_64",gpus:[{name:"NVIDIA GeForce RTX 3080",vendor:"10DE",supported:true,tested:false}],
   yt6801:true,hwModel:"MacPro6,1",
   kexts:4,metal:["NVIDIA GeForce RTX 3080","Intel UHD Graphics 770"],files:true,opencore:"DBG-108-2026-11-18",installedDriverVersion:"2.9.102",goldenGate:true,ggKit:"current",ggKeptMB:27000,packages:[]};
 NM.on({event:"scan", data:machine});
@@ -111,6 +111,15 @@ const expectedTime = t("Running for %@. Still working. The last log line was %@ 
 check(timer.textContent === expectedTime, "elapsed time or quiet warning is incomplete");
 if (chinese) check(/\p{Script=Han}/u.test(expectedTime) && timer.querySelector(".sentence"), "live status is not localized or wrapped");
 check(content.scrollWidth <= content.clientWidth + 2, "live status overflowed");
+const arcSource = "the ArcXe driver for Intel Arc A-series cards that this kit carries: a community driver under the MIT licence, not written by NullMoth, tried by its authors on macOS 26 only and not run on NullMoth's own hardware. It needs the card's Resizable BAR off, or OpenCore's Booter > Quirks > ResizeAppleGpuBars set to 0, and Kernel > Quirks > DisableIoMapper on, which this app does not set. Send the logs if macOS 27 does not reach the desktop";
+const arcStatus = "graphics path: apple (" + arcSource + ")";
+check(arcStatus.length > 300, "the fixture must exercise a long graphics status");
+NM.on({event:"ggprogress", data:"NOTE " + arcStatus});
+await new Promise(resolve => setTimeout(resolve, 0));
+const statusText = document.querySelector("#ggt").textContent;
+check(statusText.includes(t(arcSource)) && statusText.includes("DisableIoMapper"), "the complete Arc caveat and settings must remain visible");
+if (chinese) check(t(arcSource) !== arcSource && /\p{Script=Han}/u.test(statusText), "the graphics caveat is not localized");
+check(content.scrollWidth <= content.clientWidth + 2, "graphics status overflowed");
 NM.on({event:"liveclear", data:true});
 check(!timer.textContent && !document.querySelector("#log").textContent, "final log did not clear the live state");
 return {locale:document.documentElement.lang, width:innerWidth, ok:true};

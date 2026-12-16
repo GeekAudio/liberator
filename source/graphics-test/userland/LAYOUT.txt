@@ -1,0 +1,12 @@
+# What the userland output must contain, relative to its root. Setup copies the package's gpu-userland flat into /Library/GPUBundles/nvmtl,
+# where the Metal plugin opens the first five by these exact names; libdrm_amdgpu reads share/libdrm/amdgpu.ids from the prefix it was built for.
+radeon_icd.json
+intel_icd.json
+libvulkan_radeon.dylib
+libvulkan_intel.dylib
+libvulkan.dylib
+libvulkan.1.dylib
+libdrm.2.dylib
+libdrm_amdgpu.1.dylib
+share/libdrm/amdgpu.ids
+share/drirc.d/00-mesa-defaults.conf

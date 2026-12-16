@@ -104,7 +104,11 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
         case "run":
             guard let mode = AppActions.directRunMode(b["mode"]) else { return }
             // install and dry runs use the package this app chose itself, never a path from the page (remove needs none)
-            if mode == "remove" { run(mode: mode, pkg: "", efi: b["efi"] as? String ?? "auto", extra: []) }
+            // On macOS 27 with a kit the install is the kit's own: setup is given the kit, never a package, so the
+            // macOS 15/26 driver package is not looked for (a Mac moved to macOS 27 has none in its new Downloads).
+            let kitRun = OSGate.kitModes.contains(mode) && OSGate.kitInstall(major: OSGate.currentMajor,
+                kit: GoldenGate.installKit(major: OSGate.currentMajor, kit: GoldenGate.kit(), kitState: App.goldenGateKitState()))
+            if mode == "remove" || kitRun { run(mode: mode, pkg: "", efi: b["efi"] as? String ?? "auto", extra: []) }
             else if let pkg = rootPackage() { run(mode: mode, pkg: pkg.path, efi: b["efi"] as? String ?? "auto", extra: [], expectedSha: pkg.sha) }
             else { send("run", ["state": "end", "mode": mode, "ok": false, "why": "The checked driver package was not found, or it does not match this app's pinned SHA-256: download it again."]) }
         case "restart": NSAppleScript(source: "tell application \"System Events\" to restart")?.executeAndReturnError(nil)
@@ -241,6 +245,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
                 let bring = b["bringAccount"] as? Bool == true
                 a.informativeText += bring ? L10n.text("\n\nmacOS 27 will start with your account brought over.") : L10n.text("\n\nmacOS 27 will start at Apple's setup like a new Mac.")
                 if let gb = GoldenGate.sizeArgs(b["sizeGB"]).last { a.informativeText += L10n.format("\n\nmacOS 27 may use up to %@ GB of this disk.", gb) }
+                a.informativeText += "\n\n" + L10n.text("Leave FileVault off in macOS 27 Setup Assistant. This kit cannot start macOS 27 from a FileVault volume. You can enable FileVault in System Settings after confirming that macOS 27 starts.")
                 a.addButton(withTitle: L10n.text("Cancel")); a.addButton(withTitle: L10n.text("Prepare for Golden Gate"))
                 guard a.runModal() == .alertSecondButtonReturn else { send("run", ["state": "cancelled", "mode": "goldengate"]); break }
                 extra.append("--confirm")

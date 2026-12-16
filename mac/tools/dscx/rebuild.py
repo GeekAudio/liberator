@@ -177,6 +177,7 @@ def rebuild(cache_path, image_path, out_path, report=False):
             elif a in late:
                 selref_of.setdefault(bytes(extra_strings[late[a]:]).split(b'\0', 1)[0], a)
     extra_selrefs = []   # names needing a new selector reference
+    if os.environ.get('DSCX_FORCE_NEW_SELREFS'): selref_of.clear(); own_str.clear()   # tests: the tightest header shape
 
     # ---- method lists: every list start any pointer names, inside __objc_methlist
     ml = sec('__objc_methlist'); lists = set()
@@ -271,8 +272,13 @@ def rebuild(cache_path, image_path, out_path, report=False):
             raise Fail('no room for the image-info segment after __TEXT')
         ii_old = get_bytes(iisec['addr'], 8)
         data['__DSCX_IINFO'] = bytearray(ii_old)
-        out_segs.append(dict(name='__DATA_CONST', vmaddr=at, vmsize=8, maxprot=3, initprot=3, flags=0x10, _key='__DSCX_IINFO',
-                             sections=[dict(iisec, addr=at, seg='__DATA_CONST')]))
+        iiseg = dict(name='__DATA_CONST', vmaddr=at, vmsize=8, maxprot=3, initprot=3, flags=0x10, _key='__DSCX_IINFO',
+                     sections=[dict(iisec, addr=at, seg='__DATA_CONST')])
+        # the shared GOT slots start zero and are bound by name, so when nothing of the image lies between they fit in
+        # this segment's zero-filled tail: one segment command fewer in a header with little room
+        if gotseg and not any(at < y and x < gotseg['vmaddr'] + gotseg['vmsize'] for x, y in rng if x != t0['vmaddr']):
+            iiseg['vmsize'] = gotseg['vmaddr'] + gotseg['vmsize'] - at; out_segs.remove(gotseg)
+        out_segs.append(iiseg)
     datakey = lambda s: s.get('_key') or ('__DATA_CONST' if s['name'] == '__DATA_DIRTY' else s['name'])
     out_segs.sort(key=lambda s: s['vmaddr'])
     # new selector refs + new strings go after the last data segment's end, in that segment (it is writable)
@@ -286,7 +292,7 @@ def rebuild(cache_path, image_path, out_path, report=False):
         str_addr = at; at += len(extra_strings)
         newsecs = []
         if extra_selrefs: newsecs.append(dict(sect='__objc_selrefs', seg=last['name'], addr=sr_addr, size=8 * len(extra_selrefs), offset=0, align=3, flags=0x10000005))
-        if extra_strings: newsecs.append(dict(sect='__dscx_methname', seg=last['name'], addr=str_addr, size=len(extra_strings), offset=0, align=0, flags=0x2))
+        # the new strings need no section of their own: only pointers reach them, and the header has no room to spare
         # a segment may have one __objc_selrefs: only add one if this segment has none
         if extra_selrefs and any(x['sect'] == '__objc_selrefs' for x in last['sections']):
             raise Fail('last data segment already has __objc_selrefs; extra selector refs need another home')

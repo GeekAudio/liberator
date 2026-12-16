@@ -162,6 +162,8 @@ def gather(tree):
     # first, because GitLab and kernel.org rate-limit file-by-file installs (HTTP 429)
     out = subprocess.run(["git", "-C", tree, "ls-files", "*firmware*.txt", "*fw_pins.sha256"], capture_output=True, text=True)
     for path in out.stdout.split():
+        if "nvidia" in path:   # NVIDIA's licence does not let NullMoth host its firmware: fetched from linux-firmware
+            continue
         for line in (git_show(tree, path) or "").splitlines():
             f = line.split()
             if len(f) >= 2 and re.fullmatch(r"[0-9a-f]{64}", f[0]):
@@ -229,7 +231,13 @@ def main(argv):
     trees = [a for i, a in enumerate(argv) if not a.startswith("--") and (i == 0 or argv[i - 1] != "--driver-tag")]
     if not trees and not tags:
         print(__doc__); return 2
-    items = [i for t in trees for i in gather(t)]
+    items = []
+    for t in trees:
+        got = gather(t)
+        if not got:   # a mistyped path or a folder that is not a checkout reads as nothing, which is not "0 missing"
+            print(f"STOP {t}: no download was found to check (is this the tree you meant, and a git checkout?)")
+            return 1
+        items += got
     items += manifests(items)
     for t in tags:
         items += driver_assets(t)

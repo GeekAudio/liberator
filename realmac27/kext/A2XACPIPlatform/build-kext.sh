@@ -23,6 +23,9 @@ mkdir -p kobj out
 xcrun clang -O1 -Wall -Iport port/confollow_selftest.c -o kobj/confollow_selftest
 kobj/confollow_selftest > kobj/confollow_selftest.log || { cat kobj/confollow_selftest.log; echo "confollow selftest FAILED"; exit 1; }
 tail -1 kobj/confollow_selftest.log
+xcrun clang -O1 -Wall -Iport port/msidest_selftest.c -o kobj/msidest_selftest
+kobj/msidest_selftest > kobj/msidest_selftest.log || { cat kobj/msidest_selftest.log; echo "msidest selftest FAILED"; exit 1; }
+tail -1 kobj/msidest_selftest.log
 "${CXX[@]}" -c port/osxnu.cpp  -o kobj/osxnu.o
 "${CXX[@]}" -c port/expert.cpp -o kobj/expert.o
 "${CXX[@]}" -c port/events.cpp -o kobj/events.o

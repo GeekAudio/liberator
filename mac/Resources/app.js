@@ -243,9 +243,9 @@ function goState() {
 
 function logLine(l) {
   const kind = l.split(" ")[0], detail = l.slice(kind.length + 1);
-  const rest = h(detail);
+  const message = operationText(detail.trimStart()), rest = esc(message);
   const cls = { STEP: "s", CHANGE: "c", OK: "k", STOP: "x", RESULT: "s" }[kind];
-  const txt = kind === "STEP" ? "== " + rest : kind === "CHANGE" ? h("will change: %@", t(detail)) : kind === "OK" ? h("ok  %@", t(detail)) : kind === "STOP" ? h("STOPPED: %@", t(detail)) : kind === "NOTE" ? "    " + rest : kind === "RESULT" ? (detail === "ok" ? h("done.") : h("stopped - nothing after the red line was changed.")) : h(l);
+  const txt = kind === "STEP" ? "== " + rest : kind === "CHANGE" ? h("will change: %@", message) : kind === "OK" ? h("ok  %@", message) : kind === "STOP" ? h("STOPPED: %@", message) : kind === "NOTE" ? "    " + rest : kind === "RESULT" ? (detail === "ok" ? h("done.") : h("stopped - nothing after the red line was changed.")) : esc(operationText(l));
   $("log").insertAdjacentHTML("beforeend", (cls ? `<span class="${cls}">${txt}</span>` : txt) + "\n");
   $("log").scrollTop = $("log").scrollHeight;
   const m = l.match(/^NOTE candidate (\S+)/);
@@ -265,7 +265,7 @@ const NM = {
         ? t("Running for %@. Still working. The last log line was %@ ago. Some steps take minutes between log lines.", duration(data.secs), duration(data.quiet))
         : t("Running for %@.", duration(data.secs));
     }
-    if (event === "ggprogress") $("ggt").textContent = t(data);
+    if (event === "ggprogress") $("ggt").textContent = operationText(data.replace(/^NOTE +/, ""));
     if (event === "ggbar") ggBar(data.pct, data.text);
     if (event === "dl") {
       if (data.state === "progress") {

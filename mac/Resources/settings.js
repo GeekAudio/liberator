@@ -54,6 +54,6 @@ function row(s,safe){
   c.append($('div','h',t(s.help)+(s.where==='bootarg'?t(' (restart needed)'):'')));
   if(s.id==='surround'&&displays.length)c.append($('div','h',t('Displays now connected: %@. Tick the framebuffer numbers that form one display.',displays.join(', '))));
   c.append($('div','msg'));return c}
-function result(r){const c=document.getElementById('s-'+r.id);if(!c)return;const m=c.querySelector('.msg');m.className='msg '+(r.ok?'ok':'bad');m.textContent=t(r.message)}
+function result(r){const c=document.getElementById('s-'+r.id);if(!c)return;const m=c.querySelector('.msg');m.className='msg '+(r.ok?'ok':'bad');m.textContent=operationText(r.message)}
 if (localization?.language.startsWith('zh')) observeChineseProse(document.body);
 post({act:'load'});

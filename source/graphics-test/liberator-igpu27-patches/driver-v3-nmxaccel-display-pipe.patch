@@ -1,0 +1,320 @@
+diff -ru a/kexts/NVRM/accel/nvrm-accel.cpp b/kexts/NVRM/accel/nvrm-accel.cpp
+--- a/kexts/NVRM/accel/nvrm-accel.cpp
++++ b/kexts/NVRM/accel/nvrm-accel.cpp
+@@ -9,6 +9,10 @@
+ // NMXAccel: this accelerator built for the AMD and Intel GPUs that NMXGPU drives (see nmx_accel_names.h)
+ #include "nmx_accel_names.h"
+ #endif
++// IOPCIDevice is marked deprecated in favour of PCIDriverKit, but a graphics accelerator (IOGraphicsAccelerator2 and its
++// display machine) can only be a kernel extension: the family's own virtual functions take an IOPCIDevice, so there is
++// nothing to move to. This one warning category is turned off for this file only.
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+ #include <IOKit/IOService.h>
+ #include <IOKit/IOLib.h>
+ #include <IOKit/pci/IOPCIDevice.h>
+@@ -52,7 +56,13 @@
+ #include <IOKit/IODeviceMemory.h>
+ #include "tahoe_fwd.h"   // macOS 26: inherited slots Apple no longer exports, forwarded through its vtables
+ #include "nvaccel_stubs.h"
++// The NVIDIA open kernel module headers mix signed and unsigned integers in their inline helpers. Kernel mode (-mkernel)
++// turns the conversion warnings on, and those headers are not ours to change, so the warnings are off for this include.
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wsign-conversion"
++#pragma clang diagnostic ignored "-Wimplicit-int-conversion"
+ #include "nvkms-kapi.h"
++#pragma clang diagnostic pop
+ #include <sys/sysctl.h>
+ #include <libkern/OSAtomic.h>
+ 
+@@ -72,7 +82,10 @@
+ // Nothing touches BAR0 until the GPU has settled: bring-up still runs for a while after start().
+ static constexpr unsigned kNvTempFirstMs     = 5000;
+ static constexpr unsigned kNvUtilIntervalMs  = 1000;
++#ifndef NMX_ACCEL
++// only the NVIDIA build samples utilization (startUtilization), so only it reads how old a sample may be
+ static constexpr uint64_t kNvUtilMaxAgeNs    = 5000000000ULL;
++#endif
+ 
+ extern "C" {   // kern/thread_call.h and kern/clock.h clash with the family headers here, so the KPIs are declared by hand
+ struct thread_call *thread_call_allocate(void (*func)(void *, void *), void *param0);
+@@ -93,7 +106,14 @@
+ #ifdef NMX_ACCEL
+ SYSCTL_INT(_debug, OID_AUTO, nmxaccel_headless, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gNvHeadless, 0,
+            "1 = AMD/Intel Metal device for apps; frames are copied to the framebuffer WindowServer draws");
++// Boot-arg nmxfb_pipe=1, the switch NMXGPU's framebuffer reads too: the framebuffer then publishes "nmx-accel-head" and
++// answers nvScanoutInfo, and this accelerator gives it a display pipe, so WindowServer composites on this GPU and the
++// pipe copies each frame into the framebuffer. Off (the default), this accelerator is a Metal device for apps only.
++static int gNmxPipe = 0;
++#define NMX_PIPE_HEAD_KEY "nmx-accel-head"
++#define NV_ARM_SYSCTL "debug.nmxaccelfb"
+ #else
++#define NV_ARM_SYSCTL "debug.nvaccelfb"
+ SYSCTL_INT(_debug, OID_AUTO, nvaccel_headless, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gNvHeadless, 0,
+            "1 = no NVIDIA display: Metal device for apps only, WindowServer on the GPU that owns the display");
+ #endif
+@@ -301,12 +321,29 @@
+     unsigned fFBRegistered = 0;
+     IOLock *fRegLock = nullptr;
+     OSObject *fMetalPlugin = nullptr;
++    // the PCI device a registry entry sits under (a framebuffer's GPU), or nullptr
++    static IORegistryEntry *pciAbove(IORegistryEntry *e) {
++        for (int up = 0; e && up < 8 && !e->metaCast("IOPCIDevice"); up++) e = e->getParentEntry(gIOServicePlane);
++        return (e && e->metaCast("IOPCIDevice")) ? e : nullptr;
++    }
+     static bool fbPublished(void *target, void *ref, IOService *newService, IONotifier *note) {
+         (void)ref; (void)note;
+         NVAccel *me = (NVAccel *)target;
+         if (!me || !newService) return true;
+         unsigned idx = 0;
++#ifdef NMX_ACCEL
++        // Only a framebuffer of this accelerator's own GPU that asked for a pipe is a head here. Without "nmx-accel-head"
++        // it is NMXGPU's framebuffer in its other modes: software-composited, or a hybrid laptop's panel that belongs to
++        // the NVIDIA accelerator's head 4. Either way it is left alone.
++        OSNumber *num = OSDynamicCast(OSNumber, newService->getProperty(NMX_PIPE_HEAD_KEY));
++        if (!num || pciAbove(newService) != me->fPCI) {
++            ALOG("%s published without a display-pipe head on this GPU (%s) -- not a head of this accelerator",
++                 newService->getName(), num ? "another GPU's" : "no " NMX_PIPE_HEAD_KEY);
++            return true;
++        }
++#else
+         OSNumber *num = OSDynamicCast(OSNumber, newService->getProperty("IOFBDependentIndex"));
++#endif
+         if (num) idx = num->unsigned32BitValue();
+         const char *what = "kept";
+         if (idx >= kNvMaxFB) what = "OUT OF RANGE -- this head will get no pipe";
+@@ -333,10 +370,10 @@
+         unsigned before = me->fDM ? me->fDM->getFramebufferCount() : 0xFFFFFFFFu;
+         ALOG("%s published -- display machine framebuffer count = %u (index %u %s)", newService->getName(), before, idx, what);
+         if (gNvAccelArmed)
+-            ALOG("  index %u published AFTER the arm: it gets a pipe only when debug.nvaccelfb=3 is written again, "
++            ALOG("  index %u published AFTER the arm: it gets a pipe only when " NV_ARM_SYSCTL "=3 is written again, "
+                  "and WindowServer composites it only after a WindowServer restart", idx);
+         else
+-            ALOG("  to register it:  sudo sysctl -w debug.nvaccelfb=1   (2 = re-run the family's own sweep)");
++            ALOG("  to register it:  sudo sysctl -w " NV_ARM_SYSCTL "=1   (2 = re-run the family's own sweep)");
+         return true;
+     }
+     // Headless GPU (laptops whose panel and outputs are all on the Intel or AMD GPU: issues #76, #106). NVKMS finds no
+@@ -374,14 +411,26 @@
+         return seen && none;
+     }
+     // the first framebuffer that is not one of this driver's heads; *other is set when it sits on another vendor's GPU
+-    static void headlessDisplayOwner(char *owner, size_t len, bool *other) {
++    // (NMXAccel: on another GPU than 'own', this accelerator's PCI device)
++    static void headlessDisplayOwner(char *owner, size_t len, bool *other, IORegistryEntry *own) {
+         *other = false;
+         OSIterator *it = getMatchingServices(serviceMatching("IOFramebuffer"));
+         if (!it) return;
+         while (OSObject *o = it->getNextObject()) {
+             IOService *s = OSDynamicCast(IOService, o);
+             if (!s || s->metaCast("NVRMNVDAFramebuffer")) continue;
++#ifdef NMX_ACCEL
++            // AMD and Intel are both vendors here, so the vendor cannot tell this GPU's framebuffers from another GPU's:
++            // the PCI device does. NMXGPU's framebuffer (and the firmware's, before NMXGPU took over) on this accelerator's
++            // own GPU is not another GPU showing the desktop.
++            IORegistryEntry *at = pciAbove(s->getProvider());
++            if (!at || at == own) continue;
+             strlcpy(owner, s->getMetaClass()->getClassName(), len);
++            *other = true;
++            break;
++#else
++            (void)own;
++            strlcpy(owner, s->getMetaClass()->getClassName(), len);
+             // the Intel panel driver publishes as a head of this accelerator, so it is not another GPU's desktop here
+             if (s->metaCast("NMIntelFB")) break;
+             IORegistryEntry *e = s->getProvider();
+@@ -392,6 +441,7 @@
+                 *other = (uint16_t)(b[0] | (b[1] << 8)) != 0x10de;
+             }
+             break;
++#endif
+         }
+         it->release();
+     }
+@@ -419,7 +469,7 @@
+             // name the GPU that owns the display, so a log says which driver WindowServer is on
+             char owner[64] = "none found";
+             bool other = false;
+-            headlessDisplayOwner(owner, sizeof owner, &other);
++            headlessDisplayOwner(owner, sizeof owner, &other, me->fPCI);
+             const bool early = other && headlessNoDisplayHere();
+             if (!early && me->fHeadlessWaited < kHeadlessDeadlineSec) {
+                 uint64_t when = 0;
+@@ -742,36 +792,56 @@
+             ALOG("multi-head: up to %u heads, registration lock %p%s", kNvMaxFB, fRegLock,
+                  fRegLock ? "" : " -- NULL: two sysctl writers could interleave a registration");
+ #ifdef NMX_ACCEL
+-            // AMD/Intel: the Metal device is for apps; WindowServer draws into NMXGPU's framebuffer, and the plugin copies
+-            // finished frames into the IOSurfaces it reads (the headless path NVIDIA laptops use)
++            { int pipe = 0; gNmxPipe = (PE_parse_boot_argn("nmxfb_pipe", &pipe, sizeof pipe) && pipe == 1) ? 1 : 0; }
+             nvaccelInstallSysctl();
+-            gNvHeadless = 1;
+-            setProperty("NMXAccelHeadless", kOSBooleanTrue);
+-            ALOG("AMD/Intel accelerator up: Metal device for apps, frames copied to the framebuffer WindowServer draws");
+             OSDictionary *fbm = nullptr;
++            static const char *const kFbClass = "NMXGPUFB";
++            if (gNmxPipe) {
++                // AMD/Intel with a display pipe: WindowServer composites on this GPU and the pipe copies each frame into
++                // NMXGPU's framebuffer (head 0), the way the NVIDIA build copies into another GPU's panel. Not headless:
++                // the Metal plugin gives WindowServer this device once the pipe is armed.
++                fbm = serviceMatching(kFbClass);
++                ALOG("AMD/Intel accelerator up with nmxfb_pipe=1: NMXGPU's framebuffer gets a display pipe when it publishes");
++            } else {
++                // AMD/Intel without a pipe: the Metal device is for apps; WindowServer draws into NMXGPU's framebuffer in
++                // software, and the plugin copies finished frames into the IOSurfaces it reads (the headless path NVIDIA
++                // laptops use)
++                gNvHeadless = 1;
++                setProperty("NMXAccelHeadless", kOSBooleanTrue);
++                ALOG("AMD/Intel accelerator up: Metal device for apps, frames copied to the framebuffer WindowServer draws");
++            }
+ #else
++            static const char *const kFbClass = "NVRMFramebuffer";
+             OSDictionary *fbm = serviceMatching("NVRMNVDAFramebuffer");
+ #endif
+             if (fbm) {
+                 fFBNote = addMatchingNotification(gIOFirstPublishNotification, fbm, &NVAccel::fbPublished, this, nullptr, 0);
+                 fbm->release();
+-                ALOG("watching for NVRMFramebuffer to publish -> notifier %p", fFBNote);
++                ALOG("watching for %s to publish -> notifier %p", kFbClass, fFBNote);
++#ifndef NMX_ACCEL
+                 // a laptop whose built-in panel is on the Intel GPU: NMIntelFB publishes as head 4 of this accelerator
+                 if (OSDictionary *im = serviceMatching("NMIntelFB")) {
+                     fIntelNote = addMatchingNotification(gIOFirstPublishNotification, im, &NVAccel::fbPublished, this, nullptr, 0);
+                     im->release();
+                     ALOG("watching for an Intel built-in panel (NMIntelFB) -> notifier %p", fIntelNote);
+                 }
++                // the NMX build registered its controls above, before deciding whether to watch at all
+                 nvaccelInstallSysctl();
++#endif
+                 if (getProperty("MetalPluginName")) {
+                     OSObject *mp = getProperty("MetalPluginName"); if (mp) mp->retain();
+                     fMetalPlugin = mp;
+                     removeProperty("MetalPluginName");
+                     ALOG("MetalPluginName withheld -- nothing will load the Metal plugin until "
+-                         "`sysctl -w debug.nvaccelfb=1` puts it back, and a reboot takes it away again");
++                         "`sysctl -w " NV_ARM_SYSCTL "=1` puts it back, and a reboot takes it away again");
+                     armHeadlessCheck();
+                 }
+-            } else ALOG("serviceMatching(NVRMFramebuffer) returned NULL -- cannot watch for the framebuffer");
++            }
++#ifdef NMX_ACCEL
++            else if (gNmxPipe) ALOG("serviceMatching(%s) returned NULL -- cannot watch for the framebuffer", kFbClass);
++#else
++            else ALOG("serviceMatching(%s) returned NULL -- cannot watch for the framebuffer", kFbClass);
++#endif
+         }
+         return r;
+     }
+@@ -1430,6 +1500,28 @@
+ SYSCTL_UINT(_debug, OID_AUTO, nvaccel_heads_piped, CTLFLAG_RD | CTLFLAG_LOCKED, &gNvHeadsPiped, 0,
+             "bit i = head i has a display pipe that drives ITS OWN framebuffer (pipe+0x98 read back)");
+ static_assert(kNvMaxFB == 5, "kNvMaxFB changed: add debug.nvaccel_iop_ok_h<i> for every new head");
++#ifdef NMX_ACCEL
++// NMXAccel's display-pipe controls. The NVIDIA accelerator can be loaded beside this one (a PC with both) and owns the
++// debug.nvaccel* names, so the same handlers and counters are published here under debug.nmxaccel*. Heads 0-3 are
++// NMXGPU's outputs (nmx-accel-head); there is no head 4 on this accelerator.
++SYSCTL_PROC(_debug, OID_AUTO, nmxaccelfb, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN,
++            NULL, 0, nvaccelfb_sysctl, "I",
++            "give NMXGPU's framebuffer a display pipe on this accelerator (1 = found_framebuffer, 3 = scanout, 4 = aperture)");
++SYSCTL_PROC(_debug, OID_AUTO, nmxaccel_iop, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN,
++            NULL, 0, nvacceliop_sysctl, "I",
++            "1 = publish IOAccelDisplayPipeCapabilities and perform display-pipe transactions, 0 = behave as the base class");
++NVACCEL_CNT(nmxaccel_iop_ok,          gCntIopOk,          "display-pipe transactions copied to NMXGPU's framebuffer");
++NVACCEL_CNT(nmxaccel_iop_fail,        gCntIopFail,        "display-pipe transactions that could not be copied");
++NVACCEL_CNT(nmxaccel_iop_ok_h0,       gCntIopOkHead[0],   "frames copied to head 0 (NMXGPU's first output)");
++SYSCTL_UINT(_debug, OID_AUTO, nmxaccel_heads_published, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gNvHeadsPublished, 0,
++            "bit i = NMXGPU's framebuffer for head i has published to the accelerator");
++SYSCTL_UINT(_debug, OID_AUTO, nmxaccel_heads_registered, CTLFLAG_RD | CTLFLAG_LOCKED, &gNvHeadsRegistered, 0,
++            "bit i = head i's framebuffer was handed to the display machine (found_framebuffer)");
++SYSCTL_UINT(_debug, OID_AUTO, nmxaccel_heads_piped, CTLFLAG_RD | CTLFLAG_LOCKED, &gNvHeadsPiped, 0,
++            "bit i = head i has a display pipe that drives its own framebuffer");
++SYSCTL_INT(_debug, OID_AUTO, nmxaccel_pipe, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gNmxPipe, 0,
++           "1 = started with nmxfb_pipe=1: NMXGPU's framebuffer gets a display pipe on this accelerator");
++#endif
+ NVACCEL_CNT(nvaccel_iop_fail,         gCntIopFail,        "K3: transactions refused (see the capped iop: log lines)");
+ NVACCEL_CNT(nvaccel_iop_empty,        gCntIopEmpty,       "K3: transactions with no plane (gamma/options only)");
+ NVACCEL_CNT(nvaccel_iop_src_res,      gCntIopSrcRes,      "K3: frames sourced from our VRAM resource");
+@@ -1557,9 +1649,17 @@
+ {
+     if (gSysctlInstalled) return;
+ #ifdef NMX_ACCEL
+-    // only this one: the NVIDIA accelerator may be loaded too, and owns the debug.nvaccel* names
++    // only debug.nmxaccel* names: the NVIDIA accelerator may be loaded too, and owns the debug.nvaccel* names
+     sysctl_register_oid(&sysctl__debug_nmxaccel_headless);
++    sysctl_register_oid(&sysctl__debug_nmxaccel_pipe);
++    sysctl_register_oid(&sysctl__debug_nmxaccelfb);
++    sysctl_register_oid(&sysctl__debug_nmxaccel_iop);
++    sysctl_register_oid(&sysctl__debug_nmxaccel_iop_ok);        sysctl_register_oid(&sysctl__debug_nmxaccel_iop_fail);
++    sysctl_register_oid(&sysctl__debug_nmxaccel_iop_ok_h0);
++    sysctl_register_oid(&sysctl__debug_nmxaccel_heads_published); sysctl_register_oid(&sysctl__debug_nmxaccel_heads_registered);
++    sysctl_register_oid(&sysctl__debug_nmxaccel_heads_piped);
+     gSysctlInstalled = true;
++    ALOG("sysctl debug.nmxaccelfb and debug.nmxaccel_iop installed (pipe %s)", gNmxPipe ? "on" : "off: nmxfb_pipe=1 absent");
+ #else
+     sysctl_register_oid(&sysctl__debug_nvaccelfb);
+     sysctl_register_oid(&sysctl__debug_nvaccel_headless);
+@@ -2318,7 +2418,7 @@
+     return false;
+ }
+ 
+-static unsigned nvVaAllocLogged, nvVaMapLogged;
++static unsigned nvVaAllocLogged;
+ 
+ static unsigned long long nvAccelGpuVaAlloc(IOAccelMemoryMap *map,
+                                             unsigned long long len, unsigned long long align)
+diff -ru a/plugin/NVMTLDevice.m b/plugin/NVMTLDevice.m
+--- a/plugin/NVMTLDevice.m
++++ b/plugin/NVMTLDevice.m
+@@ -178,12 +178,27 @@
+     if (!made) { if (nvmtl_vk_queue_create(&q)) { nvlog("device queue FAILED"); return NULL; } made = 1; }
+     return &q;
+ }
++// The accelerator's arm control: debug.nvaccelfb on the NVIDIA accelerator, debug.nmxaccelfb on the AMD/Intel one (the two
++// can be loaded side by side, so they do not share a name).
++static const char *nvmtl_arm_sysctl(void)
++{
++    return nvmtl_vk_vendor() == 0x10de ? "debug.nvaccelfb" : "debug.nmxaccelfb";
++}
+ static bool nvmtl_accel_armed(void)
+ {
+     int v = 0; size_t n = sizeof v;
+-    if (sysctlbyname("debug.nvaccelfb", &v, &n, NULL, 0) != 0) return false;
++    if (sysctlbyname(nvmtl_arm_sysctl(), &v, &n, NULL, 0) != 0) return false;
+     return v != 0;
+ }
++// AMD/Intel: WindowServer may composite on this GPU only when NMXAccel gives NMXGPU's framebuffer a display pipe (it was
++// started with nmxfb_pipe=1, so it is not headless) and that pipe is armed. Otherwise WindowServer draws into the
++// framebuffer in software, as before, and this device is for apps. A control that does not answer counts as not armed.
++static bool nvmtl_nmx_pipe_armed(void)
++{
++    int hl = 1; size_t n = sizeof hl;
++    if (sysctlbyname("debug.nmxaccel_headless", &hl, &n, NULL, 0) != 0 || hl) return false;
++    return nvmtl_accel_armed();
++}
+ #include <dlfcn.h>
+ #include <libgen.h>
+ // The video libraries tile and untile frames in the Blackwell (GB20x) layout. Earlier GPUs' NVDEC/NVENC use the classic
+@@ -588,9 +603,11 @@
+     // on the GPU that owns the display, as on Apple's two-GPU Macs. The list below cannot express this: "*" matches
+     // WindowServer before its "!WindowServer" line is reached.
+     { int hv = 0; size_t hn = sizeof hv;
+-      if (!strcmp(me, "WindowServer") && (nvmtl_vk_vendor() != 0x10de ||
+-                                          (sysctlbyname("debug.nvaccel_headless", &hv, &hn, NULL, 0) == 0 && hv))) {
+-          nvlog("  headless GPU: no device for WindowServer (it composites on the GPU that owns the display)"); return false; } }
++      const bool nv = nvmtl_vk_vendor() == 0x10de;
++      if (!strcmp(me, "WindowServer") && (nv ? (sysctlbyname("debug.nvaccel_headless", &hv, &hn, NULL, 0) == 0 && hv)
++                                             : !nvmtl_nmx_pipe_armed())) {
++          nvlog("  %s: no device for WindowServer (it composites on the GPU that owns the display)",
++                nv ? "headless GPU" : "AMD/Intel GPU without an armed display pipe"); return false; } }
+     if (getenv("NVMTL_ENABLE")) return true;
+     if (!strcmp(me, "mtlprobe") || !strcmp(me, "nvmtltest") || !strcmp(me, "nvmtlrender")) return true;
+     FILE *f = fopen("/Library/GPUBundles/nvmtl-allow.txt", "r");
+@@ -606,7 +623,7 @@
+         if (*p == '!') { armedOnly = true; p++; while (*p == ' ' || *p == '\t') p++; }
+         if (strcmp(p, "*") && strcmp(p, me)) continue;
+         if (armedOnly && !nvmtl_accel_armed()) {
+-            nvlog("  '%s' is armed-only and debug.nvaccelfb reads 0 -- no device (arm it with sysctl -w debug.nvaccelfb=1)", me);
++            nvlog("  '%s' is armed-only and %s reads 0 -- no device (arm it with sysctl -w %s=1)", me, nvmtl_arm_sysctl(), nvmtl_arm_sysctl());
+             break;
+         }
+         ok = true; break;

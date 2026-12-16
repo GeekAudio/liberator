@@ -200,3 +200,24 @@ legacynv_ids() {
     END { flush() }'
 }
 # <<< common.sh legacynv
+# >>> common.sh keplernv
+# keplernv_pick <NVIDIA device ids, four hex digits each...>: prints "kepler" when Apple's own Kepler driver may have this
+# machine's NVIDIA graphics, or "no: <why>". Kepler is device id 0fc0-103f, 1180-11ff or 1280-12bf: in the PCI ID
+# Repository's list (upstream/Hardware-Sniffer/Scripts/datasets/pci.ids) every display id in those ranges is a GK chip
+# and no other chip is, and the GK ids outside them are HDMI audio functions and engineering samples. Apple's driver
+# matches every NVIDIA display device, so a newer card (1340 and up) beside it keeps its own route and the Kepler one is
+# not taken. Older ids (Fermi and before) are not Kepler and count neither way.
+keplernv_pick() {
+  local id n kp="" nw=""
+  for id in "$@"; do
+    printf '%s' "$id" | grep -Eq '^[0-9A-Fa-f]{4}$' || continue
+    n=$((16#$id))
+    if { [ "$n" -ge $((16#0fc0)) ] && [ "$n" -le $((16#103f)) ]; } || { [ "$n" -ge $((16#1180)) ] && [ "$n" -le $((16#11ff)) ]; } \
+       || { [ "$n" -ge $((16#1280)) ] && [ "$n" -le $((16#12bf)) ]; }; then kp=${kp:-$id}
+    elif [ "$n" -ge $((16#1340)) ]; then nw=${nw:-$id}; fi
+  done
+  if [ -z "$kp" ]; then echo "no: no Kepler card"
+  elif [ -n "$nw" ]; then echo "no: the newer NVIDIA card $nw is in this machine too and keeps its own route (Apple's Kepler driver would take every NVIDIA card)"
+  else echo kepler; fi
+}
+# <<< common.sh keplernv

@@ -559,6 +559,9 @@ def make(config, kexts, out):
         with open(plist27) as fh:
             p27 = json.load(fh)
         manifest["patches_27"] = [r["mark"] for r in p27["carried"]]
+        # The patches this checker looked at and ruled out, with the reason. Golden Gate must not treat one of these as
+        # an unknown patch: it is a decision of ours, and on an AMD processor an unknown patch stops the staging.
+        manifest["patches_27_left"] = [{"mark": r["mark"], "why": r.get("why", "")} for r in p27.get("left", []) if r.get("mark")]
         manifest["patches_27_own"] = p27["own"]
         manifest["patches_27_kernel_sha256"] = p27["kernel_27_sha256"]
     nv = cfg["NVRAM"]["Add"].get("7C436110-AB2A-4BBB-A880-FE41995C9F82", {})

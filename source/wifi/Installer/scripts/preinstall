@@ -1,0 +1,12 @@
+#!/bin/bash
+#
+# preinstall
+# RTW89 for macOS
+#
+# Stops a running rtw89d before its files are replaced.
+#
+# Copyright (c) 2026 NullMoth Systems. All rights reserved.
+# SPDX-License-Identifier: BSD-3-Clause
+#
+/bin/launchctl bootout system/com.nullmoth.rtw89d 2>/dev/null
+exit 0

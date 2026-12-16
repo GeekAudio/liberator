@@ -1,6 +1,6 @@
 # Engine drift: repo source/interp vs the shipped copy (12-02)
 
-Compared `source/interp` on branch b8/lib-cover against `~/Work/apple/b8/ref/b7-guestenv-1202/candidate/interp` (the mini copy). Read-only; nothing here was built or run.
+Compared `source/interp` on branch b8/lib-cover against `work/b8/ref/b7-guestenv-1202/candidate/interp` (the mini copy). Read-only; nothing here was built or run.
 
 ## Result
 
@@ -103,7 +103,7 @@ Comments (`/* */`, `//`) and whitespace were removed from both sides, the remain
 
 ## Engine sync series (offline) — patches, tests, and every real hunk
 
-Patches: `~/Work/apple/b8/patches/engine-sync/NN-*.patch`, each against `source/interp` of this repo with the earlier ones applied
+Patches: `work/b8/patches/engine-sync/NN-*.patch`, each against `source/interp` of this repo with the earlier ones applied
 (`git apply --check` passes in order; run by `test_engine_sync.py` and `syntax-check.sh`).
 
 | patch | what | tested by |
@@ -121,9 +121,9 @@ Patches: `~/Work/apple/b8/patches/engine-sync/NN-*.patch`, each against `source/
 Syntax-only compile for the mini (one command; works on a temp copy, applies the series, regenerates the three generated inputs, compiles all 27 sources of
 `mkhost-mac3.sh` with the build's flags for the lab and the ship flavour; exit 0 means clean):
 
-`bash ~/Work/apple/b8/patches/engine-sync/syntax-check.sh <b8/lib-cover checkout>`
+`bash work/b8/patches/engine-sync/syntax-check.sh <b8/lib-cover checkout>`
 
-Run on the laptop only as a dry run (it compiles nothing heavy): 54 compiles, 0 failed. Host arms: `python3 ~/Work/apple/b8/patches/engine-sync/test_engine_sync.py <checkout>` (all ok).
+Run on the laptop only as a dry run (it compiles nothing heavy): 54 compiles, 0 failed. Host arms: `python3 work/b8/patches/engine-sync/test_engine_sync.py <checkout>` (all ok).
 
 Counting: the stricter comparison used for this table (marker glyphs, comment text and string-leading spaces ignored) finds 66 real hunks, not 82: the other 16 were string labels in
 `audit_abi.c`, `gss_abi.c`, `ls_gate.c`, `ws_quartz.c` and `kreq_auxkc.c` that only differ by a marker glyph. Of the 66: 34 ported, 8 skipped, 24 debug-only (not ported).

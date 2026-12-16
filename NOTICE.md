@@ -238,8 +238,49 @@ The license covers 1401's software and nothing else. The names **NullMoth** and 
 - A modified version must drop them: replace or delete `p1401/moth-mark.jpg` (or render with `mark=b""`), take the
   NullMoth names off the pages it generates, and never present itself as NullMoth's.
 
+## Carried in the macOS 27 kit: the RDNA4 driver for Radeon RX 9000 cards
+
+The kit's `driver_rdna4` package carries the files of two community releases (0.1.3 and 0.1.4) as published, with its own
+licence files beside it (`driver_rdna4/LICENSES`, including its list of third-party parts). One thing is not as
+published: the Metal driver bundle is release 0.1.3's, holding release 0.1.4's macOS 27 executable, and is sealed again
+with an ad hoc signature. The start-up driver `Navi48Bringup27.kext` is release 0.1.4's as published. The bundled Python
+is carried without its links, which the installer makes again. NullMoth wrote the installer around the driver, not the driver.
+
+| Part | From | License |
+|---|---|---|
+| Kernel drivers (Navi48Bringup27, RDNA4FB, Navi48Accel), Metal driver, video decoder plug-in, translate service | The RDNA4 macOS driver contributors: github.com/ekremx25/9070XT-9060XT-Hackintosh-macOS (0.1.3) and github.com/ekremx25/9070XT-Hackintosh-macOS27 (0.1.4) | MIT; RDNA4FB is BSD-3-Clause (Sunneva N. Mariu) |
+| Mesa RADV inside the Metal driver | The Mesa authors | MIT and Mesa's per-file licences |
+| Shader translator (`libn48xlate.dylib`) | metal2vulkan (Anees Iqbal, github.com/steelbrain/metal2vulkan), with NullMoth's and that project's changes. Source: the repositories named in the first row, at releases 0.1.3 and 0.1.4. | LGPL-3.0-or-later. The library is a separate file in the Metal bundle (`Contents/Resources/libn48xlate.dylib`), so a build of your own can replace it; the bundle then needs sealing again (`codesign --force --sign -`). The licence texts are in `driver_rdna4/LICENSES`. |
+| AMD GPU firmware inside Navi48Bringup27 | AMD, from linux-firmware | AMD's redistributable firmware licence (`LICENSE.amdgpu`: binary form only, no reverse engineering, notice kept). Its text is in `driver_rdna4/LICENSES`. |
+| Python runtime (CPython 3.12.16), spirv-val | python-build-standalone; Khronos SPIRV-Tools | PSF License 2.0; Apache-2.0 |
+
+## Carried in the macOS 27 kit: the ArcXe driver for Intel Arc A-series cards
+
+The kit's `driver_arcxe` package carries the ArcXe release unmodified, with its own licence and notice files beside it
+(`driver_arcxe/LICENSES`). NullMoth wrote the installer around it, not the driver.
+
+| Part | From | License |
+|---|---|---|
+| Kernel drivers (ArcXe 0.30.0, ArcXeFB 0.11.0), Metal driver (0.13.0) | The ArcXe contributors: github.com/ctytech/arcxe, release v0.30.0; the kernel driver follows Linux's xe and i915 drivers (Intel, MIT) | MIT |
+| Mesa ANV inside the Metal driver | The Mesa authors, tag mesa-26.3.0-rc3, with the ArcXe patch `anv/anv-macos.patch` | MIT and Mesa's per-file licences (`LICENSES/Mesa-license.rst`) |
+| Shader translator (`libnvmtl_translate.dylib`) inside the Metal driver | metal2vulkan (Anees Iqbal, github.com/steelbrain/metal2vulkan), with NullMoth's and ArcXe's changes. Source: the `translator/` folder of github.com/ctytech/arcxe at tag v0.30.0, a copy of `translator/` of github.com/nullmoth/nvidia-macos-driver at commit 7412cdde81447f78da0ebb64216dc258d8beaedb with the changes marked in the source | LGPL-3.0-or-later. The library is a separate file in the Metal bundle (`Contents/Resources/libnvmtl_translate.dylib`), so a build of your own can replace it; the bundle then needs sealing again (`codesign --force --sign -`). The texts are `LICENSES/translator-LGPL-3.0.txt` and `translator-GPL-3.0.txt`. |
+| FFmpeg 8.0 (libavcodec, libavutil) inside the video bundle (carried switched off) | The FFmpeg authors, https://ffmpeg.org/releases/ffmpeg-8.0.tar.xz, unchanged | LGPL-2.1-or-later. Linked statically into `ArcXeVideo.bundle/Contents/MacOS/ArcXeVideo`; the bundle's licence folder lists the configuration it was built with. The bundle's own source (`video/` and `build/build_vt.sh` of github.com/ctytech/arcxe at tag v0.30.0, MIT) builds it again with another copy of the two libraries. |
+| Rust crates compiled into the translator | Their authors | MIT, Apache-2.0, Unicode-3.0 and Unlicense; the texts are in the Metal bundle's `Contents/Resources/licenses` |
+| Intel Media Driver (AV1 encoder rate control was written from it; no code of it is included) | Intel, github.com/intel/media-driver, commit f9d95d50 | MIT (`LICENSES/intel-media-driver-LICENSE.md`) |
+| GuC firmware `dg2_guc_70.bin` (GuC 70.53.0), carried unmodified | Intel, from linux-firmware tag 20261019 | Intel's redistributable firmware licence (`LICENSE.i915`: binary form without modification, no reverse engineering, notice kept). Its text is `LICENSES/Intel-firmware-LICENSE.i915.txt`. |
+
 ## Apple
 
 1401 contains no Apple software and serves none. macOS downloads from Apple's servers directly onto the user's own
 machine. 1401 ships no decryption keys and circumvents no Apple access control. The macOS license terms are
 between the user and Apple, and 1401's README says so plainly.
+
+## Source added with Beta 12 (`source/`)
+
+| Where | What it stands on | Licence |
+|---|---|---|
+| `source/wifi/` | Realtek's rtw89 driver from Linux (`source/wifi/Linux/`), FreeBSD's LinuxKPI | each file's own header; the list is in `source/wifi/NOTICE.md` |
+| `source/wifi/Firmware/` | Realtek firmware files, unchanged | Realtek's redistribution licence, as in linux-firmware |
+| `source/graphics-test/` | Linux DRM drivers through FreeBSD's drm-kmod and LinuxKPI, Mesa, libdrm, fetched at pinned revisions by its scripts | the list, with every author and commit read, is in `source/graphics-test/THIRD_PARTY.md` and `source/graphics-test/licenses/` |
+| `source/nvidia/` | NVIDIA's open kernel modules, Mesa (NVK), LLVM and the other projects named in `source/nvidia/NOTICE`, fetched at pinned revisions by its build scripts | each as listed in `source/nvidia/NOTICE` and `source/nvidia/licenses/` |
+| `source/platform-kexts/`, `source/ioapic/`, `source/loader/`, `source/helpers/` | NullMoth's own | this repository's licence |

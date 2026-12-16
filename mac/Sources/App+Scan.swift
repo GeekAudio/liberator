@@ -36,7 +36,7 @@ extension App {
         func r(_ lo: Int, _ hi: Int) -> Bool { d >= lo && d <= hi }
         switch vendor {
         case "1002": return r(0x6780, 0x67BF) || r(0x6800, 0x683F) || r(0x6600, 0x666F) || r(0x6920, 0x693F) || r(0x7300, 0x730F) ? "amdgcn" : ""
-        case "10DE": return r(0x0FC0, 0x103F) || r(0x1180, 0x11FF) || r(0x1280, 0x12FF) ? "kepler" : r(0x1340, 0x1D7F) ? "legacyrm" : ""
+        case "10DE": return r(0x0FC0, 0x103F) || r(0x1180, 0x11FF) || r(0x1280, 0x12BF) ? "kepler" : r(0x1340, 0x1D7F) ? "legacyrm" : ""
         case "8086": return intelLegacyIds.contains(device) ? "inteligpu" : ""
         default: return ""
         }

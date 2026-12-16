@@ -19,6 +19,10 @@ SETTLE_SECS=2                                         # let WindowServer finish 
 
 say() { echo "$(date '+%F %T') lw-gate: $*" >> "$LOG"; }
 start_loginwindow() { exec "$LW" "$@"; }
+# An RX 9000 card's Metal driver serves only a process that carries N48M_ALLOW=1. The card's installer leaves this
+# marker; the login window and everything launchd starts after it then get the variable. The line above stays as it
+# is: the community RDNA4 package looks for it by its exact text.
+if [ -e /Library/NullMoth/rdna4 ]; then export N48M_ALLOW=1; /bin/launchctl setenv N48M_ALLOW 1 2>/dev/null || true; fi
 
 wait_for_windowserver() {
   local i pid=""

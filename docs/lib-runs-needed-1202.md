@@ -4,7 +4,7 @@ Every run below needs the Mac Pro, the test PC, a VM or other hardware, so it is
 
 ## SESSION A: one Mac Pro 27 session with the synced engine (covers R8, R1, R2, R3, R4, R16, R17 and part of R5)
 
-Before the session (offline, lead): apply `~/Work/apple/b8/patches/engine-sync/01..09` to b8/lib-cover and run `syntax-check.sh` on the mini (done on e433b48: 54 compiles, 0 failed); build the engine on the a build host; build the kit with it; owner gives the restart go (R8 needs it). Nothing here was run; the checks below are what each row's pass needs, written from the mechanisms, not from a run.
+Before the session (offline, lead): apply `work/b8/patches/engine-sync/01..09` to b8/lib-cover and run `syntax-check.sh` on the mini (done on e433b48: 54 compiles, 0 failed); build the engine on the a build host; build the kit with it; owner gives the restart go (R8 needs it). Nothing here was run; the checks below are what each row's pass needs, written from the mechanisms, not from a run.
 
 1. Install: put the engine-synced kit on the Mac Pro (`install-system.sh`), then restart into 27 (owner's go, from Tahoe use `bless --nextonly`, per the Mac Pro rule). Pass: desktop reached, `install-system.sh verify` clean.
 2. R8 sweep right after boot: `wins.js` per pid, `log stats` 10 min, Broadcom Wi-Fi interface. Pass: 14 Catalyst windows; runningboardd/launchd/logd each under 50 messages/s; the Wi-Fi interface is listed.

@@ -96,8 +96,11 @@ class AppleCodeScan(unittest.TestCase):
         self.assertIn("Kexts/AppleRTC.kext/Contents/MacOS/AppleRTC", paths)
         self.assertIn("system/driverkit/dyld_shared_cache_x86_64", paths)
         self.assertIn("driver/payload/usr/libexec/auxkcload", paths)
-        deltas = [p for p in paths if p.endswith(".delta")]
-        self.assertEqual(len(deltas), 6)
+        # Its six patch files are each in OWN_DELTAS, with what they hold, so none is a hit; without that list all
+        # six are named. (This arm asked for six hits and had never run: it is skipped without the kit.)
+        self.assertEqual([p for p in paths if p.endswith(".delta")], [])
+        named = [h["path"] for h in v3_kit.apple_code_scan(kit, own_deltas={}) if h["path"].endswith(".delta")]
+        self.assertEqual(len(named), 6, named)
         # our own machine tables name Apple's machines "Apple Inc.": that alone is not Apple's code
         self.assertFalse([p for p in paths if "NMXGPU" in p])
         with contextlib.redirect_stdout(io.StringIO()):

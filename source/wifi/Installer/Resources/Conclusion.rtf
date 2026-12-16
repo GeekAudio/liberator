@@ -1,0 +1,4 @@
+{\rtf1\ansi\ansicpg1252\cocoartf2580
+{\fonttbl\f0\fswiss\fcharset0 Helvetica;}
+\f0\fs26 \b Next steps\b0\par\par 1. Copy RTW89Bridge.kext and RTW89Legacy.kext from /Library/Application Support/RTW89/Kexts to the Kexts folder of your OpenCore EFI.\par 2. Add both to config.plist under Kernel > Add, after IOSkywalkFamily and IO80211FamilyLegacy, as described in the README.\par 3. Restart. Your Wi-Fi networks appear in the Wi-Fi menu.\par\par To remove the driver later, run: sudo "/Library/Application Support/RTW89/uninstall.sh"\par\par The daemon log is /var/log/rtw89d.log. No support is provided; see the README.
+}

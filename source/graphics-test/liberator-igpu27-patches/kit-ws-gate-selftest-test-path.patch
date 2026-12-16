@@ -1,0 +1,23 @@
+diff -ru a/tests/ws-gate.selftest.sh b/tests/ws-gate.selftest.sh
+--- a/tests/ws-gate.selftest.sh
++++ b/tests/ws-gate.selftest.sh
+@@ -148,6 +148,19 @@
+   rm -f "$MARK" "$t/apoll"; : > "$LOG"; ACC_AT=0; wsgate_main; LOGTXT=$(cat "$LOG")
+   check "apple path: no accelerator within the bound is said, marked, and the window server is still started" \
+     'has "timed out: no accelerator" && has "exec WindowServer" && ! has "sysctl " && grep -q "^software .*no-apple-accelerator" "$MARK"'
++  # a PC on its built-in AMD/Intel graphics: the gate waits for NMXGPU's framebuffer and arms nothing of NVIDIA's
++  echo test > "$GFXPATH"
++  nmx_fb() { local n; n=$(cat "$t/npoll" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$t/npoll"; [ "$NFB_AT" -gt 0 ] && [ "$n" -ge "$NFB_AT" ] && echo '+-o NMXGPUFB  <class NMXGPUFB, id 0x2>'; }
++  nmx_gpu() { [ -n "$NSTATE" ] && echo "      \"nullmoth-gpu-state\" = \"$NSTATE\""; }
++  rm -f "$MARK" "$t/npoll"; : > "$LOG"; NFB_AT=2; NSTATE=""; wsgate_main; LOGTXT=$(cat "$LOG")
++  check "test path: the window server starts once NMXGPU's framebuffer is there, and no NVIDIA switch is written" \
++    'has "framebuffer after" && has "exec WindowServer" && ! has "sysctl " && ! has "armed" && ! has "coredisplay" && grep -q "^nmx " "$MARK"'
++  rm -f "$MARK" "$t/npoll"; : > "$LOG"; NFB_AT=0; NSTATE="left to macOS: it is drawing the live console"; wsgate_main; LOGTXT=$(cat "$LOG")
++  check "test path: NMXGPU leaving the GPU alone starts the window server at once, on the firmware's framebuffer" \
++    'has "left the GPU to the firmware" && has "exec WindowServer" && ! has "sysctl " && grep -q "^firmware .*nmx-left" "$MARK"'
++  rm -f "$MARK" "$t/npoll"; : > "$LOG"; NFB_AT=0; NSTATE=""; wsgate_main; LOGTXT=$(cat "$LOG")
++  check "test path: no framebuffer within the bound is said, marked, and the window server is still started" \
++    'has "timed out: no AMD/Intel framebuffer" && has "exec WindowServer" && ! has "sysctl " && grep -q "^firmware .*no-nmx-framebuffer" "$MARK"'
+   echo nvidia > "$GFXPATH"; start 1 0 1 1 4 ""
+   check "control: with the path file naming anything else, the NVIDIA pipe is armed as before" 'has "armed 1->4" && has "exec WindowServer"'
+   rm -rf "$t"

@@ -61,8 +61,13 @@ for s in SCRIPTS:
     arm(f"{name}: a mirror file that fails its checksum is removed (the fallback fetches it)", "i915/b.bin" not in got and got.get("i915/a.bin") == b"alpha", str(got))
     rc, got, _ = run(fn, FILES, {"i915/a.bin"})
     arm(f"{name}: what the mirror lacks is left for the fallback and the call still succeeds", rc == 0 and set(got) == {"i915/a.bin"}, str(got))
-    up = src.find("gitlab.com/kernel-firmware"); call = src.find('mirror_fw "')
-    arm(f"{name}: the mirror is asked before GitLab", 0 <= call < up, f"mirror_fw call at {call}, GitLab at {up}")
+    call = src.find('mirror_fw "'); up = src.find("gitlab.com/kernel-firmware", call)
+    arm(f"{name}: the mirror is asked before GitLab", 0 <= call < up, f"mirror_fw call at {call}, GitLab after it at {up}")
+    # NVIDIA's firmware is the one thing fetched from GitLab with no mirror before it: its licence does not let the
+    # mirror carry it. Any other download from GitLab ahead of the mirror call would be one the mirror was skipped for.
+    a = src.find("nvlegacy_fw() {"); b = src.find("\n}\n", a) if a >= 0 else -1
+    early = [i for i in range(call) if src.startswith("gitlab.com/kernel-firmware", i) and not (0 <= a < i < b)]
+    arm(f"{name}: nothing but NVIDIA's own firmware is fetched from GitLab ahead of the mirror", early == [], str(early))
 
 # negative control: the fetch as it was (no mirror) is caught by the first arm
 planted = helper(SCRIPTS[0].read_text())

@@ -105,6 +105,19 @@ class Provenance(unittest.TestCase):
         known = set(self.av) | {ORIGIN_OF_VARIANT}
         self.assertEqual([m for m in self.kit["patches_27"] + ["00" * 32] if m not in known], ["00" * 32])
 
+    def test_every_ruled_out_patch_the_upstream_file_holds_carries_its_mark(self):
+        """Without the mark, Golden Gate cannot tell a patch the checker ruled out from one it has never seen, and on
+        an AMD processor an unseen patch stops the staging. Twelve of sixteen staging logs in the field name one of
+        these, so treating them as unknown would refuse those machines."""
+        marked = {r["mark"] for r in self.p27["left"] if r.get("mark")}
+        self.assertGreaterEqual(len(marked), 3)
+        upstream = {m: r["comment"] for m, r in self.av.items()}
+        named = sorted(upstream[m] for m in marked if m in upstream)
+        # the two probeBusGated variants, PENRYN 11.3+, and the thread_invoke/thread_dispatch time-panic patch
+        self.assertEqual(len(named), 4, named)
+        self.assertEqual(self.kit["patches_27_left"], [{"mark": r["mark"], "why": r.get("why", "")}
+                                                       for r in self.p27["left"] if r.get("mark")])
+
     def test_the_written_audit_states_the_counts_the_files_hold(self):
         with open(os.path.join(HERE, "docs", "AMD-CPU-27-AUDIT.md"), encoding="utf-8") as fh:
             text = fh.read()
@@ -112,7 +125,7 @@ class Provenance(unittest.TestCase):
         self.assertIn("14 carried", text)
         self.assertIn("3 left out", text)
         self.assertIn("16 patches for Darwin 27", text)
-        self.assertEqual((len(self.p27["carried"]), len(self.p27["left"]), len(self.p27["own"])), (14, 3, 2))
+        self.assertEqual((len(self.p27["carried"]), len(self.p27["left"]), len(self.p27["own"])), (14, 5, 2))
 
     def test_every_carried_digest_is_listed_in_the_kit_manifest_exactly_once(self):
         marks = [r["mark"] for r in self.p27["carried"]]

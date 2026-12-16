@@ -20,7 +20,8 @@
   "a2x_pcibus=0x10010fe",
   "a2x_nondrv=1",
   "a2xbootarm=1",
-  "debug=0x100100"
+  "debug=0x100100",
+  "arcxefb=1"
  ],
  "caps": [
   {
@@ -282,6 +283,14 @@
    "position": "end",
    "section": "Bluetooth",
    "when": "ids"
+  },
+  {
+   "executable": "Contents/MacOS/Navi48Bringup",
+   "max_kernel": "",
+   "min_kernel": "27.0.0",
+   "name": "Navi48Bringup27.kext",
+   "position": "end",
+   "when": "always"
   }
  ],
  "kit": "nullmoth-v3-macos27",
@@ -337,6 +346,12 @@
   "test": [
    "nmxintel=3",
    "nmxamd=3"
+  ],
+  "rdna4": [
+   "Navi48Bringup27.kext"
+  ],
+  "arcxe": [
+   "arcxefb=1"
   ]
  },
  "patches_27": [
@@ -356,6 +371,24 @@
   "0cf5df3cf5ea8a69afcd1f628533473040f273988922c93d769ca07d91cba581"
  ],
  "patches_27_kernel_sha256": "3c9317518535791503970fbec322b9bba70e91f3a233536205ccd77b047ffc83",
+ "patches_27_left": [
+  {
+   "mark": "391758fa5ac9c4352aa99cae5a2cd4a9706bfcc204dcc06523dff87035790812",
+   "why": "macOS 26: the patch names its symbol as '_cpuid_set_info ', with a space that is in the config itself; OpenCore looks a symbol up by exactly that name, so this patch never applied on macOS 26 either"
+  },
+  {
+   "mark": "8fc72294d3c15b367c8e453002953f31229ef948be9c7d6c6ca57ee235e61dab",
+   "why": "it would change ['_do_stackshot', '_kperf_lazy_wait_sample'] on macOS 27 and ['_kperf_lazy_wait_sample', '_vmx_hv_support'] on macOS 26"
+  },
+  {
+   "mark": "bea9d93b92cbe39692ec927e11bae6316322810ace3f20ee4a57ddb099ceb199",
+   "why": "the same patch for an earlier macOS; its range does not reach macOS 27"
+  },
+  {
+   "mark": "323a0f4556ee04184289ba615e9013c538779343790c578cc5874197af6645e8",
+   "why": "the same patch for an earlier macOS; its range does not reach macOS 27"
+  }
+ ],
  "patches_27_own": [
   {
    "for": "8fc72294d3c15b367c8e453002953f31229ef948be9c7d6c6ca57ee235e61dab",
@@ -404,5 +437,13 @@
  "system": {
   "dir": "system",
   "installer": "install-system.sh"
+ },
+ "driver_rdna4": {
+  "dir": "driver_rdna4",
+  "installer": "install-rdna4.sh"
+ },
+ "driver_arcxe": {
+  "dir": "driver_arcxe",
+  "installer": "install-arcxe.sh"
  }
 }

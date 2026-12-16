@@ -1,0 +1,392 @@
+--- a/src/intel/meson.build
++++ b/src/intel/meson.build
+@@ -49,6 +49,15 @@
+     gnu_symbol_visibility : 'hidden',
+     install : true,
+   )
++  # the same fake kernel for the xe driver (ANV's xe backend), answers built from Mesa's device table
++  libintel_xe_stub_gpu = shared_library(
++    'intel_xe_noop_drm_shim',
++    [files('tools/intel_xe_noop_drm_shim.c')],
++    include_directories: [inc_include, inc_src, inc_intel],
++    dependencies: [dep_libdrm, dep_drm_shim, idep_mesautil, idep_libintel_common, idep_intel_dev],
++    gnu_symbol_visibility : 'hidden',
++    install : true,
++  )
+ endif
+ if get_option('vulkan-layers').contains('intel-nullhw')
+   subdir('nullhw-layer')
+--- a/src/intel/tools/intel_xe_noop_drm_shim.c
++++ b/src/intel/tools/intel_xe_noop_drm_shim.c
+@@ -0,0 +1,371 @@
++/*
++ * Copyright 2026 NullMoth
++ * SPDX-License-Identifier: MIT
++ *
++ * A fake xe kernel driver for Mesa's drm-shim, the xe counterpart of intel_noop_drm_shim.c (which speaks i915 only).
++ * It lets ANV's xe backend create a device and a pipeline for any Intel GPU Mesa knows, with no GPU and no kernel
++ * driver: every answer is built from Mesa's own device table for the chosen chip (intel_get_device_info_from_pci_id),
++ * so nothing here invents a chip property. Submissions do nothing; fences signal at once.
++ *
++ *   INTEL_STUB_GPU_PLATFORM=mtl (or INTEL_STUB_GPU_DEVICE_ID=7d55) DYLD_INSERT_LIBRARIES=libintel_xe_noop_drm_shim.dylib
++ */
++
++#include <errno.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++#include <sys/mman.h>
++
++#include "dev/intel_device_info.h"
++#include "dev/intel_hwconfig_types.h"
++#include "drm-uapi/xe_drm.h"
++#include "drm-shim/drm_shim.h"
++#include "util/macros.h"
++#include "util/os_misc.h"
++
++static struct intel_device_info devinfo;
++static uint32_t device_id;
++static uint32_t next_vm_id = 1, next_queue_id = 1;
++/* negative control: INTEL_XE_SHIM_FAIL_QUERY=<DRM_XE_DEVICE_QUERY_* number> makes that one query fail, so a test can
++ * prove the driver under test really asked this shim (device creation must then fail) */
++static int fail_query = -1;
++
++static int
++xe_fail(int err)
++{
++   errno = err;
++   return -1;
++}
++
++static int
++xe_ioctl_noop(int fd, unsigned long request, void *arg)
++{
++   return 0;
++}
++
++/* The two-step query protocol: size 0 asks for the size, then the caller passes a buffer of exactly that size. */
++static int
++xe_query_reply(struct drm_xe_device_query *q, const void *data, uint32_t size)
++{
++   if (q->size == 0) {
++      q->size = size;
++      return 0;
++   }
++   if (q->size < size)
++      return xe_fail(EINVAL);
++   memcpy((void *)(uintptr_t)q->data, data, size);
++   q->size = size;
++   return 0;
++}
++
++/* GFX IP version as xe's GT list reports it (GMD id on Xe2 and later; the table's version before) */
++static void
++ip_version(uint16_t *major, uint16_t *minor)
++{
++   *major = devinfo.verx10 / 10;
++   *minor = devinfo.verx10 % 10;
++   if (devinfo.gfx_ip_ver) {
++      *major = devinfo.gfx_ip_ver >> 16;
++      *minor = devinfo.gfx_ip_ver & 0xffff;
++   }
++}
++
++static int
++xe_query_config(struct drm_xe_device_query *q)
++{
++   const unsigned n = DRM_XE_QUERY_CONFIG_MAX_EXEC_QUEUE_PRIORITY + 1;
++   uint64_t buf[1 + DRM_XE_QUERY_CONFIG_MAX_EXEC_QUEUE_PRIORITY + 1] = {};
++   struct drm_xe_query_config *c = (void *)buf;
++   c->num_params = n;
++   c->info[DRM_XE_QUERY_CONFIG_REV_AND_DEVICE_ID] = device_id | ((uint64_t)devinfo.revision << 16);
++   c->info[DRM_XE_QUERY_CONFIG_FLAGS] = devinfo.has_local_mem ? DRM_XE_QUERY_CONFIG_FLAG_HAS_VRAM : 0;
++   c->info[DRM_XE_QUERY_CONFIG_MIN_ALIGNMENT] = devinfo.has_local_mem ? 64 * 1024 : 4096;
++   c->info[DRM_XE_QUERY_CONFIG_VA_BITS] = devinfo.verx10 >= 125 ? 48 : 47;
++   c->info[DRM_XE_QUERY_CONFIG_MAX_EXEC_QUEUE_PRIORITY] = 2;
++   return xe_query_reply(q, buf, sizeof(*c) + n * sizeof(uint64_t));
++}
++
++static int
++xe_query_mem_regions(struct drm_xe_device_query *q)
++{
++   uint64_t buf[(sizeof(struct drm_xe_query_mem_regions) + 2 * sizeof(struct drm_xe_mem_region)) / 8] = {};
++   struct drm_xe_query_mem_regions *m = (void *)buf;
++   const uint64_t sram = 16ull << 30;
++   m->num_mem_regions = 1;
++   m->mem_regions[0] = (struct drm_xe_mem_region){ .mem_class = DRM_XE_MEM_REGION_CLASS_SYSMEM, .instance = 0,
++                                        .min_page_size = 4096, .total_size = sram, .cpu_visible_size = sram };
++   if (devinfo.has_local_mem) {
++      const uint64_t vram = 8ull << 30;
++      m->num_mem_regions = 2;
++      m->mem_regions[1] = (struct drm_xe_mem_region){ .mem_class = DRM_XE_MEM_REGION_CLASS_VRAM, .instance = 1,
++                                           .min_page_size = 64 * 1024, .total_size = vram, .cpu_visible_size = vram };
++   }
++   return xe_query_reply(q, buf, sizeof(*m) + m->num_mem_regions * sizeof(m->mem_regions[0]));
++}
++
++static int
++xe_query_gt_list(struct drm_xe_device_query *q)
++{
++   uint64_t buf[(sizeof(struct drm_xe_query_gt_list) + sizeof(struct drm_xe_gt)) / 8] = {};
++   struct drm_xe_query_gt_list *l = (void *)buf;
++   struct drm_xe_gt *gt = &l->gt_list[0];
++   l->num_gt = 1;
++   gt->type = DRM_XE_QUERY_GT_TYPE_MAIN;
++   gt->reference_clock = devinfo.timestamp_frequency ? (uint32_t)devinfo.timestamp_frequency : 19200000;
++   gt->near_mem_regions = devinfo.has_local_mem ? 0x2 : 0x1;
++   gt->far_mem_regions = devinfo.has_local_mem ? 0x1 : 0;
++   ip_version(&gt->ip_ver_major, &gt->ip_ver_minor);
++   gt->ip_ver_rev = devinfo.revision;
++   return xe_query_reply(q, buf, sizeof(buf));
++}
++
++static int
++xe_query_engines(struct drm_xe_device_query *q)
++{
++   static const uint16_t classes[] = { DRM_XE_ENGINE_CLASS_RENDER, DRM_XE_ENGINE_CLASS_COPY,
++                                       DRM_XE_ENGINE_CLASS_VIDEO_DECODE, DRM_XE_ENGINE_CLASS_VIDEO_ENHANCE,
++                                       DRM_XE_ENGINE_CLASS_COMPUTE };
++   uint64_t buf[(sizeof(struct drm_xe_query_engines) + ARRAY_SIZE(classes) * sizeof(struct drm_xe_engine)) / 8] = {};
++   struct drm_xe_query_engines *e = (void *)buf;
++   e->num_engines = ARRAY_SIZE(classes);
++   for (unsigned i = 0; i < ARRAY_SIZE(classes); i++)
++      e->engines[i].instance.engine_class = classes[i];
++   return xe_query_reply(q, buf, sizeof(buf));
++}
++
++/* hwconfig: the keys Mesa applies from verx10 125 on, each set to the device table's own value, so the table path
++ * runs and changes nothing (a key whose table value is 0 is left out) */
++static int
++xe_query_hwconfig(struct drm_xe_device_query *q)
++{
++   const struct { uint32_t key, val; } items[] = {
++      { INTEL_HWCONFIG_MAX_NUM_EU_PER_DSS, devinfo.max_eus_per_subslice },
++      { INTEL_HWCONFIG_NUM_THREADS_PER_EU, devinfo.num_thread_per_eu },
++      { INTEL_HWCONFIG_TOTAL_VS_THREADS, devinfo.max_vs_threads },
++      { INTEL_HWCONFIG_TOTAL_GS_THREADS, devinfo.max_gs_threads },
++      { INTEL_HWCONFIG_TOTAL_HS_THREADS, devinfo.max_tcs_threads },
++      { INTEL_HWCONFIG_TOTAL_DS_THREADS, devinfo.max_tes_threads },
++   };
++   uint32_t table[ARRAY_SIZE(items) * 3], n = 0;
++   for (unsigned i = 0; i < ARRAY_SIZE(items); i++) {
++      if (!items[i].val)
++         continue;
++      table[n++] = items[i].key;
++      table[n++] = 1;
++      table[n++] = items[i].val;
++   }
++   return xe_query_reply(q, table, n * sizeof(uint32_t));
++}
++
++/* topology: the geometry DSS mask, L3 banks and EUs per DSS of the device table */
++static int
++xe_query_topology(struct drm_xe_device_query *q)
++{
++   unsigned dss = devinfo.subslice_total ? devinfo.subslice_total : 1;
++   unsigned eus = devinfo.max_eus_per_subslice ? devinfo.max_eus_per_subslice : 8;
++   uint64_t bufq[32] = {};
++   uint8_t *buf = (uint8_t *)bufq;
++   uint32_t off = 0;
++
++   struct drm_xe_query_topology_mask *t = (void *)buf;
++   t->gt_id = 0;
++   t->type = DRM_XE_TOPO_DSS_GEOMETRY;
++   t->num_bytes = DIV_ROUND_UP(dss, 8);
++   for (unsigned i = 0; i < dss; i++)
++      t->mask[i / 8] |= 1u << (i % 8);
++   off += sizeof(*t) + t->num_bytes;
++
++   t = (void *)(buf + off);
++   t->type = DRM_XE_TOPO_L3_BANK;
++   t->num_bytes = 1;
++   t->mask[0] = 0x0f;
++   off += sizeof(*t) + t->num_bytes;
++
++   t = (void *)(buf + off);
++   t->type = devinfo.ver >= 20 ? DRM_XE_TOPO_SIMD16_EU_PER_DSS : DRM_XE_TOPO_EU_PER_DSS;
++   t->num_bytes = 8;
++   uint64_t eu_mask = eus >= 64 ? ~0ull : (1ull << eus) - 1;
++   memcpy(t->mask, &eu_mask, 8);
++   off += sizeof(*t) + t->num_bytes;
++
++   return xe_query_reply(q, buf, off);
++}
++
++static int
++xe_query_engine_cycles(struct drm_xe_device_query *q)
++{
++   if (q->size == 0) {
++      q->size = sizeof(struct drm_xe_query_engine_cycles);
++      return 0;
++   }
++   struct drm_xe_query_engine_cycles *c = (void *)(uintptr_t)q->data;
++   struct timespec ts;
++   clock_gettime(CLOCK_MONOTONIC, &ts);
++   c->cpu_timestamp = (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
++   c->engine_cycles = c->cpu_timestamp;
++   c->cpu_delta = 0;
++   c->width = 36;
++   return 0;
++}
++
++static int
++xe_query_uc_fw_version(struct drm_xe_device_query *q)
++{
++   if (q->size == 0) {
++      q->size = sizeof(struct drm_xe_query_uc_fw_version);
++      return 0;
++   }
++   struct drm_xe_query_uc_fw_version *v = (void *)(uintptr_t)q->data;
++   /* GuC submission interface 1.14.0, the version linux-firmware's MTL/LNL GuC 70.x reports; HuC 8.5.4 */
++   v->branch_ver = 0;
++   if (v->uc_type == XE_QUERY_UC_TYPE_GUC_SUBMISSION) {
++      v->major_ver = 1; v->minor_ver = 14; v->patch_ver = 0;
++   } else {
++      v->major_ver = 8; v->minor_ver = 5; v->patch_ver = 4;
++   }
++   return 0;
++}
++
++static int
++xe_ioctl_device_query(int fd, unsigned long request, void *arg)
++{
++   struct drm_xe_device_query *q = arg;
++   if ((int)q->query == fail_query)
++      return xe_fail(EINVAL);
++   switch (q->query) {
++   case DRM_XE_DEVICE_QUERY_ENGINES:       return xe_query_engines(q);
++   case DRM_XE_DEVICE_QUERY_MEM_REGIONS:   return xe_query_mem_regions(q);
++   case DRM_XE_DEVICE_QUERY_CONFIG:        return xe_query_config(q);
++   case DRM_XE_DEVICE_QUERY_GT_LIST:       return xe_query_gt_list(q);
++   case DRM_XE_DEVICE_QUERY_HWCONFIG:      return xe_query_hwconfig(q);
++   case DRM_XE_DEVICE_QUERY_GT_TOPOLOGY:   return xe_query_topology(q);
++   case DRM_XE_DEVICE_QUERY_ENGINE_CYCLES: return xe_query_engine_cycles(q);
++   case DRM_XE_DEVICE_QUERY_UC_FW_VERSION: return xe_query_uc_fw_version(q);
++   default:
++      /* PXP status, OA units, EU stall: not offered, as on a kernel without them */
++      return xe_fail(EINVAL);
++   }
++}
++
++static int
++xe_ioctl_gem_create(int fd, unsigned long request, void *arg)
++{
++   struct shim_fd *shim_fd = drm_shim_fd_lookup(fd);
++   struct drm_xe_gem_create *create = arg;
++   struct shim_bo *bo = calloc(1, sizeof(*bo));
++   if (!bo)
++      return xe_fail(ENOMEM);
++   drm_shim_bo_init(bo, create->size);
++   create->handle = drm_shim_bo_get_handle(shim_fd, bo);
++   drm_shim_bo_put(bo);
++   return 0;
++}
++
++static int
++xe_ioctl_gem_mmap_offset(int fd, unsigned long request, void *arg)
++{
++   struct shim_fd *shim_fd = drm_shim_fd_lookup(fd);
++   struct drm_xe_gem_mmap_offset *m = arg;
++   struct shim_bo *bo = drm_shim_bo_lookup(shim_fd, m->handle);
++   if (!bo)
++      return xe_fail(ENOENT);
++   m->offset = drm_shim_bo_get_mmap_offset(shim_fd, bo);
++   drm_shim_bo_put(bo);
++   return 0;
++}
++
++static int
++xe_ioctl_vm_create(int fd, unsigned long request, void *arg)
++{
++   ((struct drm_xe_vm_create *)arg)->vm_id = next_vm_id++;
++   return 0;
++}
++
++static int
++xe_ioctl_exec_queue_create(int fd, unsigned long request, void *arg)
++{
++   ((struct drm_xe_exec_queue_create *)arg)->exec_queue_id = next_queue_id++;
++   return 0;
++}
++
++static int
++xe_ioctl_exec_queue_get_property(int fd, unsigned long request, void *arg)
++{
++   ((struct drm_xe_exec_queue_get_property *)arg)->value = 0;   /* never banned */
++   return 0;
++}
++
++/* Work completes at once: a user fence is written with its value (syncobjs are drm-shim's, which signal on wait). */
++static void
++xe_signal_syncs(uint64_t syncs, uint32_t num)
++{
++   struct drm_xe_sync *s = (void *)(uintptr_t)syncs;
++   for (uint32_t i = 0; s && i < num; i++) {
++      if (s[i].type == DRM_XE_SYNC_TYPE_USER_FENCE && (s[i].flags & DRM_XE_SYNC_FLAG_SIGNAL) && s[i].addr)
++         *(volatile uint64_t *)(uintptr_t)s[i].addr = s[i].timeline_value;
++   }
++}
++
++static int
++xe_ioctl_vm_bind(int fd, unsigned long request, void *arg)
++{
++   struct drm_xe_vm_bind *b = arg;
++   xe_signal_syncs(b->syncs, b->num_syncs);
++   return 0;
++}
++
++static int
++xe_ioctl_exec(int fd, unsigned long request, void *arg)
++{
++   struct drm_xe_exec *e = arg;
++   xe_signal_syncs(e->syncs, e->num_syncs);
++   return 0;
++}
++
++static int
++xe_ioctl_vm_get_property(int fd, unsigned long request, void *arg)
++{
++   return xe_fail(EINVAL);   /* no page-fault reporting, like a kernel without DRM_XE_VM_GET_PROPERTY_FAULTS */
++}
++
++static ioctl_fn_t driver_ioctls[] = {
++   [DRM_XE_DEVICE_QUERY] = xe_ioctl_device_query,
++   [DRM_XE_GEM_CREATE] = xe_ioctl_gem_create,
++   [DRM_XE_GEM_MMAP_OFFSET] = xe_ioctl_gem_mmap_offset,
++   [DRM_XE_VM_CREATE] = xe_ioctl_vm_create,
++   [DRM_XE_VM_DESTROY] = xe_ioctl_noop,
++   [DRM_XE_VM_BIND] = xe_ioctl_vm_bind,
++   [DRM_XE_EXEC_QUEUE_CREATE] = xe_ioctl_exec_queue_create,
++   [DRM_XE_EXEC_QUEUE_DESTROY] = xe_ioctl_noop,
++   [DRM_XE_EXEC_QUEUE_GET_PROPERTY] = xe_ioctl_exec_queue_get_property,
++   [DRM_XE_EXEC] = xe_ioctl_exec,
++   [DRM_XE_WAIT_USER_FENCE] = xe_ioctl_noop,
++   [DRM_XE_MADVISE] = xe_ioctl_noop,
++   [DRM_XE_EXEC_QUEUE_SET_PROPERTY] = xe_ioctl_noop,
++   [DRM_XE_VM_GET_PROPERTY] = xe_ioctl_vm_get_property,
++};
++
++void
++drm_shim_driver_init(void)
++{
++   const char *fq = os_get_option("INTEL_XE_SHIM_FAIL_QUERY");
++   if (fq)
++      fail_query = atoi(fq);
++   const char *id = os_get_option("INTEL_STUB_GPU_DEVICE_ID");
++   device_id = id ? strtoul(id, NULL, 16) : 0;
++   if (device_id == 0) {
++      const char *platform = os_get_option("INTEL_STUB_GPU_PLATFORM");
++      device_id = intel_device_name_to_pci_device_id(platform ? platform : "mtl");
++   }
++   if (!intel_get_device_info_from_pci_id(device_id, &devinfo)) {
++      fprintf(stderr, "intel_xe_noop_drm_shim: Mesa has no device table for 8086:%04x\n", device_id);
++      return;
++   }
++
++   shim_device.driver_name = "xe";
++   shim_device.driver_ioctls = driver_ioctls;
++   shim_device.driver_ioctl_count = ARRAY_SIZE(driver_ioctls);
++
++   drm_shim_pci_device_setup(0x8086, device_id, "0000:00:02.0", "xe");
++}

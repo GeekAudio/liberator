@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleExecutable</key><string>RTW89Wifi</string>
+	<key>CFBundleIdentifier</key><string>com.nullmoth.RTW89Wifi</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleName</key><string>RTW89Wifi</string>
+	<key>CFBundlePackageType</key><string>KEXT</string>
+	<key>CFBundleShortVersionString</key><string>1.0.0</string>
+	<key>CFBundleVersion</key><string>1.0.0</string>
+	<key>IOKitPersonalities</key>
+	<dict>
+		<key>RTW89Wifi</key>
+		<dict>
+			<key>CFBundleIdentifier</key><string>com.nullmoth.RTW89Wifi</string>
+			<key>IOClass</key><string>RTW89Wifi</string>
+			<key>IOProviderClass</key><string>RTW89Bridge</string>
+			<key>IOMatchCategory</key><string>RTW89Wifi</string>
+			<key>IONetworkRootType</key><string>airport</string>
+			<key>IOResourceMatch</key><string>IOBSD</string>
+			<key>rtww-stage</key><integer>3</integer>
+		</dict>
+	</dict>
+	<key>OSBundleLibraries</key>
+	<dict>
+		<key>com.apple.driver.corecapture</key><string>1.0</string>
+		<key>com.apple.iokit.IO80211Family</key><string>1200.0</string>
+		<key>com.apple.iokit.IOSkywalkFamily</key><string>1.0</string>
+		<key>com.apple.iokit.IONetworkingFamily</key><string>3.2</string>
+		<key>com.apple.kpi.bsd</key><string>15.0.0</string>
+		<key>com.apple.kpi.iokit</key><string>15.0.0</string>
+		<key>com.apple.kpi.libkern</key><string>15.0.0</string>
+		<key>com.apple.kpi.mach</key><string>15.0.0</string>
+	</dict>
+	<key>OSBundleRequired</key><string>Network-Root</string>
+</dict>
+</plist>

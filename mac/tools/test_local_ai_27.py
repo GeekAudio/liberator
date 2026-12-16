@@ -25,10 +25,11 @@ def cut(text, start, end):
     return text[a:text.index(end, a)]
 
 rline = next(l for l in drv.split("\n") if l.startswith("r() {"))
+uline = next(l for l in drv.split("\n") if l.startswith("unquarantine() {"))   # the staging calls it on every file it places
 a = drv.index("AIDEST=/Library/NullMoth/ai; AIMARK"); b = drv.index("ai_unstage() {", a); funcs = drv[a:drv.index("\n}\n", b) + 3]
 step3c = cut(drv, 'echo "== 3c.', 'echo "== 4.')
 PRE = 'set -u\nchown() { :; }\nMODE=$1; AI=$2; PKG=$3; DATA=$4; SYS=$5\nSTATE=$DATA/Library/NullMoth/golden-gate/driver; mkdir -p "$STATE"\n' \
-      + rline + '\nsay() { echo "$*"; }\n' + funcs + "\n"
+      + rline + "\n" + uline + '\nsay() { echo "$*"; }\n' + funcs + "\n"
 
 def package(d, pin=True, zipbytes=b"the bundled package\n", carry=True):
     pkg = pathlib.Path(d) / "pkg"; (pkg / "ai").mkdir(parents=True)
@@ -116,7 +117,9 @@ arm("yes on another graphics package passes nothing and says why", "ARGS \n" in 
 arm("control: only the exact word yes asks", ai_args("YES", "driver").strip() == "ARGS" and ai_args("no", "driver").strip() == "ARGS")
 arm("the script takes --local-ai and every driver run (finish and local, dry and real) carries it",
     "  --local-ai) LOCALAI=${2:-}; shift;;" in gg and gg.count('${AIARGS[@]+"${AIARGS[@]}"}') == 4
-    and gg.count("packages_or_stop; ai_args\n") == 2)
+    and gg.count("\n  packages_or_stop; ai_args\n") == 2
+    # a PC whose drivers do not link picks its package again for the test drivers: the choice is made again with it
+    and gg.count("LINKFALLBACK=1; packages_or_stop; ai_args\n") == 1 and gg.count("packages_or_stop; ai_args\n") == 3)
 arm("setup passes the answer on the finish step and on a macOS 27 install",
     "--local-ai) GGAI=1;;" in setup and '--local-ai $([ -n "${GGAI:-}" ] && echo yes || echo no)' in setup
     and setup.count("${GGAI:+--local-ai yes}") == 2)

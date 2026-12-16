@@ -84,7 +84,7 @@ ESP_MARGIN_KB=8192    # kept free on the startup partition after the staged copy
 NV=7C436110-AB2A-4BBB-A880-FE41995C9F82
 # All a kit's manifest may set in config.plist, and all it may add to boot-args (p1401/v3_macos27.py has the same lists).
 SET_ALLOWED="Misc/Security/SecureBootModel PlatformInfo/Generic/SystemProductName"
-BOOT_ARGS_ALLOWED="-v -lilubetaall -vsmcbeta -no_compat_check a2x_conlive=1 pci_log=0x201 pci_log_mode=0x2 gfxrst=4 nvrmholdcap=180 nmxintel=3 nmxamd=3 nmxfb_pipe=1 a2x_pcibus=0x10010fe a2x_nondrv=1 a2xbootarm=1 debug=0x100100"
+BOOT_ARGS_ALLOWED="-v -lilubetaall -vsmcbeta -no_compat_check a2x_conlive=1 pci_log=0x201 pci_log_mode=0x2 gfxrst=4 nvrmholdcap=180 nmxintel=3 nmxamd=3 nmxfb_pipe=1 a2x_pcibus=0x10010fe a2x_nondrv=1 a2xbootarm=1 debug=0x100100 arcxefb=1"
 # The model a machine presents as on macOS 27 follows the kind of machine, not its graphics card: a desktop is a Mac
 # Studio, a laptop on built-in graphics alone a MacBook Air, a laptop with a graphics card a MacBook Pro. Each entry is
 # kind:model:board. The board is the board ID Apple's own device tree gives that model (its "target-type"); model and
@@ -457,6 +457,67 @@ legacynv_ids() {
     END { flush() }'
 }
 # <<< common.sh legacynv
+# >>> common.sh keplernv
+# keplernv_pick <NVIDIA device ids, four hex digits each...>: prints "kepler" when Apple's own Kepler driver may have this
+# machine's NVIDIA graphics, or "no: <why>". Kepler is device id 0fc0-103f, 1180-11ff or 1280-12bf: in the PCI ID
+# Repository's list (upstream/Hardware-Sniffer/Scripts/datasets/pci.ids) every display id in those ranges is a GK chip
+# and no other chip is, and the GK ids outside them are HDMI audio functions and engineering samples. Apple's driver
+# matches every NVIDIA display device, so a newer card (1340 and up) beside it keeps its own route and the Kepler one is
+# not taken. Older ids (Fermi and before) are not Kepler and count neither way.
+keplernv_pick() {
+  local id n kp="" nw=""
+  for id in "$@"; do
+    printf '%s' "$id" | grep -Eq '^[0-9A-Fa-f]{4}$' || continue
+    n=$((16#$id))
+    if { [ "$n" -ge $((16#0fc0)) ] && [ "$n" -le $((16#103f)) ]; } || { [ "$n" -ge $((16#1180)) ] && [ "$n" -le $((16#11ff)) ]; } \
+       || { [ "$n" -ge $((16#1280)) ] && [ "$n" -le $((16#12bf)) ]; }; then kp=${kp:-$id}
+    elif [ "$n" -ge $((16#1340)) ]; then nw=${nw:-$id}; fi
+  done
+  if [ -z "$kp" ]; then echo "no: no Kepler card"
+  elif [ -n "$nw" ]; then echo "no: the newer NVIDIA card $nw is in this machine too and keeps its own route (Apple's Kepler driver would take every NVIDIA card)"
+  else echo kepler; fi
+}
+# <<< common.sh keplernv
+# prekepler_only <VVVV:DDDD display devices...>: prints the first NVIDIA display device id when every NVIDIA display device
+# is older than Kepler (Tesla or Fermi: below 1340 and outside keplernv_pick's ranges); status 1 otherwise. No Metal
+# driver exists for those cards from anyone. Display devices only, so a newer card's audio or USB function never counts.
+prekepler_only() {
+  local d id old=""
+  for d in "$@"; do d=$(upper "$d"); case "$d" in 10DE:????) id=${d#10DE:};; *) continue;; esac
+    printf '%s' "$id" | grep -Eq '^[0-9A-F]{4}$' || return 1
+    [ $((16#$id)) -lt $((16#1340)) ] && [ "$(keplernv_pick "$id")" != kepler ] || return 1
+    old=${old:-$id}
+  done
+  [ -n "$old" ] && echo "$old"
+}
+# intel_nometal VVVV:DDDD: Intel Ironlake or Sandy Bridge graphics (0042, 0046, 0100-012F; HD 2000/3000). Apple's last
+# driver for them was OpenGL-only (macOS 10.13), so no Metal driver exists for them from anyone, and NMXGPU is kept off.
+intel_nometal() { case "$(upper "$1")" in 8086:0042|8086:0046|8086:01[01]?|8086:012?) return 0;; esac; return 1; }
+# nometal_only <VVVV:DDDD display devices...>: prints the first NVIDIA or Intel display device when every one of them is
+# a chip no Metal driver exists for (prekepler_only, intel_nometal); status 1 otherwise. Other makers do not count.
+nometal_only() {
+  local d first=""
+  for d in "$@"; do d=$(upper "$d")
+    case "$d" in 10DE:*) prekepler_only "$d" >/dev/null || return 1;; 8086:*) intel_nometal "$d" || return 1;; *) continue;; esac
+    first=${first:-$d}
+  done
+  [ -n "$first" ] && echo "$first"
+}
+prekepler_note() {
+  local id d
+  if id=$(prekepler_only $DISPLAYS); then
+    note "NVIDIA card $id is older than Kepler (Tesla or Fermi) and no Metal driver exists for it: Liberator cannot accelerate it. A macOS 27 desktop without acceleration on the firmware's screen has started on one PC and has failed on a Mac, so it may not start here. Any other supported graphics chip in this machine is used"
+  fi
+  for d in $DISPLAYS; do intel_nometal "$d" || continue
+    note "Intel graphics $(upper "${d#*:}") is Sandy Bridge or older (HD 2000/3000) and no Metal driver exists for it: Liberator cannot accelerate it. A macOS 27 desktop without acceleration on the firmware's screen has started on one PC and has failed on a Mac, so it may not start here. Any other supported graphics chip in this machine is used"
+    break; done
+}
+# intel_all_nometal: this machine has Intel graphics and all of it is intel_nometal (DISPLAYS read first)
+intel_all_nometal() {
+  local d n=0
+  for d in $DISPLAYS; do case "$(upper "$d")" in 8086:*) intel_nometal "$d" || return 1; n=1;; esac; done
+  [ $n = 1 ]
+}
 # legacy_wanted: the user asked for the Maxwell/Pascal driver and this machine is one it is for (GPUS read first)
 legacy_wanted() { [ "$LEGNV" = 1 ] && [ "$(legacynv_pick 1 $GPUS)" = legacy ]; }
 # legacy_in_kit: the kit's NVIDIA driver package carries the Maxwell/Pascal collection ready made (MANIFEST-legacy and
@@ -521,9 +582,10 @@ accelerated_ids() {  # VVVV:DDDD, upper-case
 }
 apple_graphics_ids() {  # VVVV:DDDD of every AMD, Intel and older NVIDIA chip a graphics driver of this macOS matches
   local k
-  # Older NVIDIA chips (Kepler: iMac14,x, MacBookPro11,3) run on Tahoe only through the NVIDIA kexts OpenCore Legacy
-  # Patcher's root patch puts back (GeForce*, NVDA*); without them in this list such a Mac had no graphics path at all
-  # and was refused, though it is a 2013+ Mac like any other.
+  # Older NVIDIA chips (Kepler: iMac14,x, MacBookPro11,3, GTX 600/700 cards) run on Tahoe only through Apple's macOS 11
+  # NVIDIA kexts: put back by OpenCore Legacy Patcher's root patch (/System) or 1401's Kepler set (/Library). Those
+  # match by chip architecture, not by PCI id (NVDAStartup takes every NVIDIA device, NVDAGK100Hal says NVArch GK100),
+  # so Apple's Kepler HAL is listed as 10DE:GK100 and apple_runs reads it for Kepler ids.
   # 1401's Intel HD 4000 / Haswell / Broadwell set (package/inteligpu) puts Apple's macOS 12 accelerators in
   # /Library/Extensions, not /System: read there too, so a Tahoe that has the set installed but not yet running (no
   # restart since) still stages on the apple path. accelerated_ids catches it once Tahoe runs it.
@@ -533,6 +595,71 @@ apple_graphics_ids() {  # VVVV:DDDD of every AMD, Intel and older NVIDIA chip a 
            "$DRVROOT"/Library/Extensions/AppleIntel*Graphics*.kext; do
     [ -f "$k/Contents/Info.plist" ] && plutil -p "$k/Contents/Info.plist" 2>/dev/null
   done | grep -oE '0x[0-9A-Fa-f]{4}(1002|8086|10[dD][eE])' | awk '{ print toupper(substr($0, 7, 4) ":" substr($0, 3, 4)) }' | sort -u
+  for k in "$DRVROOT"/System/Library/Extensions/NVDAGK100Hal.kext "$DRVROOT"/Library/Extensions/NVDAGK100Hal.kext; do
+    [ "$(plutil -extract CFBundleIdentifier raw -o - "$k/Contents/Info.plist" 2>/dev/null)" = com.apple.nvidia.driver.NVDAGK100Hal ] \
+      && { echo 10DE:GK100; break; }
+  done
+  return 0   # a machine without Apple's Kepler HAL is not a failure of the reader
+}
+# apple_runs VVVV:DDDD: a graphics driver of this macOS runs that chip (APPLEIDS and GPUS read first). A Kepler card
+# counts when Apple's Kepler HAL is here and no newer NVIDIA card is in the machine (keplernv_pick).
+apple_runs() {
+  local ids; ids=$(printf '%s\n' $APPLEIDS | tr '[:lower:]' '[:upper:]')
+  printf '%s\n' "$ids" | grep -qx "$1" && return 0
+  case "$1" in 10DE:????) ;; *) return 1;; esac
+  printf '%s\n' "$ids" | grep -qx 10DE:GK100 || return 1
+  [ "$(keplernv_pick "${1#10DE:}")" = kepler ] && [ "$(keplernv_pick "${1#10DE:}" $GPUS)" = kepler ]
+}
+# kepler_hint: one line for a Kepler card that has no route here yet: Apple's Kepler drivers go into macOS 26 first
+# (1401's older-card kit builds them from Apple's own installer), then macOS 27 carries them over on the apple path.
+kepler_hint() {
+  local g
+  [ "$(keplernv_pick $GPUS)" = kepler ] || return 0
+  for g in $GPUS; do [ "$(keplernv_pick "$g")" = kepler ] && break; done
+  apple_runs "10DE:$(upper "$g")" && return 0
+  note "NVIDIA card $(upper "$g") is a Kepler card (GTX 600/700, GT 710-730). macOS 27 runs it on Apple's own Kepler drivers carried over from macOS 26: in 1401, install the Kepler drivers under Older graphics card drivers, restart macOS 26, then run Golden Gate again"
+}
+# The ids Apple's macOS 12 HD 4000, Haswell and Broadwell accelerators match, which 1401's Intel set (package/inteligpu)
+# installs in macOS 26; the same list as the Mac app's App.intelLegacyIds (tests/test_apple_graphics_ids_intel_set.py).
+INTEL_SET_IDS="0152 0156 0162 0166 0412 0A26 0A2E 0D22 0D26 0BD1 0BD2 0BD3 1602 1606 160A 160B 160D 160E 1612 1616 161A 161B
+ 161D 161E 1622 1626 162A 162B 162D 162E 1632 1636 163A 163B 163D 163E"
+# The Tiger Lake, Alder Lake and Raptor Lake ids b00t0x's WhateverXe selects a backend for: the same 60 as WhateverXe
+# Graphics v0.4.6 tools/policy.json and p1401/intel_gpu.py WHATEVERXE_IDS (tests/test_xe_route_27.py keeps them equal).
+# Rocket Lake (4C80 4C8A 4C8B 4C8C 4C90 4C9A) is not one: WhateverXe lists its display control as still to do.
+XE_IDS="9A40 9A49 9A59 9A60 9A68 9A70 9A78 9AC0 9AC9 9AD9 9AF8 46D0 46D1 46D2
+ 46D3 46D4 4626 4628 462A 46A0 46A1 46A2 46A3 46A6 46A8 46AA 46B0 46B1
+ 46B2 46B3 46C0 46C1 46C2 46C3 A720 A7A0 A7A8 A7AA A7AB A721 A7A1 A7A9
+ A7AC A7AD 4680 4682 4688 468A 468B 4690 4692 4693 A780 A781 A782 A783
+ A788 A789 A78A A78B"
+ROCKET_LAKE_IDS="4C80 4C8A 4C8B 4C8C 4C90 4C9A"
+# intel_hint: one line saying which route an Intel chip got and, on the test path, how to get Apple's accelerated one.
+# Ivy Bridge, Haswell and Broadwell are accelerated by Apple's macOS 12 drivers only once 1401's Intel set is in macOS 26.
+# A Skylake chip (19xx) runs on Apple's Kaby Lake driver when macOS 26's startup files show it as a Kaby Lake chip
+# (device-id 5916, as 1401's builds for macOS 13 and later write it); display_ids then reads 5916: the apple path.
+intel_hint() {
+  local d id inset xe
+  for d in $DISPLAYS; do d=$(upper "$d"); case "$d" in 8086:????) id=${d#8086:};; *) continue;; esac
+    case " $(echo $INTEL_SET_IDS) " in *" $id "*) inset=1;; *) inset=0;; esac
+    case " $(echo $XE_IDS) " in *" $id "*) xe=1;; *) xe=0;; esac
+    if apple_runs "$d"; then
+      [ $xe = 0 ] || note "Intel graphics $id (Tiger Lake, Alder Lake or Raptor Lake Xe) runs on the WhateverXe graphics drivers in macOS 26, and macOS 27 carries them over with WhateverXe, which is expected to load on macOS 27 as it does in macOS 26. WhateverXe's author supports macOS 26.7 and not yet macOS 27, so this has not been seen to start on macOS 27"
+      [ $inset = 0 ] || note "Intel graphics $id (Ivy Bridge, Haswell or Broadwell) runs on Apple's macOS 12 Intel drivers that 1401 installed in macOS 26, and macOS 27 carries them over"
+      continue
+    fi
+    [ "$GFX" = test ] || continue
+    if [ $xe = 1 ]; then
+      note "Intel graphics $id (Tiger Lake, Alder Lake or Raptor Lake Xe) starts on macOS 27's test driver, which has not been seen to accelerate an Xe chip, so expect the firmware's display without acceleration. For an accelerated desktop, update macOS 26 to 26.7 or later, turn on Intel Xe graphics in the 1401 Mac app, restart macOS 26, then run Golden Gate again"
+      continue
+    fi
+    case " $(echo $ROCKET_LAKE_IDS) " in *" $id "*)
+      note "Intel graphics $id is a Rocket Lake chip: WhateverXe does not run it yet (its author lists Rocket Lake display control as still to do), so macOS 27 starts on the firmware's display without acceleration"
+      continue;; esac
+    if [ $inset = 1 ]; then
+      note "Intel graphics $id (Ivy Bridge, Haswell or Broadwell) starts on macOS 27's test driver, which is not proven to accelerate it. For Apple's accelerated driver, install it in macOS 26 first: in 1401, Build and install under Older graphics card drivers (Intel HD 4000 - Iris Pro 6200), restart macOS 26, then run Golden Gate again"
+    else case "$id" in
+      19[0-3]?) note "Intel graphics $id is a Skylake chip (HD 510-580): macOS 27 starts it on the test driver, which is not proven to accelerate it. Apple's own Kaby Lake driver runs it when macOS 26's startup files show it as a Kaby Lake chip, as startup files built by 1401 do: build them with 1401, restart macOS 26, then run Golden Gate again";;
+    esac; fi
+  done
 }
 kit_carries() {  # $1 = nvidia, apple or test: does this kit carry macOS 27 graphics for that path
   local n i; n=$(kv graphics) || n=""
@@ -852,6 +979,32 @@ mac27_laid_down() {
 # they differ the maker runs (dry run, then real) into the root-only work folder and both files are placed on the
 # system volume and in its Preboot group folder, where the lay-down puts them, each copy compared byte for byte.
 kc_pin() { local LDIR=$KC_LDIR; sed -n "s/^[a-z]* [0-9]* [0-9a-f]* [0-9]* \([0-9a-f]\{64\}\) $1\"\{0,1\}$/\1/p; s/^KINDS=\"[a-z]* [0-9]* [0-9a-f]* [0-9]* \([0-9a-f]\{64\}\) $1$/\1/p" "$LDIR/make-kernel-collections.sh" | head -n 1; }
+# On an AMD processor every kernel patch that covers macOS 26 is there because the kernel does not start without it, so
+# one left behind at macOS 26 is how a PC reaches EXITBS:START and stops with no sign of why. Two machines (a 7800X3D and
+# a 5700X, issues #39 and #63) started only after raising those caps by hand. The kit raises the cap of a patch it has
+# checked against this macOS 27 kernel; anything else stops the staging rather than hand over a PC that cannot start.
+# Reads PATCH_OFF, PATCH_OFF_NAMES and PATCH_BUILD; sets WHY through bad().
+# What an AMD processor is told about a kernel patch left at macOS 26. Staging goes on - that is the contract the
+# result's own lines and mac/tools/test_golden_gate.py describe, and a patch the kit has not judged is not a reason to
+# refuse a machine that may well start - but the warning names them and says what to do, because a machine that stops
+# at EXITBS:START used to say nothing at all (issues 39, 63, 47, 23). Raising their limit by hand is NOT advised: one
+# of the patches the kit rules out would change unrelated code on macOS 27.
+patches_left_warning() {
+  [ "${PATCH_OFF:-0}" = 0 ] && return 0
+  note "macOS 27 may not start on this AMD processor: $PATCH_OFF kernel patch(es) that macOS 26 uses are not checked\
+ against macOS 27 and stay off there$([ -z "${PATCH_BUILD:-}" ] || echo " (this volume is build $PATCH_BUILD, which the\
+ kit's patches were not checked against)") - $PATCH_OFF_NAMES. Do not raise their limit by hand: one of the patches the\
+ kit leaves out changes unrelated code on macOS 27. If macOS 27 does not reach the desktop, start macOS 26 and send the\
+ logs with this message"
+  return 0
+}
+# The macOS 27 build the kit was made against. The kernel patches the kit carries were checked against that build's
+# kernel; on another build the same bytes can sit in other code, so the check does not speak for it.
+kit_build27() {
+  local d
+  d=$(kv laydown.dir); case "$d" in ''|*/*|.*) return 0;; esac
+  sed -n 's/^BUILD=\([0-9A-Za-z]\{1,12\}\)$/\1/p' "$KIT/$d/make-kernel-collections.sh" 2>/dev/null | head -n 1
+}
 kc_refresh() {
   local d k want have stale="" grp prev pmp mounted="" g KM
   # finish does not look up the lay-down step; the maker lives in its folder. A kit without one has nothing to refresh.
@@ -883,6 +1036,9 @@ kc_refresh() {
   [ -d "$g" ] && [ ! -L "$g" ] && [ ! -L "$pmp/$grp" ] || { [ -z "$mounted" ] || { umount "$mounted"; rmdir "$mounted"; }; WHY="Preboot has no boot folder for the macOS 27 group $grp"; return 1; }
   for k in BootKernelExtensions.kc SystemKernelExtensions.kc; do
     [ ! -L "$SYS/System/Library/KernelCollections/$k" ] && [ ! -L "$g/$k" ] || { [ -z "$mounted" ] || { umount "$mounted"; rmdir "$mounted"; }; WHY="a kernel collection on macOS 27 is a symbolic link"; return 1; }
+    # The system volume is mounted read-only, and nothing here made it writable: "could not place
+    # BootKernelExtensions.kc on macOS 27" six times in the field. install-apple.sh does this first for the same volume.
+    /sbin/mount -uw "$SYS" 2>/dev/null
     cp -p "$KCWORK/$k" "$SYS/System/Library/KernelCollections/$k.new" && mv -f "$SYS/System/Library/KernelCollections/$k.new" "$SYS/System/Library/KernelCollections/$k" \
       && cmp -s "$KCWORK/$k" "$SYS/System/Library/KernelCollections/$k" \
       && cp -p "$KCWORK/$k" "$g/$k.new" && mv -f "$g/$k.new" "$g/$k" && cmp -s "$KCWORK/$k" "$g/$k" \
@@ -934,6 +1090,8 @@ packages_or_stop() {   # the kit's two packages, in its private copy: PAY/inst t
   # carries for Apple's own AMD and Intel drivers (driver_apple) or for the test drivers (driver_test)
   dkey=driver; stage_path
   case "$GFX" in apple|test) khas "driver_$GFX.dir" || stop "the v3 kit carries no macOS 27 graphics package for this Mac's graphics ($GFX). Nothing was changed"; dkey="driver_$GFX";; esac
+  [ "$GFX" = apple ] && rdna4_here && dkey=driver_rdna4   # the RX 9000 package runs the Apple-path installer itself
+  [ "$GFX" = apple ] && ! rdna4_here && arc_here && dkey=driver_arcxe   # so does the Arc package (an RX 9000 card wins a Mac with both)
   ddir=$(kv $dkey.dir); inst=$(kv $dkey.installer)
   case "$ddir" in ''|*/*|.*) stop "the v3 kit carries no driver package. Nothing was changed";; esac
   case "$inst" in ''|*/*|.*) stop "the v3 kit carries no driver package. Nothing was changed";; esac
@@ -947,6 +1105,47 @@ packages_or_stop() {   # the kit's two packages, in its private copy: PAY/inst t
   case "$sinst" in ''|*/*|.*) stop "the v3 kit carries no system package. Nothing was changed";; esac
   SPAY="$KIT/$sdir"
   [ -d "$SPAY" ] && [ ! -L "$SPAY" ] && [ -f "$SPAY/$sinst" ] && [ ! -L "$SPAY/$sinst" ] || stop "the v3 kit carries no system package. Nothing was changed"
+}
+# driver_dry_or_stop: the driver package's dry run, through $1 (a function that runs the installer with the arguments it
+# is given). The package for Apple's drivers ends a dry run with code 3 when this machine's drivers do not link against
+# macOS 27.2. A PC whose kit carries the test graphics drivers then takes those, and its staged startup files are made
+# again for them the way the stage step makes them (their take-the-screen arguments are only staged for the test path).
+# That is done only by finish on staged files, from macOS 26: files in use, or macOS 27 itself, are not renewed for
+# these graphics here, so there it stops before anything is installed. Any other refusal stops as before.
+LINKFALLBACK=0
+driver_dry_or_stop() {
+  local rc=0 m
+  "$1" --dry-run || rc=$?
+  [ $rc = 0 ] && return 0
+  [ $rc = 3 ] && [ "$dkey" = driver_apple ] && [ "$(machine_kind)" = pc ] && khas driver_test.dir ||
+    stop "the v3 driver installer refused its dry run. Nothing was changed"
+  [ "$STEP" = finish ] && [ "$ST" = staged ] ||
+    stop "this PC's graphics drivers from macOS 26 do not link against macOS 27.2, and the startup files macOS 27 starts with here are made for them. Start macOS 26, cancel Golden Gate there and run Install again: it then sets up the kit's test graphics drivers. Nothing was changed"
+  note "this PC's graphics drivers from macOS 26 do not link against macOS 27.2, so the kit's test graphics drivers are installed instead and the staged startup files are made again for them"
+  LINKFALLBACK=1; packages_or_stop; ai_args
+  tree_trusted "$KIT" || stop "the private copy of the v3 kit changed. Nothing was changed"
+  "$1" --dry-run || stop "the v3 driver installer refused its dry run. Nothing was changed"
+  startup_ok || stop "the startup files here are not a whole OpenCore config: $(startup_why). Nothing was changed"
+  [ "$(esp_free_kb)" -ge "$(stage_need_kb)" ] 2>/dev/null || stop "the startup partition has no room to stage the startup files again for the test graphics drivers. Nothing was changed"
+  # the model the stage step chose stays: one from the table is kept as it is, any other came from the kit (--kit-model)
+  m=$(pex PlatformInfo.Generic.SystemProductName "$EFI/$STAGED/config.plist")
+  if identity_row_of_model "$m" >/dev/null; then KEEPMODEL=$m; else KITMODEL=1; fi
+  SCR="$EFI/.golden-gate-scratch"; rm -rf "$SCR"
+  mkdir "$SCR" && cp -R "$EFI/OC" "$SCR/OC" || { rm -rf "$SCR"; stop "could not copy the startup files. Nothing was changed"; }
+  stage_path
+  apply_kit "$SCR/OC" || { rm -rf "$SCR"; stop "the startup files could not be staged for the test graphics drivers ($WHY). Nothing was changed"; }
+  mv "$EFI/$STAGED" "$SCR/apple" && mv "$SCR/OC" "$EFI/$STAGED" ||
+    { [ -d "$EFI/$STAGED" ] || mv "$SCR/apple" "$EFI/$STAGED"; rm -rf "$SCR"; stop "could not place the staged folder. Nothing was changed"; }
+  rm -rf "$SCR"
+  note "graphics path: $GFX$(graphics_path_caveat)"
+}
+# kdk_args <mode>: the package for Apple's drivers can download Apple's Kernel Debug Kit (about 1.2 GB) in its dry run.
+# It keeps the image in this run's private folder, and the install is given that image (its Apple signature is checked
+# again there), so it is downloaded once. Other packages get nothing.
+kdk_args() {
+  local k; KARGS=(); apple_pkg || return 0
+  if [ "$1" = --dry-run ]; then KARGS=(--kdk-keep "$PRIV/kdk"); return 0; fi
+  for k in "$PRIV"/kdk/*.dmg; do [ -f "$k" ] && KARGS=(--kdk "$k"); done; return 0
 }
 # ai_args: the driver installer's --local-ai when the user asked for Local AI. Only the NVIDIA driver package carries it
 # (it runs on the NVIDIA card); on a PC staged for Apple's or the test graphics drivers it is said once and left out.
@@ -1059,6 +1258,7 @@ sets() { plutil -replace "$1" -string "$2" "$AC" 2>/dev/null || plutil -insert "
 # (an empty answer stages as an NVIDIA PC does, which is what every kit before these paths did).
 stage_path() {
   local g d; GFX=""
+  [ "$LINKFALLBACK" = 1 ] && { GFX=test; return 0; }   # driver_dry_or_stop found that Apple's drivers do not link here
   [ $GPUS_GIVEN = 1 ] || GPUS=$(nvidia_ids)
   for g in $GPUS; do card_supported "$(upper "$g")" && { GFX=nvidia; return 0; }; done
   # a Maxwell/Pascal card with its driver asked for is an NVIDIA machine (its Tahoe may run it on NVIDIA's web driver,
@@ -1066,17 +1266,107 @@ stage_path() {
   legacy_wanted && { GFX=nvidia; return 0; }
   if [ $DISPLAYS_GIVEN = 0 ] && [ $GPUS_GIVEN = 0 ]; then DISPLAYS=$(display_ids); fi
   if [ $APPLEIDS_GIVEN = 0 ] && [ $GPUS_GIVEN = 0 ]; then APPLEIDS="$(apple_graphics_ids) $(accelerated_ids)"; fi
+  rdna4_here && { GFX=apple; return 0; }
+  arc_here && { GFX=apple; return 0; }
   for d in $DISPLAYS; do d=$(upper "$d")
-    case "$d" in 1002:*|8086:*) ;; 10DE:*) printf '%s\n' $APPLEIDS | grep -qx "$d" || continue;; *) continue;; esac   # NVIDIA only when a Tahoe driver here runs it
-    if printf '%s\n' $APPLEIDS | tr '[:lower:]' '[:upper:]' | grep -qx "$d"; then GFX=apple; return 0; fi
+    case "$d" in 1002:*) ;; 8086:*) intel_nometal "$d" && continue;; 10DE:*) apple_runs "$d" || continue;; *) continue;; esac   # NVIDIA only when a Tahoe driver here runs it
+    if apple_runs "$d"; then GFX=apple; return 0; fi
     # shellcheck disable=SC2209 # the value is the command name itself, not its output
     [ -n "$GFX" ] || GFX=test
   done
+  # nothing else to start on but an NVIDIA card older than Kepler or Sandy Bridge graphics: the test path, whose firmware
+  # framebuffer gives the desktop and which never stages NVRM (nor NMXGPU's take-the-screen argument: not_for_this)
+  [ -n "$GFX" ] || ! nometal_only $DISPLAYS >/dev/null || GFX=test
   # On macOS 27 itself (the local step) the Tahoe drivers this Mac runs on were linked into its auxiliary collection,
   # not copied to /System/Library/Extensions, so the list above finds none and the Mac read as a test-driver machine.
   # The package for Apple's drivers keeps its record in this macOS 27's data volume: a Mac it set up stays on it.
   if [ "$GFX" != apple ] && [ -s "${GG_APPLE_RECORD:-/Library/NullMoth/golden-gate/apple/added.list}" ]; then GFX=apple; fi
   return 0
+}
+# What the chosen graphics path means for this machine, in one clause. A PC whose card has no driver of ours and
+# none of Apple's is staged on the test drivers, which have brought a desktop up on some Intel graphics and on no
+# AMD card yet: 18 of the 28 machines that never reached a desktop in the week of 2026-12-08 had no supported card,
+# and nothing in the staging had told them so.
+# Every AMD id Apple's macOS 26.7.1 controllers and accelerators match (Polaris, Vega, Navi 10/12/14/21/23). The test
+# driver leaves exactly these to Apple's driver (nmx_amdgpu_safe.c apple_native_ids), so on the test path such a card
+# gets no driver at all and macOS 27 runs on the firmware's display.
+amd_apple_native() {
+  case "$1" in
+    1002:67C[0124789ACF]|1002:67D0|1002:67DF|1002:67E[013789BF]|1002:67FF) return 0;;
+    1002:686[0-4789A-F]|1002:687F|1002:69A[0-3F]|1002:66A[0-37F]) return 0;;
+    1002:731[0289ABF]|1002:734[0137F]|1002:736[02]|1002:73A[023BEF]|1002:73BF|1002:73E[03]|1002:73FF) return 0;;
+  esac
+  return 1
+}
+# AMD graphics that only a third-party plug-in drives in macOS 26, none of which runs on macOS 27: RDNA 4 (Navi 48 and
+# Navi 44, the ranges p1401/amd_gpu.py names; AMDRadeonRDNA4 on macOS 26) and Ryzen processor graphics (amd_gpu.py's
+# APU ids; NootedRed on macOS 26). A Ryzen desktop on 27 also needs a NootedRed built for 27 and Metal adapters for
+# Apple's macOS 26 AMD user space, neither of which NullMoth has or may carry.
+amd_plugin_kind() {
+  case "$1" in
+    1002:75[5-6]?|1002:759?|1002:75A?) echo rdna4;;
+    1002:15DD|1002:15D8|1002:15E7|1002:1636|1002:164C|1002:1638|1002:163F|1002:1506|1002:1681|1002:164E|1002:13C0|\
+    1002:15BF|1002:15C8|1002:150E|1002:1586|1002:1900) echo apu;;
+    *) return 1;;
+  esac
+}
+# rdna4_here: this machine has an RX 9000 card and the kit carries the driver package for it (DISPLAYS read first).
+# Such a machine stages on the apple path, whose installer links the card's kernel drivers from the kit; never on the
+# test path, where the test driver would claim the same card.
+rdna4_here() {
+  local d; khas driver_rdna4.dir || return 1
+  # only the three ids the package's own kexts match (RX 9070, 9070 XT, 9060 XT): another RX 9000 id would get drivers that never attach
+  for d in $(printf '%s' "${DISPLAYS:-}" | tr '[:lower:]' '[:upper:]'); do case "$d" in 1002:7550|1002:7551|1002:7590) return 0;; esac; done
+  return 1
+}
+# intel_arc_id: an Intel Arc A-series (DG2) card: the 25 ids ArcXe's own kext matches (ArcXe 0.30.0, ArcXe.kext's
+# IOPCIPrimaryMatch): 5690-5697, 56A0-56A6, 56B0-56B3, 56BA-56BF. Intel's built-in graphics (Gen 11 and newer, Xe-LP) is
+# not one of them.
+intel_arc_id() { case "$(upper "$1")" in 8086:569[0-7]|8086:56A[0-6]|8086:56B[0-3]|8086:56B[A-F]) return 0;; esac; return 1; }
+# arc_here: this machine has an Arc card and the kit carries the driver package for it (DISPLAYS read first). Such a
+# machine stages on the apple path, whose installer links the card's kernel drivers from the kit; never on the test
+# path, where the test driver would claim the same card. Beside an RX 9000 card the RX 9000 package wins (one package).
+arc_here() {
+  local d; khas driver_arcxe.dir || return 1
+  for d in $(printf '%s' "${DISPLAYS:-}" | tr '[:lower:]' '[:upper:]'); do intel_arc_id "$d" && return 0; done
+  return 1
+}
+# apple_pkg: the package in hand is linked by the Apple-path installer (its own, or the RX 9000 or Arc package that runs it)
+apple_pkg() { [ "$dkey" = driver_apple ] || [ "$dkey" = driver_rdna4 ] || [ "$dkey" = driver_arcxe ]; }
+graphics_path_caveat() {
+  local d native=0 plugin="" other=0 arc=0 running=0
+  local RDNA4_27="A community macOS 27 package for the RX 9070 and 9070 XT, made for Liberator by others and not checked by NullMoth, is at github.com/ekremx25/9070XT-Hackintosh-macOS27"
+  for d in $(printf '%s' "${DISPLAYS:-}" | tr '[:lower:]' '[:upper:]'); do
+    amd_apple_native "$d" && native=1
+    intel_arc_id "$d" && arc=1
+    if amd_plugin_kind "$d" >/dev/null; then plugin=${plugin:-$(amd_plugin_kind "$d")}
+      [ "$GFX" = apple ] && apple_runs "$d" && running=1
+    elif [ "$GFX" = apple ] && apple_runs "$d"; then other=1; fi
+  done
+  case "$GFX" in
+    test) if [ "$arc" = 1 ]; then
+            printf '%s' " (the test drivers: macOS 27 has no driver for this Intel Arc card from Apple or NullMoth, and this kit carries no Arc package, so expect the firmware's display without acceleration)"
+          elif [ "$plugin" = rdna4 ]; then
+            printf '%s' " (the test drivers: macOS 27 has no driver for this RX 9000 card from Apple or NullMoth, and the test driver has never run on one, so expect the firmware's display without acceleration. $RDNA4_27)"
+          elif [ "$plugin" = apu ]; then
+            printf '%s' " (the test drivers: macOS 27 has no driver for this AMD processor graphics from Apple or NullMoth, and the test driver has never run on one, so expect the firmware's display without acceleration. Send the logs if it does not reach the desktop)"
+          elif [ "$native" = 1 ]; then
+            if [ "${LINKFALLBACK:-0}" = 1 ]; then printf '%s' " (the test drivers: Apple's drivers for this AMD card from macOS 26 do not link against macOS 27.2,"
+            else printf '%s' " (the test drivers: this macOS 26 has none of Apple's drivers for this AMD card,"; fi
+            printf '%s' " and the test driver leaves a card Apple's drivers cover alone, so macOS 27 starts on the firmware's display without acceleration. Send the logs if it does not reach the desktop)"
+          else printf '%s' " (the test drivers: this PC has no card the NullMoth driver supports and none that Apple's own drivers cover, so macOS 27 may start without graphics. Send the logs if it does not reach the desktop)"; fi;;
+    apple) if [ "$arc" = 1 ] && arc_here && ! rdna4_here; then
+             printf '%s' " (the ArcXe driver for Intel Arc A-series cards that this kit carries: a community driver under the MIT licence, not written by NullMoth, tried by its authors on macOS 26 only and not run on NullMoth's own hardware. It needs the card's Resizable BAR off, or OpenCore's Booter > Quirks > ResizeAppleGpuBars set to 0, and Kernel > Quirks > DisableIoMapper on, which this app does not set. Send the logs if macOS 27 does not reach the desktop)"
+           elif rdna4_here; then   # whichever AMD id was listed first: beside Ryzen graphics, plugin can read apu
+             printf '%s' " (the RDNA4 driver for Radeon RX 9000 cards that this kit carries: a community driver under the MIT licence, not written by NullMoth and not run on NullMoth's own hardware. Send the logs if macOS 27 does not reach the desktop)"
+           elif [ "$plugin" = rdna4 ] && [ "$other" = 0 ]; then
+             printf '%s' " (this RX 9000 card is accelerated in macOS 26 by the AMDRadeonRDNA4 plug-in, which does not run on macOS 27, so macOS 27 starts on the firmware's display without acceleration. $RDNA4_27)"
+           elif [ "$plugin" = apu ] && [ "$running" = 1 ] && [ "$other" = 0 ]; then
+             printf '%s' " (this AMD processor graphics runs on Apple's AMD drivers in this macOS 26 through a plug-in you installed yourself. NullMoth carries Apple's drivers into macOS 27 but neither provides nor checks that plug-in and has not seen one work there, so the plug-in stays off on macOS 27 until you turn it on in the drivers list, and macOS 27 starts on the firmware's display without acceleration if it does not work. Send the logs either way)"
+           elif [ "$plugin" = apu ] && [ "$other" = 0 ]; then
+             printf '%s' " (this AMD processor graphics is accelerated in macOS 26 by a plug-in such as NootedRed, which does not run on macOS 27 and which NullMoth cannot carry, so macOS 27 starts on the firmware's display without acceleration)"
+           else printf '%s' " (Apple's own graphics drivers, taken from this machine's macOS 26)"; fi;;
+  esac
 }
 in_kit_list() {  # $1 = manifest key of a list of strings, $2 = the string
   local n i; n=$(kv "$1") || return 1
@@ -1087,9 +1377,15 @@ in_kit_list() {  # $1 = manifest key of a list of strings, $2 = the string
 # arguments on a machine that starts on other graphics, and what only a PC needs (its SMC stand-in's argument) on a Mac.
 not_for_this() {
   case "$GFX" in apple|test) in_kit_list only.nvidia "$1" && return 0;; esac
+  # the RX 9000 card's start-up driver goes only to a machine that has the card and gets its package
+  { [ "$GFX" = apple ] && rdna4_here; } || { in_kit_list only.rdna4 "$1" && return 0; }
+  # the Arc card's framebuffer argument likewise: only on a machine that has the card and gets its package
+  { [ "$GFX" = apple ] && arc_here && ! rdna4_here; } || { in_kit_list only.arcxe "$1" && return 0; }
   # the AMD/Intel driver's take-the-screen arguments belong to the built-in graphics path only: on an NVIDIA PC (or a
   # Mac on Apple's drivers) they would hand a working iGPU's outputs to a test driver
   [ "$GFX" = test ] || { in_kit_list only.test "$1" && return 0; }
+  # Sandy Bridge graphics has no driver of ours either: NMXGPU is not asked to take it, so the firmware keeps the screen
+  case "$1" in nmxintel=*) intel_all_nometal && return 0;; esac
   # The built-in graphics driver (only.igpu) is not staged on an NVIDIA PC. A hybrid laptop that asked for it
   # (--hybrid-igpu, never chosen by detection) keeps it, and still leaves out the take-the-screen arguments above, so
   # the NVIDIA card keeps the console. UNVERIFIED on hardware; who owns the panel (iGPU-wired or muxed) is the owner's call.
@@ -1144,9 +1440,20 @@ reaches_27() { case "${1%%.*}" in '') return 0;; *[!0-9]*) return 1;; esac; [ "$
 IDFORM=""; IDBOARD=""; KEEPMODEL=""
 NOT27=""; DEP27=""; NOTABLES=0     # what apply_kit reports: kexts kept off macOS 27 (DEP27: codeless ones held with
                                    # their driver, "kext>driver"), and identity tables it could not write
-PATCH_ON=0; PATCH_OWN=0; PATCH_OFF=0; PATCH_OFF_NAMES=""; PATCH_AMD=0   # kernel patches: carried to 27, replaced by the kit's own, left at 26
+PATCH_ON=0; PATCH_OWN=0; PATCH_OFF=0; PATCH_OFF_NAMES=""; PATCH_LEFT=0; PATCH_LEFT_NAMES=""; PATCH_AMD=0; PATCH_BUILD=""   # kernel patches: carried to 27, replaced by the kit's own, left at 26
 kit_brings() { local n j; n=$(kv kexts) || return 1; j=0; while [ "$j" -lt "$n" ]; do [ "$(kv kexts.$j.name)" = "$1" ] && return 0; j=$((j + 1)); done; return 1; }
 choice_of() { [ -f "$EFI/$CHOICES" ] && [ ! -L "$EFI/$CHOICES" ] && awk -F'\t' -v k="$1" '$2 == k { v = $1 } END { print v }' "$EFI/$CHOICES"; }
+# apu_plugin_at: Kernel.Add entry $1 of $AC is a Lilu plug-in of the user's own (its Info.plist lists Lilu among its
+# libraries) on a machine with Ryzen processor graphics. Such a plug-in is the user's own way of getting Apple's AMD drivers
+# to take the chip in macOS 26. It is never named here and never carried: it may be turned on for macOS 27 only by an
+# explicit choice, because nothing says it works there and a start that fails must still leave the firmware's display.
+apu_plugin_at() {
+  local d ok=1 p
+  for d in $(printf '%s' "${DISPLAYS:-$(display_ids)}" | tr '[:lower:]' '[:upper:]'); do [ "$(amd_plugin_kind "$d")" = apu ] && ok=0; done
+  [ "$ok" = 0 ] || return 1
+  p="$(dirname "$AC")/Kexts/$(cget "Kernel.Add.$1.BundlePath")/$(cget "Kernel.Add.$1.PlistPath")"
+  [ -f "$p" ] && [ ! -L "$p" ] && plutil -p "$p" 2>/dev/null | grep -q '"as.vit9696.Lilu" =>'
+}
 # What the user chose for single drivers on this partition, applied to the config at $AC. It comes after every rule
 # of the kit and wins: "off" stops a driver at macOS 26 (never one the kit itself brings); "on" lets a driver the kit
 # holds back by default but allows to be tried (may_27) load on macOS 27. A driver with no choice goes back to the
@@ -1164,7 +1471,7 @@ apply_choices() {
       if [ "$verb" = off ]; then
         if reaches_27 "$mx"; then sets "Kernel.Add.$i.MaxKernel" 26.99.99 || { bad "could not turn $name off"; return 1; }; fi
         OFF27="$OFF27 $name"
-      elif [ "$verb" = on ] && in_kit_list may_27 "$name"; then
+      elif [ "$verb" = on ] && { in_kit_list may_27 "$name" || apu_plugin_at "$i"; }; then
         if [ "$mx" = 26.99.99 ]; then sets "Kernel.Add.$i.MaxKernel" "" || { bad "could not turn $name on"; return 1; }; fi
         ON27="$ON27 $name"
       elif in_kit_list try_27 "$name" && [ "$mx" = 26.99.99 ]; then
@@ -1200,6 +1507,17 @@ one_clock() {     # $1 = the OC folder being made (its config is $AC)
   n=$(index_of NMXRTC.kext) || return 0
   plutil -replace "Kernel.Add.$n.Enabled" -bool false "$AC" || { bad "could not leave NMXRTC out"; return 1; }
   note "kept this machine's AppleRTC; NullMoth's clock driver (NMXRTC) is left out so only one clock runs"
+}
+# NVRM.kext drives only the cards in nvidia_gsp_ids.json. With only older NVIDIA cards (the Maxwell/Pascal route) it still
+# claims the card and refuses it at go(2) (kIOReturnUnsupported), and NVAccel and the userland driver then use it, since
+# they look for NVRMLegacy only when no NVRM is there. Its entry stays, turned off, so a renewal does not carry it back.
+open_rm_off_without_its_card() {
+  local g n
+  [ "$GFX" = nvidia ] && [ -n "${GPUS:-}" ] || return 0
+  for g in $GPUS; do card_supported "$g" && return 0; done
+  n=$(index_of NVRM.kext) || return 0
+  plutil -replace "Kernel.Add.$n.Enabled" -bool false "$AC" || { bad "could not turn NVRM off"; return 1; }
+  note "no NVIDIA card here is one NullMoth's resource manager (NVRM) drives ($GPUS): it is left out, so NVIDIA's own driver has the card"
 }
 legacy_wifi() {   # $1 = the Kexts folder of the copy being changed
   local kd=$1 s i have=0 tool="$KIT/driver_apple/nmwifirename" tmp pair b e n
@@ -1303,11 +1621,23 @@ apply_kit() {    # $1 = the OC folder to change
   local added=" " nown j
   n=$(cget Kernel.Patch); case "$n" in ''|*[!0-9]*) n=0;; esac
   if [ "$n" -gt 0 ] && khas patches_27; then
-    local marks=" " owns=" " mk mx mn pcount o hit key val
+    local marks=" " owns=" " lefts=" " nleft mk mx mn pcount o hit key val kb vb
     m=$(kv patches_27); case "$m" in ''|*[!0-9]*) m=0;; esac
+    # A carried patch was checked against one macOS 27 build's kernel. If the volume holds another build, the check does
+    # not speak for it: carry nothing, and the count below says so (on AMD that stops the staging).
+    kb=$(kit_build27)
+    vb=$([ -n "${SYS:-}" ] && pex ProductBuildVersion "${SYS}/System/Library/CoreServices/SystemVersion.plist" 2>/dev/null)
+    if [ -n "$kb" ] && [ -n "$vb" ] && [ "$kb" != "$vb" ]; then
+      m=0; PATCH_BUILD="$vb"
+      note "this macOS 27 volume is build $vb and the kit's kernel patches were checked against $kb: none is carried"
+    fi
     j=0; while [ "$j" -lt "$m" ]; do marks="$marks$(kv patches_27.$j) "; j=$((j + 1)); done
     nown=$(kv patches_27_own) || nown=0; case "$nown" in ''|*[!0-9]*) nown=0;; esac
     j=0; while [ "$j" -lt "$nown" ]; do owns="$owns$(kv patches_27_own.$j.for):$j "; j=$((j + 1)); done
+    # The patches the kit's checker looked at and ruled out. One of these is a decision of ours, not an unknown: it
+    # stays at macOS 26 and the staging goes on. Only a patch the checker has never seen stops an AMD machine.
+    nleft=$(kv patches_27_left) || nleft=0; case "$nleft" in ''|*[!0-9]*) nleft=0;; esac
+    j=0; while [ "$j" -lt "$nleft" ]; do lefts="$lefts$(kv patches_27_left.$j.mark) "; j=$((j + 1)); done
     pcount=$n; i=0
     while [ "$i" -lt "$pcount" ]; do
       mx=$(cget "Kernel.Patch.$i.MaxKernel"); mn=$(cget "Kernel.Patch.$i.MinKernel")
@@ -1328,9 +1658,13 @@ apply_kit() {    # $1 = the OC folder to change
             done
             [ $hit = 1 ] || { bad "could not find the kit's own patches for kernel patch $i"; return 1; }
             PATCH_OWN=$((PATCH_OWN + 1));;
-          *) PATCH_OFF=$((PATCH_OFF + 1))
-            val=$(cget "Kernel.Patch.$i.Comment" | tr -c 'A-Za-z0-9 _.,|:+()/-' ' ' | cut -c1-90)
-            PATCH_OFF_NAMES="$PATCH_OFF_NAMES${PATCH_OFF_NAMES:+; }${val:-patch $i}";; esac;; esac
+          *) val=$(cget "Kernel.Patch.$i.Comment" | tr -c 'A-Za-z0-9 _.,|:+()/-' ' ' | cut -c1-90)
+            case "$lefts" in
+              *" $mk "*) PATCH_LEFT=$((PATCH_LEFT + 1))
+                PATCH_LEFT_NAMES="$PATCH_LEFT_NAMES${PATCH_LEFT_NAMES:+; }${val:-patch $i}";;
+              *) PATCH_OFF=$((PATCH_OFF + 1))
+                PATCH_OFF_NAMES="$PATCH_OFF_NAMES${PATCH_OFF_NAMES:+; }${val:-patch $i}";;
+            esac;; esac;; esac
       fi
       i=$((i + 1)); done
   fi
@@ -1345,7 +1679,8 @@ apply_kit() {    # $1 = the OC folder to change
       j=0; while [ "$j" -lt "$nown" ]; do
         case "$added" in *" $j "*) ;; *) add_own_patch "$j" || return 1; added="$added$j "; PATCH_AMD=$((PATCH_AMD + 1));; esac
         j=$((j + 1)); done
-    fi;; esac
+    fi
+    patches_left_warning;; esac
 
   # system kexts the injected NVIDIA driver links against: in the boot collection on macOS 27
   m=$(kv force); [ -n "$m" ] || m=0; j=0
@@ -1448,10 +1783,17 @@ EOF
   # driver sizes the card's BAR itself later in the start; a full-size BAR from the firmware is moved by the PCI setup
   # under the boot console, and the verbose text then stops until the window server starts. Measured on macOS 27.2
   # with an RTX 50-series card: with the cap the text runs to the login window.
+  # That is one card; others reached a desktop only without the cap (-1). So a value someone chose is kept. On a renewal
+  # that is a value in the macOS 27 files in use other than the 8 written here (changed by hand since). At staging it is
+  # a value in this PC's own files other than -1 (OpenCore's default, and what the Mac app sets with its driver) and 0
+  # (1401's installer sets that); an absent key is not a choice either.
+  BARKEPT=""
   if [ "$EFIKIND" != mac ] && [ "$GFX" != apple ] && [ "$GFX" != test ]; then
     [ "$(plutil -type Booter "$AC" 2>/dev/null)" = dictionary ] || plutil -insert Booter -dictionary "$AC" || { bad "could not add Booter to the config"; return 1; }
     [ "$(plutil -type Booter.Quirks "$AC" 2>/dev/null)" = dictionary ] || plutil -insert Booter.Quirks -dictionary "$AC" || { bad "could not add Booter/Quirks to the config"; return 1; }
-    plutil -replace Booter.Quirks.ResizeAppleGpuBars -integer 8 "$AC" || { bad "could not set ResizeAppleGpuBars"; return 1; }
+    if [ "$STEP" = refresh ]; then val=$(pex Booter.Quirks.ResizeAppleGpuBars "$EFI/OC/config.plist"); case "$val" in -1|[0-79]|1[0-9]) BARKEPT=$val;; esac
+    else val=$(cget Booter.Quirks.ResizeAppleGpuBars); case "$val" in [1-79]|1[0-9]) BARKEPT=$val;; esac; fi
+    plutil -replace Booter.Quirks.ResizeAppleGpuBars -integer "${BARKEPT:-8}" "$AC" || { bad "could not set ResizeAppleGpuBars"; return 1; }
   fi
 
   # model identity follows the kind of machine (the same rule as the builder's): a desktop is a Mac Studio, a laptop
@@ -1521,8 +1863,15 @@ EOF
     # above, the kext stops with it: a codeless I2C kext with no limit, on a laptop whose I2C driver was held at 26,
     # matched on macOS 27 with no driver to finish it, and WindowServer waited forever for those devices to go quiet.
     # The driver is found by its bundle identifier anywhere in the kext's Info.plist (its personalities or libraries).
+    # Apple's ACPI platform driver is one such driver on every machine: on macOS 27 NullMoth's platform driver takes its
+    # place, so an entry that names Apple's (CPUFriendDataProvider's does, on each processor) waits for a driver that never
+    # loads, and the processors never go quiet.
+    capids="$capids com.apple.driver.AppleACPIPlatform=@acpi"
+    # Apple's Broadcom Wi-Fi drivers are not in macOS 27 at all (read from 27.2's own Extensions folder): an injector that
+    # names one holds the card the same way.
+    capids="$capids com.apple.driver.AirPort.BrcmNIC=@gone com.apple.driver.AirPort.Brcm4360=@gone com.apple.driver.AirPort.Brcm4331=@gone"
     i=0
-    while [ -n "$capids" ] && [ "$i" -lt "$n" ]; do
+    while [ "$i" -lt "$n" ]; do
       name=$(bundle_at "$i"); exe=$(cget "Kernel.Add.$i.ExecutablePath")
       if [ "$(cget "Kernel.Add.$i.Enabled")" = true ] && [ -z "$exe" ] && reaches_27 "$(cget "Kernel.Add.$i.MaxKernel")"; then
         case "$keep" in *" $name "*) ;; *)
@@ -1593,6 +1942,7 @@ EOF
       i=$((i + 1)); done
   fi
   legacy_wifi "$kd" || return 1
+  open_rm_off_without_its_card || return 1
   builtin_devices || return 1
   plutil -lint "$AC" >/dev/null || { bad "the changed config is not a valid property list"; return 1; }
 }
@@ -1633,15 +1983,27 @@ preflight)
     GFX=""; CHIP=""
     if [ $DISPLAYS_GIVEN = 0 ] && [ $GPUS_GIVEN = 0 ]; then DISPLAYS=$(display_ids); fi
     if [ $APPLEIDS_GIVEN = 0 ] && [ $GPUS_GIVEN = 0 ]; then APPLEIDS="$(apple_graphics_ids) $(accelerated_ids)"; fi
-    for d in $DISPLAYS; do d=$(upper "$d")
-      case "$d" in 1002:*|8086:*) ;; 10DE:*) printf '%s\n' $APPLEIDS | grep -qx "$d" || continue;; *) continue;; esac   # NVIDIA only when a Tahoe driver here runs it
-      if printf '%s\n' $APPLEIDS | tr '[:lower:]' '[:upper:]' | grep -qx "$d"; then GFX=apple; CHIP=$d; break; fi
+    RDNA4CHIP=""; ARCCHIP=""
+    if ! rdna4_here && arc_here; then
+      for d in $DISPLAYS; do d=$(upper "$d"); intel_arc_id "$d" && { GFX=apple; CHIP=$d; ARCCHIP=$d; break; }; done
+    fi
+    if rdna4_here; then
+      for d in $DISPLAYS; do d=$(upper "$d"); [ "$(amd_plugin_kind "$d")" = rdna4 ] && { GFX=apple; CHIP=$d; RDNA4CHIP=$d; break; }; done
+    fi
+    for d in $DISPLAYS; do d=$(upper "$d"); [ -z "$RDNA4CHIP$ARCCHIP" ] || break
+      case "$d" in 1002:*) ;; 8086:*) intel_nometal "$d" && continue;; 10DE:*) apple_runs "$d" || continue;; *) continue;; esac   # NVIDIA only when a Tahoe driver here runs it
+      if apple_runs "$d"; then GFX=apple; CHIP=$d; break; fi
       # shellcheck disable=SC2209 # the value is the command name itself, not its output
       [ -n "$GFX" ] || { GFX=test; CHIP=$d; }
     done
+    [ -n "$GFX" ] || ! CHIP=$(nometal_only $DISPLAYS) || GFX=test
     case "$GFX" in
-      apple) what="$(chip_maker "$CHIP") graphics ($CHIP), which Apple's own driver in this macOS runs";;
-      test)  what="$(chip_maker "$CHIP") graphics ($CHIP), which 1401's test driver runs";;
+      apple) what="$(chip_maker "$CHIP") graphics ($CHIP), which Apple's own driver in this macOS runs"
+             [ -z "$RDNA4CHIP" ] || what="a Radeon RX 9000 card ($CHIP), which the community RDNA4 driver in this kit is meant to run"
+             [ -z "$ARCCHIP" ] || what="an Intel Arc card ($CHIP), which the community ArcXe driver in this kit is meant to run";;
+      test)  what="$(chip_maker "$CHIP") graphics ($CHIP), which 1401's test driver runs"
+             case "$CHIP" in 10DE:*) what="an NVIDIA card older than Kepler ($CHIP), which no driver accelerates";; esac
+             intel_nometal "$CHIP" && what="Intel graphics older than Ivy Bridge ($CHIP), which no driver accelerates";;
     esac
     if [ -z "$GFX" ]; then check 1 "no NVIDIA card the driver takes was found (found:${GPUS:- none}${DISPLAYS:+; other graphics:$DISPLAYS})"
     elif kit_carries "$GFX"; then check 0 "this Mac has $what, and this kit carries macOS 27 graphics for it"
@@ -1649,7 +2011,10 @@ preflight)
     else check 1 "this Mac has $what; this kit has no macOS 27 graphics for it yet (it carries: $(kit_paths)). No NVIDIA card the driver takes was found (found:${GPUS:- none})"
     fi
   fi
-  [ -z "$GFX" ] || note "graphics path: $GFX"
+  [ -z "$GFX" ] || note "graphics path: $GFX$(graphics_path_caveat)"
+  [ "$GFX" = nvidia ] || kepler_hint
+  case "$GFX" in test|apple) intel_hint;; esac
+  prekepler_note
   # A kind of PC macOS 27 has not been started on yet is said, not refused: every PC that 1401 builds for and the
   # driver runs on under macOS 26 may try it.
   [ -n "$CPUV" ] || CPUV=$(sysctl -n machdep.cpu.vendor 2>/dev/null)
@@ -1785,15 +2150,20 @@ stage)
   if [ "$EFIKIND" = mac ]; then note "model: this Mac's own (not changed)"
   elif [ -z "$IDBOARD" ]; then note "model: $(pex PlatformInfo.Generic.SystemProductName "$EFI/$STAGED/config.plist")$([ $KITMODEL = 0 ] || echo ' (kept from the kit, as asked)')"
   else note "model: $(pex PlatformInfo.Generic.SystemProductName "$EFI/$STAGED/config.plist") ($(identity_name "$IDFORM"), board ID $IDBOARD, which Apple's Software Update keys its macOS 27 updates on). The model follows the kind of machine: a desktop is a Mac Studio, a laptop on built-in graphics a MacBook Air, a laptop with a graphics card a MacBook Pro"; fi
-  [ -z "$GFX" ] || note "graphics path: $GFX"
+  [ -z "$GFX" ] || note "graphics path: $GFX$(graphics_path_caveat)"
+  [ -z "$BARKEPT" ] || note "GPU BAR: this PC's own setting is kept (ResizeAppleGpuBars $BARKEPT); without one 1401 sets 8"
   for k in $NOT27; do note "$k was never run on macOS 27: it stays on macOS 26 and does not load on macOS 27"; done
-  for k in $DEP27; do note "${k%%>*} has no code of its own and only serves ${k#*>}, which stays on macOS 26: it stays on macOS 26 too"; done
+  for k in $DEP27; do case "$k" in
+    *">@acpi") note "${k%%>*} has no code of its own and only serves Apple's ACPI platform driver, which macOS 27 does not load here (NullMoth's platform driver takes its place): it stays on macOS 26, or macOS 27 would wait forever at the wallpaper";;
+    *">@gone") note "${k%%>*} has no code of its own and only serves an Apple driver that macOS 27 no longer has: it stays on macOS 26, or macOS 27 would wait forever at the wallpaper";;
+    *) note "${k%%>*} has no code of its own and only serves ${k#*>}, which stays on macOS 26: it stays on macOS 26 too";; esac; done
   [ -z "$TRY27" ] || note "not proven on macOS 27 yet, and on:$TRY27. If macOS 27 does not reach its desktop, start macOS 26 and turn them off there (Drivers on macOS 27), then send the logs"
   [ -z "$OFF27" ] || note "off on macOS 27 by your choice:$OFF27"
   [ -z "$ON27" ] || note "on for macOS 27 by your choice:$ON27"
   [ $((PATCH_ON + PATCH_OWN)) = 0 ] || note "kernel patches for macOS 27: $PATCH_ON carried as they are (checked against this macOS 27 kernel)$([ $PATCH_OWN = 0 ] || echo ", $PATCH_OWN replaced by the kit's own")"
   [ "$PATCH_AMD" = 0 ] || note "kernel patches for macOS 27: $PATCH_AMD of the kit's own added for this AMD processor (the non-monotonic time checks)"
-  [ $PATCH_OFF = 0 ] || note "$PATCH_OFF kernel patch(es) of this PC were not checked against macOS 27 and stay off there: $PATCH_OFF_NAMES"
+  [ $PATCH_LEFT = 0 ] || note "$PATCH_LEFT kernel patch(es) of this PC were checked against macOS 27 and do not belong there; they stay at macOS 26: $PATCH_LEFT_NAMES"
+  [ $PATCH_OFF = 0 ] || note "$PATCH_OFF kernel patch(es) of this PC were never checked against macOS 27 and stay off there: $PATCH_OFF_NAMES"
   [ $NOTABLES = 0 ] || [ "$EFIKIND" = mac ] || note "this PC's config has no serial number and UUID of its own, so the Mac identity tables were not written"
   note "driver package: $DNOTE"
   note "system package: $SNOTE"
@@ -2075,6 +2445,7 @@ refresh)
     note "BACKUP the startup files that were in use are kept at EFI/$RENEWED on the startup partition"
   fi
   ok "the macOS 27 startup files are now this kit's; macOS 26's are still kept at EFI/$KEPT. Restart to use them"
+  [ -z "$BARKEPT" ] || note "GPU BAR: the setting in the macOS 27 startup files is kept (ResizeAppleGpuBars $BARKEPT); without one 1401 sets 8"
   [ $((PATCH_ON + PATCH_OWN)) = 0 ] || note "kernel patches for macOS 27: $PATCH_ON carried as they are$([ $PATCH_OWN = 0 ] || echo ", $PATCH_OWN replaced by the kit's own")"
   [ "$PATCH_AMD" = 0 ] || note "kernel patches for macOS 27: $PATCH_AMD of the kit's own added for this AMD processor (the non-monotonic time checks)"
   echo "RESULT ok"; exit 0;;
@@ -2128,7 +2499,7 @@ drivers)
   else
     index_of "$want" >/dev/null || stop "this PC's startup files have no driver named $want. Nothing was changed"
     ! kit_brings "$want" || stop "$want is part of macOS 27 support itself and cannot be turned off here. Nothing was changed"
-    if [ -n "$DRVON" ] && [ -z "$(choice_of "$want")" ] && ! in_kit_list may_27 "$want"; then
+    if [ -n "$DRVON" ] && [ -z "$(choice_of "$want")" ] && ! in_kit_list may_27 "$want" && ! apu_plugin_at "$(index_of "$want")"; then
       stop "$want is not a driver that may be turned on for macOS 27: it was never run there, or it needs something macOS 27 does not have. Nothing was changed"; fi
     names="$want
 "
@@ -2139,7 +2510,7 @@ drivers)
   while IFS= read -r nm; do [ -n "$nm" ] || continue
     awk -F'\t' -v k="$nm" '$2 != k' "$CF.new" > "$CF.new2" && mv -f "$CF.new2" "$CF.new" || { rm -f "$CF.new" "$CF.new2"; stop "the record of driver choices could not be written. Nothing was changed"; }
     if [ -n "$DRVOFF" ]; then printf 'off\t%s\n' "$nm" >> "$CF.new"
-    elif [ "$DRVON" != all ] && in_kit_list may_27 "$nm"; then printf 'on\t%s\n' "$nm" >> "$CF.new"; fi
+    elif [ "$DRVON" != all ] && { in_kit_list may_27 "$nm" || apu_plugin_at "$(index_of "$nm")"; }; then printf 'on\t%s\n' "$nm" >> "$CF.new"; fi
   done <<EOT
 $names
 EOT
@@ -2280,14 +2651,16 @@ finish)
   /usr/bin/env ${A2XBOARD:+A2X_BOARD=$A2XBOARD} /bin/bash "$SPAY/$sinst" --payload "$SPAY" --system "$SYS" --data "$DATA" --esp "$ROOT" --dry-run || stop "the v3 system installer refused its dry run. Nothing was changed"
   step "Checking the macOS 27 driver install (dry run)"
   tree_trusted "$KIT" || stop "the private copy of the v3 kit changed. Nothing was changed"
-  GG_EFIKIND=$(is_mac_efi && echo mac || echo pc) /bin/bash "$PAY/$inst" --payload "$PAY" --system "$SYS" --data "$DATA" --esp "$ROOT" ${AIARGS[@]+"${AIARGS[@]}"} --dry-run || stop "the v3 driver installer refused its dry run. Nothing was changed"
+  fin_driver() { kdk_args "$@"; GG_EFIKIND=$(is_mac_efi && echo mac || echo pc) /bin/bash "$PAY/$inst" --payload "$PAY" --system "$SYS" --data "$DATA" --esp "$ROOT" ${AIARGS[@]+"${AIARGS[@]}"} ${KARGS[@]+"${KARGS[@]}"} "$@"; }
+  driver_dry_or_stop fin_driver
   step "Installing the macOS 27 system package"
   tree_trusted "$KIT" || stop "the private copy of the v3 kit changed. Nothing was changed"
   /usr/bin/env ${A2XBOARD:+A2X_BOARD=$A2XBOARD} /bin/bash "$SPAY/$sinst" --payload "$SPAY" --system "$SYS" --data "$DATA" --esp "$ROOT" --apply || stop "the v3 system installer stopped; see its lines above. The driver was not installed"
   report_choice "$DATA"
   step "Installing the macOS 27 driver"
   tree_trusted "$KIT" || stop "the private copy of the v3 kit changed. The system package is installed; the driver is not"
-  GG_EFIKIND=$(is_mac_efi && echo mac || echo pc) /bin/bash "$PAY/$inst" --payload "$PAY" --system "$SYS" --data "$DATA" --esp "$ROOT" ${AIARGS[@]+"${AIARGS[@]}"} --apply || stop "the v3 driver installer stopped; see its lines above"
+  kdk_args --apply
+  GG_EFIKIND=$(is_mac_efi && echo mac || echo pc) /bin/bash "$PAY/$inst" --payload "$PAY" --system "$SYS" --data "$DATA" --esp "$ROOT" ${AIARGS[@]+"${AIARGS[@]}"} ${KARGS[@]+"${KARGS[@]}"} --apply || stop "the v3 driver installer stopped; see its lines above"
   # Which kit set it up is left on the new system, for the log collector there: the kit's name and its manifest's checksum.
   KR=$(mktemp -t 1401-kit-record) || KR=""
   if [ -n "$KR" ]; then
@@ -2315,8 +2688,10 @@ local)
   tree_trusted "$KIT" || stop "the private copy of the v3 kit changed. Nothing was changed"
   # The package for Apple's own drivers names its volumes and the startup partition (it is written for the finish
   # step, where macOS 27 is not the running system); on macOS 27 itself both volumes are the running system.
-  DARGS=(); [ "$dkey" = driver_apple ] && DARGS=(--system / --data / --esp "$ROOT")
-  GG_EFIKIND=$(machine_kind) /bin/bash "$PAY/$inst" --payload "$PAY" ${DARGS[@]+"${DARGS[@]}"} ${AIARGS[@]+"${AIARGS[@]}"} --dry-run || stop "the v3 driver installer refused its dry run. Nothing was changed"
+  # DARGS is set on each run, so after a change of package (driver_dry_or_stop) the install below uses the new one's.
+  local_driver() { DARGS=(); apple_pkg && DARGS=(--system / --data / --esp "$ROOT")
+    kdk_args "$@"; GG_EFIKIND=$(machine_kind) /bin/bash "$PAY/$inst" --payload "$PAY" ${DARGS[@]+"${DARGS[@]}"} ${AIARGS[@]+"${AIARGS[@]}"} ${KARGS[@]+"${KARGS[@]}"} "$@"; }
+  driver_dry_or_stop local_driver
   [ $CONFIRM = 1 ] || { ok "both installers passed their dry runs. Nothing was changed"; echo "RESULT ok"; exit 0; }
   step "Installing the macOS 27 system package"
   tree_trusted "$KIT" || stop "the private copy of the v3 kit changed. Nothing was changed"
@@ -2325,7 +2700,7 @@ local)
   # that kit's pair (the Mac Pro had Beta 3's, whose system collection does not match its boot collection: kmutil
   # refused the link), and finish, which refreshes them, runs from Tahoe. So here too the pair is made this kit's
   # first; it takes effect at the restart this step ends with. The PC package swaps its own pair.
-  if [ "$dkey" = driver_apple ]; then
+  if apple_pkg; then
     SYS=/; SYSID=$(vfield "$("$DISKUTIL" info -plist / 2>/dev/null)" DeviceIdentifier)
     mount | grep -q ' on / (.*read-only' && /sbin/mount -uw / 2>/dev/null
     mount | grep -q ' on / (.*read-only' && stop "the system volume could not be made writable. The system package is installed; the driver is not"
@@ -2333,7 +2708,8 @@ local)
   fi
   step "Installing the macOS 27 driver"
   tree_trusted "$KIT" || stop "the private copy of the v3 kit changed. The system package is installed; the driver is not"
-  GG_EFIKIND=$(machine_kind) /bin/bash "$PAY/$inst" --payload "$PAY" ${DARGS[@]+"${DARGS[@]}"} ${AIARGS[@]+"${AIARGS[@]}"} --apply || stop "the v3 driver installer stopped; see its lines above"
+  kdk_args --apply
+  GG_EFIKIND=$(machine_kind) /bin/bash "$PAY/$inst" --payload "$PAY" ${DARGS[@]+"${DARGS[@]}"} ${AIARGS[@]+"${AIARGS[@]}"} ${KARGS[@]+"${KARGS[@]}"} --apply || stop "the v3 driver installer stopped; see its lines above"
   ok "the macOS 27 system package and driver are set up. Restart to finish"
   echo "RESULT ok"; exit 0;;
 esac

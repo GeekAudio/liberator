@@ -266,8 +266,17 @@ void A2XCPUInterruptController::noteController(IOInterruptController *ctl)
     bool hb, hc;
     UInt32 base  = a2xNumberProp(ctl, "Base Vector Number", 0, &hb);
     UInt32 count = a2xNumberProp(ctl, "Vector Count", 0, &hc);
+    // The platform start makes this controller through IOPCIFamily's IOPCIPlatformInitialize, with 400 vectors from
+    // base 0x70 (read from IOPCIFamily's code in the macOS 27 collections; nothing there makes one without a base).
+    // A controller with no base is refused all the same: an x86 MSI's data word is the vector itself
+    // (GetMessagedInterruptAddress: data = source & 0xff), so sources from 0 would raise the processor's exception
+    // vectors. The line names the controller and what it carried.
     if (!hb || !hc || !count) {
-        IOLog("ACPI: PCI message controller without a vector range; MSI will not be delivered\n");
+        IOLog("ACPI: PCI message controller %s carries %s%s; MSI will not be delivered. A controller without a base "
+              "vector is IOPCIFamily's own, whose sources start at 0: an MSI built from them would carry a processor "
+              "exception vector\n", ctl->getMetaClass()->getClassName(),
+              hb ? "a base vector number" : "no base vector number",
+              hc ? (count ? " and a vector count" : " and an empty vector count") : " and no vector count");
         return;
     }
     fMSIBase  = base;

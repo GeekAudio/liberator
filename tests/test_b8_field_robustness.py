@@ -232,23 +232,42 @@ GiB, MiB = 1 << 30, 1 << 20
 
 class FakeStick:
     """A raw device. real_bytes < reported size wraps writes (a counterfeit-size stick); fail_after stops answering; error
-    makes every write fail with that Windows error (write-protected)."""
-    def __init__(self, real_bytes=None, fail_after=None, error=0):
+    makes every write fail with that Windows error (write-protected). not_ready = that error on the first N write calls
+    and then nothing (Windows still re-enumerating the disk); short_reads = that many reads come back cut off."""
+    def __init__(self, real_bytes=None, fail_after=None, error=0, not_ready=(0, 0), short_reads=0,
+                 flush_err=0, reopen_fails=0):
         self.real, self.fail_after, self.error, self.blocks, self.written = real_bytes, fail_after, error, {}, 0
+        self.not_ready, self.short_reads, self.writes, self.reads = list(not_ready), short_reads, 0, 0
+        self.flush_err, self.reopen_fails = flush_err, reopen_fails
     def write_at(self, off, data):
+        self.writes += 1
+        if self.not_ready[1] > 0:
+            self.not_ready[1] -= 1
+            return self.not_ready[0]
         if self.error: return self.error
         if self.fail_after is not None and self.written >= self.fail_after: return 1117
         self.written += len(data)
         self.blocks[off % self.real if self.real else off] = data
         return 0
-    def read_at(self, off, n): return 0, self.blocks.get(off % self.real if self.real else off, b"")
-    def flush(self): return 0
-    def reopen(self): return self
+    def read_at(self, off, n):
+        self.reads += 1
+        got = self.blocks.get(off % self.real if self.real else off, b"")
+        if self.short_reads > 0:
+            self.short_reads -= 1
+            return 0, got[:16]
+        return 0, got
+    def flush(self): return self.flush_err
+    def reopen(self):
+        if self.reopen_fails > 0:
+            self.reopen_fails -= 1
+            raise rawdisk.DiskError("cannot open \\\\.\\PhysicalDrive3 (Windows error 21)")
+        return self
 
 
-def probe(stick, size=16 * GiB):
+def probe(stick, size=16 * GiB, **kw):
     said = []
-    rawdisk.health_probe(stick, size, 16 * GiB, "General UDisk 15 GiB", said.append)
+    kw.setdefault("sleep", lambda s: None)
+    rawdisk.health_probe(stick, size, 16 * GiB, "General UDisk 15 GiB", said.append, **kw)
     return said
 
 
@@ -273,6 +292,64 @@ class StickHealth(unittest.TestCase):
             probe(FakeStick(error=19))
         self.assertIn("write-protected or failing", str(cm.exception))
 
+    def test_a_disk_that_is_not_ready_yet_is_retried_instead_of_failing_the_install(self):
+        # 251 of 907 write failures in the week of 2026-12-02 were Windows error 21 on the first try, right after the
+        # partition table was dropped. The stick is fine; Windows had not finished re-enumerating the disk.
+        s = FakeStick(not_ready=(21, 2))
+        said = probe(s)
+        self.assertTrue(any("16 blocks across" in x for x in said), said)
+        self.assertTrue(any("not ready 2 time(s)" in x for x in said), said)
+
+    def test_access_denied_from_a_volume_that_remounted_is_retried(self):
+        said = probe(FakeStick(not_ready=(5, 1)))
+        self.assertTrue(any("16 blocks across" in x for x in said), said)
+
+    def test_access_denied_that_never_clears_blames_the_other_program_not_the_stick(self):
+        with self.assertRaises(rawdisk.HealthError) as cm:
+            probe(FakeStick(not_ready=(5, 99)), tries=3)
+        self.assertIn("took the stick back", str(cm.exception)); self.assertNotIn("port on the back", str(cm.exception))
+
+    def test_a_disk_that_stays_not_ready_is_refused_and_the_text_counts_the_tries(self):
+        # POSITIVE CONTROL for the retry: a stick that never answers must still be refused
+        with self.assertRaises(rawdisk.HealthError) as cm:
+            probe(FakeStick(not_ready=(21, 99)), tries=4)
+        self.assertIn("stopped answering", str(cm.exception)); self.assertIn("after 4 tries", str(cm.exception))
+
+    def test_the_caller_is_asked_to_free_the_disk_after_the_second_failure(self):
+        free, s = [], FakeStick(not_ready=(5, 2))
+        probe(s, recover=lambda: free.append(1))
+        self.assertEqual(len(free), 1, "recover() runs once, on the second failure, not on the first")
+
+    def test_a_write_protected_stick_is_refused_on_the_first_try_with_no_retries(self):
+        # the other direction: an error that means the stick is bad must not spend 5 tries on every block
+        s = FakeStick(error=19)
+        with self.assertRaises(rawdisk.HealthError):
+            probe(s)
+        self.assertEqual(s.writes, 1)
+
+    def test_a_bridge_that_answers_flush_with_an_error_still_passes(self):
+        # 34 uploads came from USB bridges that answer FlushFileBuffers with error 1; they passed the probe before
+        said = probe(FakeStick(flush_err=1))
+        self.assertTrue(any("16 blocks across" in x for x in said), said)
+
+    def test_a_flush_from_a_device_that_stopped_answering_still_refuses(self):
+        # the other direction: the error that means the stick is gone must still be a refusal
+        with self.assertRaises(rawdisk.HealthError) as cm:
+            probe(FakeStick(flush_err=433))
+        self.assertIn("stopped answering", str(cm.exception))
+
+    def test_a_reopen_refused_in_the_re_enumeration_window_is_waited_for(self):
+        said = probe(FakeStick(reopen_fails=2))
+        self.assertTrue(any("16 blocks across" in x for x in said), said)
+
+    def test_a_reopen_that_never_succeeds_still_ends_the_probe(self):
+        with self.assertRaises(rawdisk.DiskError):
+            probe(FakeStick(reopen_fails=99), tries=3)
+
+    def test_a_short_read_is_retried_and_is_not_called_counterfeit(self):
+        said = probe(FakeStick(short_reads=3))
+        self.assertTrue(any("16 blocks across" in x for x in said), said)
+
     def test_the_offsets_reach_the_end_of_the_stick_and_skip_the_first_mib(self):
         o = rawdisk.health_offsets(16 * GiB)
         self.assertEqual(len(o), 16); self.assertGreaterEqual(min(o), MiB); self.assertEqual(max(o), 16 * GiB - 4 * MiB)
@@ -295,7 +372,7 @@ class StickHealth(unittest.TestCase):
         with patch.object(rawdisk, "_k32", lambda: k), patch.object(rawdisk, "_volumes_on", lambda k, d: []), \
              patch.object(rawdisk, "_open", lambda k, p: 7), patch.object(rawdisk, "_ioctl", lambda *a, **kw: (True, b"", 0)), \
              patch.object(rawdisk, "_write_at", lambda *a: order.append("erase") or 0), \
-             patch.object(rawdisk, "run_health", lambda *a: order.append("health")):
+             patch.object(rawdisk, "run_health", lambda *a, **kw: order.append("health")):
             rawdisk.wipe_mbr_fat32(3, 16 * GiB, 1 * GiB, say=lambda m: None)
         self.assertEqual(order[0], "health"); self.assertIn("erase", order)
 
@@ -488,7 +565,7 @@ class FullInstaller(unittest.TestCase):
         with patch.object(rawdisk, "_k32", lambda: k), patch.object(rawdisk, "_volumes_on", lambda k, d: []), \
              patch.object(rawdisk, "_open", lambda k, p: 7), patch.object(rawdisk, "_ioctl", lambda *a, **kw: (True, b"", 0)), \
              patch.object(rawdisk, "_write_at", lambda *a: 0), \
-             patch.object(rawdisk, "run_health", lambda k, d, h, size, span, stick, say: spans.append(span)):
+             patch.object(rawdisk, "run_health", lambda k, d, h, size, span, stick, say, **kw: spans.append(span)):
             rawdisk.wipe_mbr_fat32(3, 32 * GiB, 2 * GiB, say=lambda m: None, probe_span=32 * GiB)
             rawdisk.wipe_mbr_fat32(3, 32 * GiB, 2 * GiB, say=lambda m: None)
         self.assertEqual(spans, [32 * GiB, 2 * GiB])

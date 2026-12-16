@@ -161,7 +161,7 @@ extension App {
                     let now = Date().timeIntervalSince1970
                     for l in r.lines { bar.take(l, at: now) }
                     let newest = r.lines.last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty && !$0.hasPrefix("RESULT ") && !GoldenGateProgress.isControl($0) }) ?? ""
-                    if !newest.isEmpty { self.send("ggprogress", redact(String(newest.prefix(300)))) }
+                    if !newest.isEmpty { self.send("ggprogress", redact(newest)) }
                     // The bar is sent on every look, not only when a line came: one stage moves by elapsed time.
                     if bar.active { let b = bar.show(at: now); self.send("ggbar", ["pct": b.percent, "text": L10n.progress(b.text)]) }
                 }

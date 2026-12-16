@@ -7,6 +7,20 @@ function t(source, ...values) {
   let index = 0;
   return values.length ? localized.replace(/%@/g, (token) => values[index++] ?? token) : localized;
 }
+// Translate known status lines while retaining device IDs, timings, and unfamiliar details.
+function operationText(line) {
+  const timeout = line.match(/^Stopped after (\d+) minutes without finishing\. The step may still be running in the background: restart this Mac before trying again\.$/);
+  if (timeout) return t("Stopped after %@ minutes without finishing. The step may still be running in the background: restart this Mac before trying again.", timeout[1]);
+
+  const device = line.match(/^(Intel graphics|NVIDIA card) ([A-Fa-f0-9]{4})( .+)$/);
+  if (device) return t(device[1] + " %@" + device[3], device[2]);
+
+  const route = line.match(/^graphics path: (nvidia|apple|test)(?: \((.+)\))?$/);
+  if (!route || !localization?.language.startsWith("zh")) return t(line);
+  const name = {nvidia: "NVIDIA driver", apple: "Apple graphics drivers or a kit graphics package", test: "test graphics drivers"}[route[1]];
+  return t("graphics path: %@", t(name)) + (route[2] ? " " + t(route[2]) : "");
+}
+
 // Number the embedded elements so a complete sentence can be translated and
 // reordered without recreating its links, emphasis, or controls.
 function translateParagraph(element) {

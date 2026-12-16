@@ -80,7 +80,7 @@ def main():
         rc, out, sysv, data, a, env = go(td, BDW, BDW_GB)
         g = os.path.join(data, "Library", "GPUBundles")
         base.arm("Broadwell: the set's two kexts are linked into macOS 27's collection",
-                 rc == 0 and all(b in linked(data) for b in BDW), f"rc {rc}, linked {linked(data)}\n{out[-800:]}")
+                 base.finished(rc, out) and all(b in linked(data) for b in BDW), f"rc {rc}, linked {linked(data)}\n{out[-800:]}")
         for b in BDW_GB:
             n = b[:-len(".bundle")]
             base.arm(f"Broadwell: {b} placed in macOS 27's /Library/GPUBundles",
@@ -103,7 +103,7 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         rc, out, sysv, data, _, _ = go(td, HSW, HSW_GB)
         base.arm("Haswell: its bundles, the shared bundle and the compiler go to /Library/GPUBundles, not Broadwell's",
-                 rc == 0 and all(b in placed(data) for b in HSW_GB + ["IntelLegacyGPUCompiler"])
+                 base.finished(rc, out) and all(b in placed(data) for b in HSW_GB + ["IntelLegacyGPUCompiler"])
                  and "AppleIntelBDWGraphicsVAME.bundle" not in placed(data), f"rc {rc}, placed {placed(data)}\n{out[-600:]}")
     with tempfile.TemporaryDirectory() as td:
         rc, out, sysv, data, _, _ = go(td, BDW, BDW_GB, mode="--dry-run")
@@ -122,13 +122,13 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         rc, out, sysv, data, _, _ = go(td, BDW, [])
         base.arm("NEG: without the set's bundles the kexts are still carried, nothing goes to /Library/GPUBundles, and the run says so",
-                 rc == 0 and all(b in linked(data) for b in BDW) and placed(data) == [] and "were not found" in out,
+                 base.finished(rc, out) and all(b in linked(data) for b in BDW) and placed(data) == [] and "were not found" in out,
                  f"rc {rc}, placed {placed(data)}\n{out[-600:]}")
     with tempfile.TemporaryDirectory() as td:
         rc, out, sysv, data, _, _ = go(td, BDW, BDW_GB, rootpatch=True)
         base.arm("control: a root patch's copies in /System/Library/Extensions keep the old path (bundle to the system "
                  "volume, nothing to /Library/GPUBundles)",
-                 rc == 0 and os.path.isdir(os.path.join(sysv, "System", "Library", "Extensions", "AppleIntelBDWGraphicsMTLDriver.bundle"))
+                 base.finished(rc, out) and os.path.isdir(os.path.join(sysv, "System", "Library", "Extensions", "AppleIntelBDWGraphicsMTLDriver.bundle"))
                  and placed(data) == [], f"rc {rc}, placed {placed(data)}\n{out[-600:]}")
     print("all passed" if not FAILS else f"{len(FAILS)} FAILED: {FAILS}")
     sys.exit(1 if FAILS else 0)

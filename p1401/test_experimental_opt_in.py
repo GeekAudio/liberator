@@ -10,8 +10,8 @@ picture or no internet, which is worse than the plain firmware framebuffer and E
   on:            the kext IS added, with the honest warning
 
 This drives the real apply_kexts() functions with a stubbed engine dataset and asserts both directions. The negative
-control is the pre-gate source (*.bak-expdrv), which must add the kext with no opt-in at all -- if that control stops
-firing, the test is no longer measuring the gate.
+control is the same source with its one gate line taken out, which must add the kext with no opt-in at all -- if that
+control stops firing, the test is no longer measuring the gate.
 """
 import importlib.machinery
 import importlib.util
@@ -114,24 +114,24 @@ from p1401 import engine  # noqa: E402
 
 check("Policy() defaults experimental_drivers to off", engine.Policy().experimental_drivers is False)
 
-# --- negative control: the pre-gate source added both kexts with no opt-in ---
-# Read from the commit before the gate rather than from a .bak file beside the source: a stray backup can be deleted
-# or edited and the control would quietly stop measuring anything. PRE_GATE is the merge that release-2.0 sat on when
-# the gate went in.
-PRE_GATE = "a451dd7"
+# --- negative control: the same source with its gate taken out adds both kexts with no opt-in ---
+# The control used to read the source from the commit before the gate went in. That commit is in neither repository
+# this file lives in, so the control answered UNKNOWN on every run. It now stands on the file under test: the one line
+# that is the gate is replaced by a branch never taken, and that line must be there exactly once, so a gate that is
+# renamed or removed stops the control here and cannot pass as "still gated".
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="1401-expdrv-control-"))
-for fn, name, hardware, kext in (("amd_rdna4.py", "c_amd", NAVI48, "AMDRadeonRDNA4"),
-                                 ("netsupport.py", "c_net", MT7922, "SimpleMtkWlan")):
-    old = subprocess.run(["git", "-C", str(HERE.parent), "show", f"{PRE_GATE}:p1401/{fn}"],
-                         capture_output=True, text=True)
-    if old.returncode:
-        print(f"FAIL negative control for {fn}: could not read it at {PRE_GATE} - the control is UNKNOWN, not clean")
+for fn, name, hardware, kext, gate, open_gate in (
+        ("amd_rdna4.py", "c_amd", NAVI48, "AMDRadeonRDNA4", "        if not experimental:\n", "        if False:\n"),
+        ("netsupport.py", "c_net", MT7922, "SimpleMtkWlan", "            elif not experimental:\n", "            elif False:\n")):
+    text = (HERE / fn).read_text()
+    if text.count(gate) != 1:
+        print(f"FAIL negative control for {fn}: its gate line is there {text.count(gate)} times, not once - the control is UNKNOWN, not clean")
         fails += 1
         continue
     src = tmp / fn
-    src.write_text(old.stdout)
+    src.write_text(text.replace(gate, open_gate))
     added, _ = run(src, name, hardware, kext)
-    check(f"negative control: {fn} at {PRE_GATE} added {kext} with no opt-in", added)
+    check(f"negative control: {fn} with its gate taken out adds {kext} with no opt-in", added)
 shutil.rmtree(tmp, ignore_errors=True)
 
 sys.exit(1 if fails else 0)

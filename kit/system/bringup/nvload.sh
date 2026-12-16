@@ -11,7 +11,8 @@ NVGO_SECS=30                                        # nvgo itself is bounded: a 
 GO2_RETRIED=0
 IDLE_WATCH_TRIES=60                                 # x 3 s = 3 more minutes for an idle desktop's first frame
 HEAD_DIAG_TRY=45                                    # x 2 s = 90 s without a head: write down what the driver says, once
-HEAD_RESTART_TRY=75                                 # x 2 s = 150 s without a head: one automatic restart (see head_restart)
+HEAD_RESTART_TRY=75                                 # x 2 s = 150 s without a head: one automatic restart (see head_restart_gate)
+NV_EXTS_ALL=4                                       # the driver's extensions nv_exts_loaded counts
 WSGATE_DONE=/var/run/ws-gate.done                   # written by ws-gate.sh ("armed ...") when it armed the pipe first
 PIPE_DONE=/var/run/nvload.pipe                      # "final <time> <outcome>": nvload changes nothing more this boot
 
@@ -29,6 +30,7 @@ run_bounded() {
 
 heads() { local h; h=$(sysctl -n debug.nvaccel_heads_published 2>/dev/null); case "$h" in ''|*[!0-9]*) echo 0;; *) echo "$h";; esac; }
 autogo_state() { ioreg -c NVRM -lw0 2>/dev/null | sed -n 's/.*"nvrm-autogo" = "\([^"]*\)".*/\1/p' | head -n 1; }
+nv_exts_loaded() { kmutil showloaded 2>/dev/null | grep -cE 'com\.nullmoth\.(NVRM|NVAccel|NVRMFB|NVRMAGDC)'; }
 
 go2_retry() {
   local st out rc i h
@@ -63,11 +65,11 @@ go2_retry() {
 driver_lines() {   # the kernel driver's own lines of this start, newest last, bounded
   local out
   out=$(run_bounded 25 /usr/bin/log show --last "${1:-4m}" --style compact \
-    --predicate 'process == "kernel" AND (eventMessage CONTAINS "NVRM-xnu" OR eventMessage CONTAINS "NVAccel" OR eventMessage CONTAINS "NVRMFB")' 2>/dev/null \
-    | grep -E 'NVRM-xnu|NVAccel|NVRMFB' | sed -E 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +kernel[^:]*: *//' | cut -c1-300)
+    --predicate 'process == "kernel" AND (eventMessage CONTAINS "NVRM-xnu" OR eventMessage CONTAINS "NVRM-fb" OR eventMessage CONTAINS "NVAccel" OR eventMessage CONTAINS "NVRMFB")' 2>/dev/null \
+    | grep -E 'NVRM-xnu|NVRM-fb|NVAccel|NVRMFB' | sed -E 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +kernel[^:]*: *//' | cut -c1-300)
   # The log tool has returned nothing on machines whose driver was running, which left a failed start with no
   # evidence. The kernel's message buffer holds the same lines for the first minutes of a start.
-  [ -n "$out" ] || out=$(/sbin/dmesg 2>/dev/null | grep -E 'NVRM-xnu|NVAccel|NVRMFB' | tail -n 200 | cut -c1-300)
+  [ -n "$out" ] || out=$(/sbin/dmesg 2>/dev/null | grep -E 'NVRM-xnu|NVRM-fb|NVAccel|NVRMFB' | tail -n 200 | cut -c1-300)
   [ -z "$out" ] || printf '%s\n' "$out"
 }
 # A laptop whose built-in screen is wired to its own graphics chip: the NVIDIA card lists its connectors and none has
@@ -102,18 +104,25 @@ no_nvidia_card() {
   printf '%s\n' "$out" | grep -q '"vendor-id" = <' || return 1
   ! printf '%s\n' "$out" | grep -q '"vendor-id" = <de100000>'
 }
+# NVIDIA's own driver holds the card (the Maxwell/Pascal route): no NVRM service, and its resource manager or NullMoth's
+# bridge to it is loaded. NVAccel's heads attach only to NVRM's display nubs, so no head can come and no restart helps.
+legacy_rm_holds() {
+  ioreg -r -c NVRM -d 1 2>/dev/null | grep -q '<class NVRM,' && return 1
+  kmutil showloaded 2>/dev/null | grep -qE 'com\.nvidia\.|com\.nullmoth\.NVRMLegacy' || return 1
+  echo "NVIDIA's own legacy driver holds the card (no NVRM service)"
+}
 HEAD_NO_DISPLAY=0
 head_diag() {      # first argument = seconds waited
   local st loaded gpu out
   st=$(autogo_state)
-  loaded=$(kmutil showloaded 2>/dev/null | grep -cE 'com\.nullmoth\.(NVRM|NVAccel|NVRMFB|NVRMAGDC)')
+  loaded=$(nv_exts_loaded)
   gpu=$(ioreg -c IOPCIDevice -lw0 2>/dev/null | grep -cE '"vendor-id" = <de100000>')
-  say "no head after ${1:-} s: driver state '${st:-none published}', NullMoth graphics extensions running $loaded of 4, NVIDIA PCI functions $gpu, NVRM service $(ioreg -c NVRM 2>/dev/null | grep -c 'class NVRM'), NVAccel service $(ioreg -c NVAccel 2>/dev/null | grep -c 'class NVAccel'), heads sysctl '$(sysctl -n debug.nvaccel_heads_published 2>&1 | head -n 1)'"
+  say "no head after ${1:-} s: driver state '${st:-none published}', NullMoth graphics extensions running $loaded of $NV_EXTS_ALL, NVIDIA PCI functions $gpu, NVRM service $(ioreg -c NVRM 2>/dev/null | grep -c 'class NVRM'), NVAccel service $(ioreg -c NVAccel 2>/dev/null | grep -c 'class NVAccel'), heads sysctl '$(sysctl -n debug.nvaccel_heads_published 2>&1 | head -n 1)'"
   out=$(driver_lines 4m)
   if [ -z "$out" ]; then say "no head: the kernel log holds no driver line for this start (the query returned nothing - the driver may not have started, or the log could not be read)"
   else
     say "no head: the driver's last lines of this start:"
-    printf '%s\n' "$out" | grep -E 'auto-go|go\(|display|head|FAILED|failed|error|chipset|GSP|not ' | tail -n 30 | sed 's/^/    /'
+    printf '%s\n' "$out" | grep -E 'auto-go|go\(|display|head|FAILED|failed|error|chipset|GSP|not |dpy [0-9]|getDisplays|ENUMERATED|device: heads|verifyAperture|aperture|interrupts:' | tail -n 40 | sed 's/^/    /'
     printf '%s\n' "$out" | grep -q 'no display on any NVIDIA connector' && HEAD_NO_DISPLAY=1
   fi
   return 0
@@ -133,10 +142,21 @@ head_restart() {
   say "no display head this start: restarting the machine (automatic restart $((n + 1)) of $RECOVER_MAX)"
   restart_machine
 }
+# A restart is tried only when it can help: every driver extension is loaded and auto-go's go(2) failed again after its
+# one retry. With an extension missing the next start loads the same set, so the wait goes on to its own ending.
+head_restart_gate() {
+  local n st
+  n=$(nv_exts_loaded); case "$n" in ''|*[!0-9]*) n=0;; esac
+  if [ "$n" -lt "$NV_EXTS_ALL" ]; then say "$n of $NV_EXTS_ALL driver extensions loaded: a restart would not help"; return 1; fi
+  st=$(autogo_state)
+  if [ "$st" != "go(2) failed" ] || [ "$GO2_RETRIED" != 1 ]; then
+    say "no automatic restart: auto-go '${st:-none published}' has not failed after its retry"; return 1; fi
+  head_restart
+}
 
 wait_for_head() {
   local i st last_st="-"
-  local seen=0 why
+  local seen=0 why legacy=0
   for i in $(seq 1 "$HEAD_WAIT_TRIES"); do
     [ "$(heads)" -ge 1 ] && { say "NVAccel head published after ~$((i * 2)) s"; return 0; }
     if why=$(display_elsewhere); then seen=$((seen + 1)); else seen=0; fi
@@ -145,11 +165,18 @@ wait_for_head() {
       say "no display on the NVIDIA card after ~$((i * 2)) s: $why - the screen is on that chip; no head is coming and no restart can bring one"
       return 2
     fi
+    # three answers in a row, as above
+    if why=$(legacy_rm_holds); then legacy=$((legacy + 1)); else legacy=0; fi
+    if [ "$legacy" -ge 3 ]; then
+      HEAD_NO_DISPLAY=1
+      say "no NVAccel head after ~$((i * 2)) s: $why - the display is on NVIDIA's own driver; no head is coming and no restart can bring one"
+      return 3
+    fi
     go2_retry && [ "$(heads)" -ge 1 ] && return 0
     st=$(autogo_state)
     [ "$st" = "$last_st" ] || { say "waiting for a head ($((i * 2)) s): driver state '${st:-none published}'"; last_st=$st; }
     [ "$i" = "$HEAD_DIAG_TRY" ] && head_diag $((i * 2))
-    [ "$i" = "$HEAD_RESTART_TRY" ] && [ "$(heads)" -lt 1 ] && head_restart
+    [ "$i" = "$HEAD_RESTART_TRY" ] && [ "$(heads)" -lt 1 ] && head_restart_gate
     sleep 2
   done
   say "STOP: NVAccel published no head within $((HEAD_WAIT_TRIES * 2)) s - the screen stays on the software compositor"
@@ -280,8 +307,14 @@ pipe_verdict() {
       return 0
     fi
   done
-  say "steady but idle: WindowServer $last drew no frame in $((30 + IDLE_WATCH_TRIES * 3)) s (fail 0) - flip left off"
-  return 1
+  # A WindowServer that is still the same process and has failed no frame IS a desktop: it has drawn nothing because
+  # nothing moved, which is what a login window or an untouched screen looks like. Reporting that as a failed start is
+  # how the most common ending on a supported card (51 of the field lines against 87 HEALTHY ones) became a machine
+  # the owner counts as broken. Async flip stays off until a frame has proved the pipe - that gate is separate and
+  # unchanged - and the pipe's last word is written so the start report can see this ending at all.
+  pipe_final "steady idle"
+  say "HEALTHY: WindowServer $last steady, no frame drawn in $((30 + IDLE_WATCH_TRIES * 3)) s (fail 0) - idle desktop; async flip stays off until a frame goes through our pipe"
+  return 0
 }
 
 pipe_final() {
@@ -309,18 +342,20 @@ nvload_main() {
     pipe_final "no nvidia card"; return 0
   fi
   wait_for_head; local wr=$?
-  if [ "$wr" = 2 ]; then
-    # The window server starts on the other chip's screen (ws-gate). Healthy = it keeps one process id for 2 minutes.
-    local p0 p n=0 t=0
+  if [ "$wr" = 2 ] || [ "$wr" = 3 ]; then
+    # The window server starts on the other chip's screen, or on NVIDIA's own legacy driver (ws-gate). Healthy = it keeps
+    # one process id for 2 minutes.
+    local p0="" p n=0 t=0 ok="the desktop is on the other graphics chip's screen" no="on the other graphics chip's screen" fin="display elsewhere" tail="; NVIDIA has no display"
+    [ "$wr" = 3 ] && { ok="the display is on NVIDIA's own legacy driver"; no="on NVIDIA's own legacy driver"; fin="legacy driver"; tail="; NullMoth's display pipe is not used"; }
     while [ $t -lt 150 ]; do
       t=$((t + 1))
       p=$(pgrep -x WindowServer | head -n 1)
-      if [ -n "$p" ] && [ "$p" = "$p0" ]; then [ $n -ge 60 ] && { say "HEALTHY: the desktop is on the other graphics chip's screen (WindowServer $p steady 2 min); NVIDIA has no display"; pipe_final "display elsewhere"; exit 0; }
+      if [ -n "$p" ] && [ "$p" = "$p0" ]; then [ $n -ge 60 ] && { say "HEALTHY: $ok (WindowServer $p steady 2 min)$tail"; pipe_final "$fin"; exit 0; }
       else p0=$p; n=0; fi
       sleep 2; n=$((n + 1))
     done
-    say "the window server did not stay up on the other graphics chip's screen in 5 min"
-    pipe_final "display elsewhere, not steady"; exit 0
+    say "the window server did not stay up $no in 5 min"
+    pipe_final "$fin, not steady"; exit 0
   fi
   if [ "$wr" != 0 ]; then pipe_final "no head"; exit 0; fi
   arm_display

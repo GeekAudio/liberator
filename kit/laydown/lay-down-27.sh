@@ -703,6 +703,14 @@ fi
 # starts no Dock or menu bar until it finishes (a wallpaper and nothing else, for a quarter of an hour). Every home on the
 # data volume gets the record and the skip cookie. A failure here is reported and does not stop the install.
 step "post-login Setup Assistant"
+# FileVault is the one Setup Assistant choice that cannot be taken back here: it encrypts the data volume, the
+# start-up path cannot read it, and macOS 27 then does not start at all (a user: "DISABLE OR ELSE MACOS WON'T BOOT").
+# There is no way to leave that pane out from here. Apple's only documented control is the FileVault value in an
+# automated-enrolment Setup Assistant skip list (device management, which this is not), and for macOS 15.4 and later
+# Apple's own deployment guide says a management service can no longer hide the pane either. So it is said instead,
+# once, where the person running the lay-down reads it, and finish-setup.sh refuses later if it was turned on anyway.
+ok "do NOT turn FileVault on when macOS 27 asks: it encrypts the data volume, which this start-up path cannot read, \
+and macOS 27 would not start again. Leave it off for as long as this machine starts macOS 27 from this kit"
 if SK=$(/bin/bash "$HERE/skip-setup-assistant.sh" "$DATAMP" "$VERSION" "$BUILD" 2>&1); then
   printf '%s\n' "$SK"
 else
@@ -763,16 +771,17 @@ ok "$c files in System/Library/dyld; the cache files carry 4 KB signatures and u
 # carries none of it: nmdsc takes Apple's file from the image mounted above, checks it is the exact base the recipe names,
 # applies the recipe's byte patches and signs it for 4 KB pages (see native/nmdsc). The result must be the recipe's final
 # file (measured: byte-equal to the cache every Intel macOS 27 start has run since Beta 7).
-REC=$HERE/../system/driverkit/dsc-recipe.json
-[ -f "$REC" ] || stop "the kit has no system/driverkit/dsc-recipe.json"
+# Its own name: REC is the record of the volumes this run made, which a stop reads to take them away again.
+DKREC=$HERE/../system/driverkit/dsc-recipe.json
+[ -f "$DKREC" ] || stop "the kit has no system/driverkit/dsc-recipe.json"
 [ -x "$HERE/nmdsc" ] || stop "the kit has no laydown/nmdsc"
 DKB=""; for c2 in "$ROSMP/System/DriverKit/System/Library/dyld" "$ROSMP/DriverKit/System/Library/dyld"; do
   [ -f "$c2/dyld_shared_cache_x86_64" ] && { DKB=$c2/dyld_shared_cache_x86_64; break; }; done
 [ -n "$DKB" ] || stop "the Rosetta image has no DriverKit x86_64 dyld cache"
-DKSHA=$(plutil -extract base_sha256 raw -o - "$REC") && DKFIN=$(plutil -extract final_sha256 raw -o - "$REC") \
-  && DKN=$(plutil -extract patches raw -o - "$REC") || stop "the DriverKit recipe does not read"
+DKSHA=$(plutil -extract base_sha256 raw -o - "$DKREC") && DKFIN=$(plutil -extract final_sha256 raw -o - "$DKREC") \
+  && DKN=$(plutil -extract patches raw -o - "$DKREC") || stop "the DriverKit recipe does not read"
 DKP=(); i=0; while [ "$i" -lt "$DKN" ]; do
-  DKP+=("$(plutil -extract "patches.$i.offset" raw -o - "$REC"):$(plutil -extract "patches.$i.old" raw -o - "$REC"):$(plutil -extract "patches.$i.new" raw -o - "$REC")")
+  DKP+=("$(plutil -extract "patches.$i.offset" raw -o - "$DKREC"):$(plutil -extract "patches.$i.old" raw -o - "$DKREC"):$(plutil -extract "patches.$i.new" raw -o - "$DKREC")")
   i=$((i + 1)); done
 mkdir -p "$SYSMP/System/DriverKit/System/Library/dyld" || stop "could not make the DriverKit dyld folder"
 DKOUT=$SYSMP/System/DriverKit/System/Library/dyld/dyld_shared_cache_x86_64
