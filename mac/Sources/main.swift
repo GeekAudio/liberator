@@ -101,7 +101,11 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
         case "run":
             guard let mode = AppActions.directRunMode(b["mode"]) else { return }
             // install and dry runs use the package this app chose itself, never a path from the page (remove needs none)
-            if mode == "remove" { run(mode: mode, pkg: "", efi: b["efi"] as? String ?? "auto", extra: []) }
+            // On macOS 27 with a kit the install is the kit's own: setup is given the kit, never a package, so the
+            // macOS 15/26 driver package is not looked for (a Mac moved to macOS 27 has none in its new Downloads).
+            let kitRun = OSGate.kitModes.contains(mode) && OSGate.kitInstall(major: OSGate.currentMajor,
+                kit: GoldenGate.installKit(major: OSGate.currentMajor, kit: GoldenGate.kit(), kitState: App.goldenGateKitState()))
+            if mode == "remove" || kitRun { run(mode: mode, pkg: "", efi: b["efi"] as? String ?? "auto", extra: []) }
             else if let pkg = rootPackage() { run(mode: mode, pkg: pkg.path, efi: b["efi"] as? String ?? "auto", extra: [], expectedSha: pkg.sha) }
             else { send("run", ["state": "end", "mode": mode, "ok": false, "why": "The checked driver package was not found, or it does not match this app's pinned SHA-256: download it again."]) }
         case "restart": NSAppleScript(source: "tell application \"System Events\" to restart")?.executeAndReturnError(nil)

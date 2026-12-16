@@ -13,7 +13,7 @@
 #     internal speakers as the default output, and a DHCP request for wired ports that come up without an address.
 #
 #   sudo bash install-apple.sh --payload <this folder> --system "/Volumes/<name>" --data "/Volumes/<name> - Data"
-#        [--esp <partition>] [--kdk <folder or .dmg>] [--dry-run | --apply | --uninstall]
+#        [--esp <partition>] [--kdk <folder or .dmg>] [--kdk-keep <folder>] [--dry-run | --apply | --uninstall]
 #
 # Intel graphics: Tahoe keeps the code of Apple's Intel graphics drivers only inside its kernel collection - the
 # driver folders in /System/Library/Extensions hold an Info.plist and no program, and a folder like that links to
@@ -21,13 +21,15 @@
 # holds the same drivers (same version) as files: an installed kit (/Library/Developer/KDKs), one given with --kdk, or
 # the kit's disk image, downloaded once (about 1.2 GB) and accepted only when its package is signed by Apple.
 #
-# No mode word is a dry run. Code 0 done or clean dry run, 1 refused or failed, 2 unknown option.
+# No mode word is a dry run. Code 0 done or clean dry run, 1 refused or failed, 2 unknown option, 3 a dry run whose
+# drivers do not link against the macOS 27.2 collections (the caller can choose another graphics package).
 # A file it adds is listed in added.list under <data>/Library/NullMoth/golden-gate/apple; a file it replaces is kept
 # first under .../apple/orig/<path>. --uninstall removes the added files and puts the kept ones back.
 set -u
 PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
 HERE=$(cd "$(dirname "$0")" && pwd)
 PAYLOAD=$HERE; SYS=""; DATA=""; MODE="--dry-run"; KDK=""
+KDK_KEEP=""                            # where a dry run keeps a downloaded Debug Kit image (the caller's private folder)
 KDK_URL_BASE="https://github.com/dortania/KdkSupportPkg/releases/download"   # <build>/Kernel_Debug_Kit_<version>_build_<build>.dmg
 KDK_NEED_GB=9                          # chosen: the image (1.2 GB) plus its opened package (5.5 GB) plus room to work
 TBUILD=""; TVER=""                     # this Tahoe's build and version (read below when a kit is needed)
@@ -39,10 +41,13 @@ TROOT=""; TDATA=""; TCRYPT=""            # this Mac's Tahoe when it is not the r
 TAHOE_EXT=""                           # one folder holding Tahoe's AMD drivers and bundles, in place of the search
 MODEL=""                               # the Mac's model, in place of reading it
 GFXIDS=""                              # graphics driver bundle IDs, in place of reading what Tahoe has loaded
+KITKEXTS=""                            # --kit-kexts: a folder of kexts the kit itself carries for this card
+KITIDS=""                              # their bundle IDs: the card's driver, so each must end up in the collection
 # test-hook-end
 while [ $# -gt 0 ]; do case "$1" in
   --payload) PAYLOAD=${2:-}; shift;; --system) SYS=${2:-}; shift;; --data) DATA=${2:-}; shift;; --esp) shift;;
-  --dry-run|--apply|--uninstall) MODE=$1;; --kdk) KDK=${2:-}; shift;;
+  --dry-run|--apply|--uninstall) MODE=$1;; --kdk) KDK=${2:-}; shift;; --kdk-keep) KDK_KEEP=${2:-}; shift;;
+  --kit-kexts) KITKEXTS=${2:-}; shift;;
   # test-hook-begin
   --kmutil) KMUTIL=${2:-}; shift;; --tahoe-ext) TAHOE_EXT=${2:-}; shift;; --tahoe-root) TROOT=${2:-}; shift;; --model) MODEL=${2:-}; shift;; --gfx-ids) GFXIDS=${2:-}; shift;;
   --tahoe-build) TBUILD=${2:-}; shift;; --tahoe-version) TVER=${2:-}; shift;; --kdk-installed) KDK_INSTALLED=${2:-}; shift;;
@@ -155,6 +160,11 @@ if [ -n "$TROOT" ]; then
   fi
 fi
 STATE="$DATA/Library/NullMoth/golden-gate/apple"; ADDED="$STATE/added.list"; KEPT="$STATE/orig"
+# The collection loader and its launch job come from the NVIDIA package, which sits beside this one in the kit. A dry
+# run says so and goes on; an install stops, because drivers with nothing to load them are worse than none.
+AUXJOB="$PAYLOAD/../driver/auxkcload-job.sh"
+AUX_HELPERS=0
+[ -f "$AUXJOB" ] && { . "$AUXJOB" && AUX_HELPERS=1; }
 AUX="$DATA/Library/KernelCollections/AuxiliaryKernelExtensions.kc"
 BOOTKC="$SYS/System/Library/KernelCollections/BootKernelExtensions.kc"
 SYSKC="$SYS/System/Library/KernelCollections/SystemKernelExtensions.kc"
@@ -293,7 +303,7 @@ if [ -z "$GFXIDS" ]; then
   # record existed falls back to what macOS 27 has loaded now (its earlier carried drivers among them).
   if [ -n "$TROOT" ] && [ -s "$DATA/Library/NullMoth/golden-gate/apple/tahoe-loaded.list" ]; then LOADED_SRC="$DATA/Library/NullMoth/golden-gate/apple/tahoe-loaded.list"
   else LOADED_SRC=""; [ -n "$TROOT" ] && say "note: no record of what Tahoe loaded; the drivers macOS 27 has loaded now are used"; fi
-  GFXIDS=$({ if [ -n "$LOADED_SRC" ]; then cat "$LOADED_SRC"; else kmutil showloaded --list-only 2>/dev/null; fi; } | awk '{for(i=1;i<=NF;i++) if($i ~ /^com\./) print $i}' | sort -u |
+  GFXIDS=$({ if [ -n "$LOADED_SRC" ]; then cat "$LOADED_SRC"; else kmutil showloaded --list-only 2>/dev/null; fi; } | awk '{for(i=1;i<=NF;i++) if($i ~ /^com\./ || $i == "org.b00t0x.AppleIntelTGLCompat") print $i}' | sort -u |
     grep -vxF -f <(printf '%s\n' "$in27" com.nullmoth.NMXAudio) | grep -v '^com\.apple\.kpi\.' | tr '\n' ' ')
 fi
 # macOS 27 on Intel starts through the kit's own platform layer, which OpenCore injects: A2XACPIPlatform (the platform
@@ -315,6 +325,26 @@ for id in $GFXIDS; do
 done
 GFXIDS=${kept# }
 [ -n "$left" ] && say "left to the kit's own start-up drivers:$left"
+# 1401's Kepler set (Apple's macOS 11 GeForce drivers, rebuilt on this Mac from Apple's own installer by 1401's older-card
+# kit) is carried whether or not this Tahoe has loaded it: macOS 27's collection names each of its kexts. What is
+# installed must be exactly what the kit built (its SHA256SUMS, kept by setup), so nothing else rides along with it.
+KEPLER_IDS="com.apple.nvidia.NVDAStartup com.apple.nvidia.driver.NVDAResman com.apple.nvidia.driver.NVDAGK100Hal com.apple.GeForce"
+if [ -n "$GBDIR" ] && [ -f "$GBDIR/GeForceKepler/libLLVM.dylib" ]; then
+  KREDO="install them again from 1401 (Older graphics card drivers), restart macOS 26, then run Golden Gate again. Nothing was changed"
+  if [ -n "${KEPLER_SET:-}" ]; then KSET=${KEPLER_SET:-}
+  elif [ -n "$TROOT" ]; then KSET=${TDATA:+$TDATA/Library/NullMoth/gpukits/kepler-set}
+  else KSET=/Library/NullMoth/gpukits/kepler-set; fi
+  KLE=${DIRS[${#DIRS[@]}-1]}
+  [ -n "$KSET" ] && grep -q ' Extensions/GeForce.kext/' "$KSET/SHA256SUMS" 2>/dev/null \
+    || die "the Kepler drivers in macOS 26 have no record of what 1401 built (${KSET:-?}/SHA256SUMS): $KREDO"
+  while read -r sum f; do
+    case "$f" in GPUBundles/*) dst=$GBDIR/${f#GPUBundles/};; Extensions/*) dst=$KLE/${f#Extensions/};; *) die "the Kepler set's SHA256SUMS names $f: $KREDO";; esac
+    [ "$(shasum -a 256 "$dst" 2>/dev/null | cut -d' ' -f1)" = "$sum" ] \
+      || die "the Kepler drivers in macOS 26 differ from what 1401 built from Apple's installer ($f): $KREDO"
+  done < "$KSET/SHA256SUMS"
+  for id in $KEPLER_IDS; do case " $GFXIDS " in *" $id "*) ;; *) GFXIDS="${GFXIDS:+$GFXIDS }$id";; esac; done
+  say "1401's Kepler set matches what its kit built from Apple's installer; its four kexts are carried"
+fi
 # Every kext in DIRS (top level and one plug-in level) read once as "bundle ID<tab>folder", in DIRS order. Looking each
 # loaded ID up by reading every Info.plist again cost one PlistBuddy run per kext per ID: about 150,000 runs and over
 # ten minutes on a Mac Pro. The first folder listed for an ID wins, as before.
@@ -333,16 +363,40 @@ VENDORS=""; KEXTPATHS=""; CARRY=""
 # in /Library/GPUBundles. Its kexts are told apart from Tahoe's own Intel drivers, and from a root patch's copies in
 # /System/Library/Extensions (which bring their bundles there, the AppleIntel vendor path below), by folder name and
 # place. INTEL_ACCEL lists the set's accelerators that are carried.
-INTEL_ACCEL=""
+INTEL_ACCEL=""; XE_ACCEL=0
 intel_set_kext() {   # $1 = kext folder; 0 when it is one of the set's six kexts outside /System/Library/Extensions
   case "$1" in */System/Library/Extensions/*) return 1;; esac
   case "${1##*/}" in
     AppleIntelHD4000Graphics.kext|AppleIntelHD5000Graphics.kext|AppleIntelBDWGraphics.kext) INTEL_ACCEL="$INTEL_ACCEL ${1##*/}"; return 0;;
     AppleIntelFramebufferCapri.kext|AppleIntelFramebufferAzul.kext|AppleIntelBDWGraphicsFramebuffer.kext) return 0;;
+    # b00t0x's WhateverXe Graphics package (Tiger Lake, Alder Lake, Raptor Lake): three kexts in /Library/Extensions whose
+    # accelerator and framebuffer carry Apple's identifiers, and AppleIntelTGLCompat under its own (org.b00t0x...). Its
+    # bundles are in /Library/GPUBundles, not in /System, and it needs nothing of Tahoe's /System AppleIntel*.bundle.
+    AppleIntelTGLGraphics.kext) XE_ACCEL=1; return 0;;
+    AppleIntelTGLGraphicsFramebuffer.kext|AppleIntelTGLCompat.kext) return 0;;
   esac
   return 1; }
-is_gfx() { case "$1" in *Graphics*|*Framebuffer*|*AMD*|*ATI*|*Radeon*|*Accelerat*|*GPU*|*Display*|*MCCS*|*nvidia*|*NVDA*|*GeForce*) return 0;; esac; return 1; }
+is_gfx() { case "$1" in *Graphics*|*Framebuffer*|*TGLCompat*|*AMD*|*ATI*|*Radeon*|*Accelerat*|*GPU*|*Display*|*MCCS*|*nvidia*|*NVDA*|*GeForce*) return 0;; esac; return 1; }
+# Which of those a picture actually depends on. The monitor-control and display-object drivers (MCCS, AppleDisplay)
+# only carry brightness and DDC for an external screen, and a Debug Kit that does not hold one of them stopped the
+# whole install on a Ryzen laptop (KDK 26.7.4 has no AppleMCCSControl). They are carried when they are there and left
+# out when they are not; the drivers that draw are still a reason to stop.
+gfx_essential() { case "$1" in *MCCS*|*AppleDisplay*) return 1;; esac; is_gfx "$1"; }
+# Kexts the kit carries for a card that no driver of Tahoe's runs (the RX 9000 package gives its framebuffer and
+# accelerator here). They are linked beside whatever Tahoe gives, and alone when Tahoe gives nothing.
+if [ -n "$KITKEXTS" ]; then
+  [ -d "$KITKEXTS" ] && [ ! -L "$KITKEXTS" ] || die "--kit-kexts must name a folder of the kit. Nothing was changed"
+  for k in "$KITKEXTS"/*.kext; do [ -d "$k" ] && [ ! -L "$k" ] || continue
+    id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$k/Contents/Info.plist" 2>/dev/null) && [ -n "$id" ] \
+      || die "${k##*/} in the kit names no bundle identifier. Nothing was changed"
+    KEXTPATHS="$KEXTPATHS$k$NL"; CARRY="$CARRY $id"; KITIDS="$KITIDS $id"; say "carried from the kit: ${k##*/} ($id)"
+  done
+  [ -n "$CARRY" ] || die "--kit-kexts names a folder with no kext in it. Nothing was changed"
+fi
 for id in $GFXIDS; do [ $PC = 1 ] && ! is_gfx "$id" && continue
+  # A driver the kit carries is linked from the kit. Tahoe's copy of it (the community package installed in macOS 26)
+  # stays behind: copied into the same link folder it was written over the kit's, and it was named twice.
+  case " $KITIDS " in *" $id "*) say "Tahoe's own copy of $id stays behind: the kit carries it"; continue;; esac
   k=$(kext_of "$id") || continue; KEXTPATHS="$KEXTPATHS$k$NL"; CARRY="$CARRY $id"
   # The Intel set's kexts do not pull Tahoe's /System AppleIntel*.bundle (Kaby Lake and newer): nothing on these chips
   # uses them, and Tahoe's AppleIntelGraphicsShared.bundle holds libigc.dylib under the same name as the set's own.
@@ -359,13 +413,13 @@ pb() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/nu
 needs_code() { local e; e=$(pb "$1" CFBundleExecutable) || return 1; [ -n "$e" ] && [ ! -f "$1/Contents/MacOS/$e" ]; }
 NOCODE=""; NOCODE_N=0
 while IFS= read -r k; do [ -n "$k" ] || continue; needs_code "$k" && { NOCODE="$NOCODE$k$NL"; NOCODE_N=$((NOCODE_N + 1)); }; done <<< "$KEXTPATHS"
-KDK_KIND=""; KDK_DMG=""; KDK_URL=""
+KDK_KIND=""; KDK_DMG=""; KDK_URL=""; KDK_HOME=""
 if [ "$NOCODE_N" -gt 0 ]; then
   [ -n "$TBUILD" ] || TBUILD=$(sw_vers -buildVersion 2>/dev/null)
   [ -n "$TVER" ] || TVER=$(sw_vers -productVersion 2>/dev/null)
   [ -n "$TBUILD" ] && [ -n "$TVER" ] || die "could not read this Tahoe's version and build, needed to find its Kernel Debug Kit. Nothing was changed"
   say "$NOCODE_N of these drivers keep their code only in Tahoe's kernel collection: $(while IFS= read -r k; do [ -n "$k" ] && printf '%s ' "${k##*/}"; done <<< "$NOCODE")"
-  KDK_DMG="$STATE/kdk/Kernel_Debug_Kit_${TVER}_build_${TBUILD}.dmg"
+  KDK_DMG="$STATE/kdk/Kernel_Debug_Kit_${TVER}_build_${TBUILD}.dmg"; KDK_HOME=$KDK_DMG
   KDK_URL="$KDK_URL_BASE/$TBUILD/Kernel_Debug_Kit_${TVER}_build_${TBUILD}.dmg"
   if [ -n "$KDK" ]; then
     if [ -d "$KDK/System/Library/Extensions" ]; then KDK_KIND=folder
@@ -423,6 +477,31 @@ if [ -n "$INTEL_ACCEL" ]; then
     [ -z "$miss" ] || say "note: the Intel HD 4000 - Broadwell set's kexts are carried but these were not found in $GBDIR:$miss (the display works; Metal and OpenGL need them)"
   fi
 fi
+# b00t0x's WhateverXe Graphics package (installed in macOS 26.7 or later by the 1401 Mac app's Intel Xe graphics switch):
+# Metal, OpenGL, video decode, OpenCL and the shader compiler adapter, all in Tahoe's /Library/GPUBundles. The code is in the
+# bundles themselves (nothing in Tahoe's shared library cache, no Kernel Debug Kit). They are signed by the package's own
+# CA, so codesign -v checks the seal only. XeCompilerAdapter and XeOpenCL have no Info.plist: their libraries are
+# checked one by one. Metal, OpenGL and the adapter are required, video and OpenCL are carried when they are there.
+if [ "$XE_ACCEL" = 1 ]; then
+  if [ -z "$GBDIR" ]; then say "note: WhateverXe's kexts are carried but no Tahoe /Library/GPUBundles was given: no Metal or OpenGL on macOS 27"
+  else
+    miss=""; ngb=0
+    for b in AppleIntelTGLGraphicsMTLDriver.bundle AppleIntelTGLGraphicsGLDriver.bundle XeCompilerAdapter.bundle \
+             AppleIntelTGLGraphicsVADriver.bundle XeOpenCL; do
+      if [ ! -d "$GBDIR/$b" ]; then miss="$miss $b"; continue; fi
+      case "$b" in
+        XeOpenCL|XeCompilerAdapter.bundle)
+          nd=0; for f in "$GBDIR/$b"/*.dylib "$GBDIR/$b"/Contents/MacOS/*.dylib; do [ -f "$f" ] || continue; nd=$((nd + 1))
+            "$CODESIGN" -v "$f" >/dev/null 2>&1 || die "WhateverXe's $b/${f##*/} fails its code-signature check, so it is not carried: install WhateverXe Graphics again in macOS 26.7 or later (1401, Intel Xe graphics). Nothing was changed"; done
+          [ "$nd" -gt 0 ] || { miss="$miss $b(no libraries)"; continue; };;
+        *) "$CODESIGN" -v "$GBDIR/$b" >/dev/null 2>&1 || die "WhateverXe's $b fails its code-signature check, so it is not carried: install WhateverXe Graphics again in macOS 26.7 or later (1401, Intel Xe graphics). Nothing was changed";;
+      esac
+      GBUNDLES+=("$GBDIR/$b"); ngb=$((ngb + 1)); done
+    say "WhateverXe Intel Xe graphics: AppleIntelTGLGraphics carried with $ngb of its bundles for macOS 27's /Library/GPUBundles"
+    case "$miss" in *MTLDriver*|*GLDriver*|*XeCompilerAdapter*) die "WhateverXe's kexts are here but these of its bundles are not in $GBDIR:$miss. Install WhateverXe Graphics again in macOS 26.7 or later, restart, then run Golden Gate again. Nothing was changed";; esac
+    [ -z "$miss" ] || say "note: WhateverXe's video or OpenCL bundle was not found in $GBDIR:$miss (Metal and OpenGL do not need it)"
+  fi
+fi
 # MAC-M3: a Mac whose only graphics (or whose display graphics) is an Ivy Bridge, Haswell or Broadwell Intel chip runs macOS 26
 # on that chip's older Metal driver, which Tahoe itself no longer carries: it is there only if the user ran the graphics
 # patch on this Tahoe. Without it there is nothing to carry for the display, so stop here, before anything is changed.
@@ -470,10 +549,36 @@ else
 fi
 # Both the shader-compiler hook and the cache rebuild run in the kit's own ggmacho (universal, no developer tools)
 [ -x "$PAYLOAD/ggmacho" ] || die "the kit's ggmacho is missing or not runnable. Nothing was changed"
-[ "$MODE" = --apply ] || { echo "dry run finished; nothing was changed. Run again with --apply to install."; exit 0; }
+# The collection loader comes from the NVIDIA package beside this one. macOS 27 loads an auxiliary collection through
+# kernelmanagerd, which does not run translated, so drivers placed without the loader would never load at all. Checked
+# here, before anything is written, and said in a dry run as well.
+# The package carries the loader at the kit's own path, and earlier kits carried it at the old Apple-style one.
+# install-driver.sh:524 looks it up the same way. A kit since Beta 8 has only the first, so looking only at the second
+# made this package refuse every install (field: that refusal, 8 times in 12-09..12-14).
+LOADER=""
+if [ "$AUX_HELPERS" = 1 ]; then          # the names come from the helpers; without them there is nothing to look up
+  LOADER="$PAYLOAD/../driver/payload$(aux_bin_path)"
+  [ -f "$LOADER" ] || LOADER="$PAYLOAD/../driver/payload$(aux_old_bin_path)"
+fi
+# A dry run says what it found and goes on, so a preflight on a machine without the NVIDIA package beside this one
+# still reports everything else. An install stops: drivers placed with nothing to load them are worse than none.
+if [ -n "$LOADER" ] && [ -f "$LOADER" ]; then
+  say "the collection loader was found beside this package"
+elif [ "$MODE" = --apply ]; then
+  die "the NVIDIA package's collection loader is not beside this one; the drivers would be placed with nothing to load them. Nothing was changed"
+else
+  say "note: the NVIDIA package's collection loader is not beside this one; an install would stop here"
+fi
+# A dry run links the collection too, in the private work folder only, so a set of drivers that does not link is
+# known before anything is installed. It ends after the link; nothing below that point runs in a dry run.
+DRY=0; [ "$MODE" = --apply ] || DRY=1
 
 WORK=$(mktemp -d /private/var/tmp/gg-apple.XXXXXX) || die "no private work folder"
 trap 'rm -rf "$WORK" ${KTOOLS:+"$KTOOLS"}' EXIT
+# A dry run downloads the Debug Kit into the work folder, which is removed when it ends: nothing goes on the volumes.
+# With --kdk-keep it goes to the caller's private folder instead, so the install can be given it with --kdk and the
+# 1.2 GB is downloaded once.
+[ $DRY = 1 ] && [ "$KDK_KIND" = download ] && KDK_DMG="${KDK_KEEP:-$WORK/kdk-image}/${KDK_DMG##*/}"
 echo "STEP linking the auxiliary kernel collection"
 mkdir "$WORK/repo"
 while IFS= read -r k; do [ -n "$k" ] || continue; cp -RX "$k" "$WORK/repo/" || die "could not copy ${k##*/}"; done <<< "$KEXTPATHS"
@@ -516,7 +621,7 @@ if [ "$NOCODE_N" -gt 0 ]; then
     # iMac19,1 Tahoe's AppleHDA and AppleHV were code-less (their code lived only in that Mac's patched collection) and
     # Apple's Debug Kit for the build has neither (measured: KDK 25G241, 720 kexts, no AppleHDA, no AppleHV). macOS 27
     # plays sound through the kit's own audio driver and does not need the hypervisor driver. Graphics still stops.
-    nocode_drop() { is_gfx "$id" && die "$1. Nothing was changed"
+    nocode_drop() { gfx_essential "$id" && die "$1. Nothing was changed"
       say "left out ($1; macOS 27 starts without it): $id"; rm -rf "$WORK/repo/${k##*/}"
       CARRY=$(for c in $CARRY; do [ "$c" = "$id" ] || printf '%s ' "$c"; done); CARRY=${CARRY% }; }
     [ -n "$found" ] || { nocode_drop "the Kernel Debug Kit has no ${k##*/} ($id)"; continue; }
@@ -548,6 +653,7 @@ clash=$(printf '%s\n' "$UNION" | kc_clash_gate) || die "two extensions in the co
 # exit code, the attempt, the drivers asked for, and the end of kmutil's output. Bounded (last 300 lines, 24 KB); the work
 # folder is written as <work> and the home folder as ~.
 kmutil_evidence() {   # $1 = what stopped
+  [ $DRY = 1 ] && return 0   # a dry run writes nothing outside its work folder; kmutil's last lines are shown instead
   local f="$DATA/Library/NullMoth/golden-gate/apple-kmutil-failure.log"
   mkdir -p "$(dirname "$f")" 2>/dev/null || return 0
   { echo "== $(date '+%Y-%m-%d %H:%M:%S') $1"
@@ -559,6 +665,8 @@ kmutil_evidence() {   # $1 = what stopped
   [ -f "$f" ] && [ "$(wc -c < "$f")" -gt 60000 ] && { tail -c 40000 "$f" > "$f.new" && mv "$f.new" "$f"; }
   return 0
 }
+# The drivers do not link. A dry run ends with code 3 so the caller can tell this from other refusals; an install stops.
+nolink() { [ $DRY = 1 ] && { echo "STOP $*"; exit 3; }; die "$*"; }
 # A Tahoe driver that needs something macOS 27 does not have cannot link. kmutil names it ("Could not use 'id'"); it is
 # left out, said so, and the rest are linked again. The audio driver and at least one other must remain.
 for try in 1 2 3 4 5 6 7 8 9 10 11 12; do
@@ -570,7 +678,7 @@ for try in 1 2 3 4 5 6 7 8 9 10 11 12; do
     -B "$BOOTKC" -S "$SYSKC" --repository "$WORK/repo" -x $args -A "$WORK/aux.kc" > "$WORK/kmutil.log" 2>&1 || kmrc=$?
   [ "$kmrc" = 0 ] && [ -f "$WORK/aux.kc" ] && break
   bad=$(grep -oE "Could not use '[^']+'|Unable to resolve dependencies: '[^']+'" "$WORK/kmutil.log" | sed -E "s/.*'([^']+)'/\1/" | sort -u)
-  [ -n "$bad" ] || { kmutil_evidence "kmutil refused with nothing it could name"; grep -v '^$' "$WORK/kmutil.log" | tail -12; die "the drivers did not link against the macOS 27.2 collections. Nothing was changed"; }
+  [ -n "$bad" ] || { kmutil_evidence "kmutil refused with nothing it could name"; grep -v '^$' "$WORK/kmutil.log" | tail -12; nolink "the drivers did not link against the macOS 27.2 collections. Nothing was changed"; }
   for b in $bad; do [ "$b" = com.nullmoth.NMXAudio ] && die "the audio driver did not link. Nothing was changed"; say "left out (does not link on macOS 27): $b"; done
   # kmutil may name a driver that is not on the list: one a listed driver needs, or one kept inside a listed
   # driver's bundle. The listed drivers that need it or hold it are the ones to leave out.
@@ -585,11 +693,14 @@ for try in 1 2 3 4 5 6 7 8 9 10 11 12; do
       done
     done <<< "$(grep -rlF --include=Info.plist "<key>$b</key>" "$WORK/repo" 2>/dev/null; grep -rlF --include=Info.plist "<string>$b</string>" "$WORK/repo" 2>/dev/null)"
   done
-  [ -n "$drop" ] || { kmutil_evidence "kmutil named a driver nothing listed needs"; grep -v '^$' "$WORK/kmutil.log" | tail -12; die "the drivers did not link against the macOS 27.2 collections. Nothing was changed"; }
+  [ -n "$drop" ] || { kmutil_evidence "kmutil named a driver nothing listed needs"; grep -v '^$' "$WORK/kmutil.log" | tail -12; nolink "the drivers did not link against the macOS 27.2 collections. Nothing was changed"; }
   for b in $drop; do [ "$b" = com.nullmoth.NMXAudio ] && die "the audio driver did not link. Nothing was changed"; done
+  # The kit carries these for the card; left out, the card would start with nothing of its driver.
+  for b in $drop; do case " $KITIDS " in *" $b "*) kmutil_evidence "the kit's own $b does not link"
+    nolink "the kit's own $b does not link against the macOS 27.2 collections. Nothing was changed";; esac; done
   IDS=$(printf '%s\n' $IDS | grep -vxF -f <(printf '%s\n' $drop) | tr '\n' ' ')
 done
-[ -f "$WORK/aux.kc" ] || { kmutil_evidence "kmutil wrote no collection"; die "kmutil wrote no collection. Nothing was changed"; }
+[ -f "$WORK/aux.kc" ] || { kmutil_evidence "kmutil wrote no collection"; nolink "kmutil wrote no collection. Nothing was changed"; }
 inside=$("$KMUTIL" inspect -A "$WORK/aux.kc" -B "$BOOTKC" -S "$SYSKC" 2>/dev/null)
 [ -n "$inside" ] || die "the new collection could not be read back. Nothing was changed"
 # The linker can leave a listed driver out without an error. The audio driver must be there; any other is said and
@@ -601,10 +712,14 @@ for id in $IDS; do
   else say "left out (the linker did not place it): $id"; fi
 done
 IDS=${kept# }
+# The kit's own kexts are matched as whole names: com.arcxe.driver.ArcXe is found inside com.arcxe.driver.ArcXeFB.
+for id in $KITIDS; do printf '%s\n' "$inside" | grep -qwF -- "$id" || die "linked, but the kit's own $id is not in the collection. Nothing was changed"; done
 # A Mac whose graphics driver was left out above would start macOS 27 with no display. Refuse rather than place it.
-printf '%s\n' $IDS | grep -qE 'Framebuffer|Graphics|AMDFramebuffer|AMD7000Controller|AMDRadeonX|NVDA|GeForce' ||
-  die "none of this Mac's graphics drivers links against macOS 27.2 (left out above), so it would start with no display. Nothing was changed"
+# The kit's own kexts for the card are its graphics driver whatever they are called, and each is in the collection by now.
+[ -n "$KITIDS" ] || printf '%s\n' $IDS | grep -qE 'Framebuffer|Graphics|AMDFramebuffer|AMD7000Controller|AMDRadeonX|NVDA|GeForce' ||
+  nolink "none of this Mac's graphics drivers links against macOS 27.2 (left out above), so it would start with no display. Nothing was changed"
 say "linked: $(stat -f %z "$WORK/aux.kc") bytes, $(echo $IDS | wc -w | tr -d ' ') extensions"
+[ $DRY = 0 ] || { echo "dry run finished; nothing was changed. Run again with --apply to install."; exit 0; }
 
 HOOKIT=0; src=""
 for d in "${DIRS[@]}"; do [ -f "$d/$IL" ] && src="$d/$IL" && break; [ -f "$d/AMDShared.bundle/Contents/PlugIns/libAMDIL902.dylib" ] && src="$d/AMDShared.bundle/Contents/PlugIns/libAMDIL902.dylib" && break; done
@@ -659,13 +774,23 @@ if mount | grep -F " on $SYS (" | grep -q 'read-only'; then
 fi
 mkdir -p "$STATE" "$KEPT" || die "could not make $STATE"; chmod 700 "$KEPT"; touch "$ADDED" # root only: a kept original keeps its set-id bit, and an old set-id copy must not stay runnable after Apple patches the one in place
 # From Tahoe: record what it has loaded, so a later run on macOS 27 (a newer kit) carries the same drivers.
-[ -z "$TROOT" ] && [ -z "$TAHOE_EXT" ] && kmutil showloaded --list-only 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /^com\./) print $i}' | sort -u > "$STATE/tahoe-loaded.list.new" && [ -s "$STATE/tahoe-loaded.list.new" ] && mv -f "$STATE/tahoe-loaded.list.new" "$STATE/tahoe-loaded.list"; rm -f "$STATE/tahoe-loaded.list.new"
+[ -z "$TROOT" ] && [ -z "$TAHOE_EXT" ] && kmutil showloaded --list-only 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /^com\./ || $i == "org.b00t0x.AppleIntelTGLCompat") print $i}' | sort -u > "$STATE/tahoe-loaded.list.new" && [ -s "$STATE/tahoe-loaded.list.new" ] && mv -f "$STATE/tahoe-loaded.list.new" "$STATE/tahoe-loaded.list"; rm -f "$STATE/tahoe-loaded.list.new"
 keep() { local r k; [ -e "$1" ] || [ -L "$1" ] || return 0; r=$(rel "$1"); k="$KEPT/${r%%:*}${r#*:}"
   [ -e "$k" ] && return 0; grep -qxF "$r" "$ADDED" && return 0; mkdir -p "${k%/*}" && mv "$1" "$k" || die "could not keep $1"; }
+# MEASURED on macOS 27.2: neither `cp -X` nor `ditto --noextattr --norsrc` drops com.apple.quarantine - the copy
+# carries it (macOS applies it to the destination; only com.apple.provenance is left when it is removed). launchd
+# refuses a job file that has it with error 155, and a kit unpacked from a downloaded archive has it on everything: a
+# laptop reported every one of the kit's jobs refused that way, so the collection loader never ran and macOS 27 started
+# with no driver at all. Removing the attribute is the only thing that works; do not "simplify" this back to cp -X.
+unquarantine() { /usr/bin/xattr -dr com.apple.quarantine "$1" 2>/dev/null; return 0; }
 put() {   # $1 = source (file or folder), $2 = destination, $3 = mode for a file
   keep "$2"; mkdir -p "${2%/*}" || die "could not make ${2%/*}"; rm -rf "$2.gg-new"
-  if [ -d "$1" ]; then cp -RX "$1" "$2.gg-new" && chown -R root:wheel "$2.gg-new"; chmod -R go-w "$2.gg-new"
-  else cp -X "$1" "$2.gg-new" && chown root:wheel "$2.gg-new"; chmod "$3" "$2.gg-new"; fi
+  # A copy that stopped part-way must not be moved into place as the whole thing: the original is already kept aside.
+  if [ -d "$1" ]; then cp -RX "$1" "$2.gg-new" || { rm -rf "$2.gg-new"; die "could not copy $1 (the original is kept in $KEPT)"; }
+    chown -R root:wheel "$2.gg-new"; chmod -R go-w "$2.gg-new"
+  else cp -X "$1" "$2.gg-new" || { rm -f "$2.gg-new"; die "could not copy $1 (the original is kept in $KEPT)"; }
+    chown root:wheel "$2.gg-new"; chmod "$3" "$2.gg-new"; fi
+  unquarantine "$2.gg-new"
   rm -rf "$2" && mv -f "$2.gg-new" "$2" || die "could not place $2"
   grep -qxF "$(rel "$2")" "$ADDED" || rel "$2" >> "$ADDED"; }
 
@@ -754,6 +879,29 @@ if [ "$BRONZEIT" = 1 ]; then
     [ -e "$c" ] && rm -rf "$c"; done
 fi
 put "$WORK/aux.kc" "$AUX" 644
+# THE COLLECTION NEEDS A LOADER. macOS 27 loads an auxiliary collection through kernelmanagerd, which is one of the
+# processes that does not run translated, so the NVIDIA and test packages place the kit's own loader and its launch
+# job. This package placed the collection and nothing to load it, and every machine on Apple's own graphics drivers
+# (AMD cards, Intel graphics, a real Mac's own) therefore started with none of them. The files and their content are
+# the same as the other two packages place, so a machine that has both ends up with one loader.
+# aux_place does the whole job and is the only copy of it: it keeps the kext-collection-management entitlement
+  # through the re-signing (the kernel refuses a loadfilesetkc request without it and the collection then stays
+  # unloaded for the whole boot) and refuses outright if the entitlement is gone. Signing it by hand here lost it.
+aux_place "$SYS" "$DATA" "$LOADER" || die "${AUX_ERR:-the collection loader could not be placed}"
+grep -qxF "$(rel "$DATA$(aux_bin_path)")" "$ADDED" || rel "$DATA$(aux_bin_path)" >> "$ADDED"
+grep -qxF "$(rel "$SYS$(aux_job_path)")" "$ADDED" || rel "$SYS$(aux_job_path)" >> "$ADDED"
+aux_retire_old "$SYS" 1
+SKIP="$DATA/Library/NullMoth/bringup/explicit-load.skip"
+[ -e "$SKIP" ] || { mkdir -p "${SKIP%/*}" && : > "$SKIP" && chmod 644 "$SKIP" \
+  && { grep -qxF "$(rel "$SKIP")" "$ADDED" || rel "$SKIP" >> "$ADDED"; }; } \
+  || die "could not make the loader's skip list"
+say "placed the collection's loader and its launch job"
+printf 'apple\n' > "$WORK/gp" && put "$WORK/gp" "$DATA/Library/NullMoth/bringup/graphics-path" 644
+# An image given with --kdk (the one a dry run kept) goes where the next run looks for it, as a download would have.
+if [ "$KDK_KIND" = image ] && [ "$KDK_DMG" != "${KDK_HOME:-}" ] && [ ! -e "$KDK_HOME" ]; then
+  mkdir -p "${KDK_HOME%/*}" && cp -c "$KDK_DMG" "$KDK_HOME" ||   # a clone on APFS; the given file stays where it was
+    { rm -f "$KDK_HOME"; say "note: the Kernel Debug Kit image could not be kept for a later run; that run downloads it again"; }
+fi
 say "installed; restart into macOS 27 to finish"
 }
 main "$@"

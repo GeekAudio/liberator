@@ -361,14 +361,16 @@ def judge_all(patches, images):
             ident = p.get("Identifier", "")
             row = {"comment": p.get("Comment", ""), **({"variant": note} if note else {})}
             if ident not in images:
-                left.append({**row, "why": f"no macOS 26 and 27 binaries were given for {ident!r}"})
+                left.append({"mark": m, **row, "why": f"no macOS 26 and 27 binaries were given for {ident!r}"})
                 continue
             ok, why, detail = judge(p, *images[ident])
             row.update({"identifier": ident, **detail})
             if ok:
                 carried.append({"mark": m, **row})
             else:
-                left.append({**row, "why": why})
+                # The mark goes with the verdict: Golden Gate has to tell a patch this checker looked at and ruled out
+                # from one it has never seen. The first is a decision; the second is a machine it knows nothing about.
+                left.append({"mark": m, **row, "why": why})
     return carried, left
 
 

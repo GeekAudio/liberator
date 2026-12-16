@@ -57,7 +57,7 @@ while [ $# -gt 0 ]; do case "$1" in
   --efi-read) EFIREAD=$2; shift;;
   --apple-hda) AHDA=$2; shift;; --audio-path) AHDAPATH=$2; shift;; --apple-hda-folder) AHDAF=$2; shift;;
   --golden-gate) GG=$2; shift;; --v3-kit) GGKIT=$2; shift;; --confirm) GGCONFIRM=1;; --v3-install) V3I=$2; shift;; --kit-model) GGKITMODEL=1;; --card-model) GGCARDMODEL=1;; --bring-account) GGACCOUNT=$2; shift;; --gg-size) GGSIZE=$2; shift;; --v3-kit-file) GGKITFILE=$2; shift;; --report-consent) GGREPORT=1;; --local-ai) GGAI=1;; --gg-legacy-nvidia) export GG_LEGACY_NVIDIA=1;;
-  --knob) KNOBS+=("$2"); shift;; --profile) PROFILE=$2; shift;; --gpu-test) GPUTEST=$2; shift;; --backlight) BACKLIGHT=$2; shift;; --hidpi) HIDPI=$2; shift;; --xe) XE=$2; shift;; --rdna4) RDNA4=$2; shift;; --gpukit) GPUKIT=$2; shift;; --itlwm) ITLWM=$2; shift;; --hybrid) HYBRID=$2; shift;; --gpu-boost) GPUBOOST=$2; shift;; --experimental) EXPER=$2; shift;; --game-mode) GAMEMODE=$2; shift;; --code-signing) CODESIGN=$2; shift;; --ryzen-power) RYZEN=$2; shift;; --ryzen-limits) RYZENLIM=$2; shift;; --autologin-off) AUTOLOGINOFF=1;;
+  --knob) KNOBS+=("$2"); shift;; --profile) PROFILE=$2; shift;; --gpu-test) GPUTEST=$2; shift;; --backlight) BACKLIGHT=$2; shift;; --hidpi) HIDPI=$2; shift;; --display-arg) DISPARG=$2; shift;; --xe) XE=$2; shift;; --rdna4) RDNA4=$2; shift;; --gpukit) GPUKIT=$2; shift;; --itlwm) ITLWM=$2; shift;; --hybrid) HYBRID=$2; shift;; --gpu-boost) GPUBOOST=$2; shift;; --experimental) EXPER=$2; shift;; --game-mode) GAMEMODE=$2; shift;; --code-signing) CODESIGN=$2; shift;; --ryzen-power) RYZEN=$2; shift;; --ryzen-limits) RYZENLIM=$2; shift;; --autologin-off) AUTOLOGINOFF=1;;
   *) echo "STOP unknown option $1"; echo "RESULT stop"; exit 2;; esac; shift; done
 # >>> common.sh progress
 step() { echo "STEP $*"; }
@@ -203,7 +203,8 @@ nvlegacy_chips() {
   done | tr ' ' '\n' | sort -u | tr '\n' ' '
 }
 # nvlegacy_fw <staging firmware dir> <list>: NVIDIA's signed firmware for those cards, fetched on this Mac from the pinned
-# linux-firmware commit (never hosted by NullMoth; owner 12-03) and checked file by file against the list. Kepler and
+# linux-firmware commit and checked file by file against the list. NVIDIA's licence allows redistribution only for open
+# source operating systems, so NullMoth never hosts these files and they never go through mirror_fw. Kepler and
 # Maxwell 1 need none, so they fetch nothing. Files that do not all arrive and match are removed: that card stays
 # display-only, and nothing else in the setup depends on it.
 nvlegacy_fw() {
@@ -215,7 +216,6 @@ nvlegacy_fw() {
   sel="$ft/.nvlegacy.list"
   grep -v '^#' "$list" | awk -v chips=" $chips " '{split($2, a, "/"); if ($2 ~ /^LICENSES\// || (a[1] == "nvidia" && index(chips, " " a[2] " "))) print $1 "  " $2}' > "$sel"
   n=$(wc -l < "$sel" | tr -d ' ')
-  mirror_fw "$ft" "$sel"
   while read -r _ p; do
     case "$p" in *..*|/*) continue;; esac
     [ -f "$ft/$p" ] && continue
@@ -712,6 +712,25 @@ m27_reports() {  # <folder>
   echo "macos27: interpreter stop records $n"
   echo
 }
+# Where a hung translated program was, when it never crashed: the interpreter writes the guest stack to
+# /var/tmp/a2x-reports/stack-<program>.<uid>.<pid>.log on SIGUSR2 (`killall -USR2 Dock`), in the stop records' own
+# folder: shared but sticky, so no other account can leave a file there for a privileged reader to pick up. A sample
+# of such a program names only the
+# interpreter's own dispatch address, so this is the only record of the guest side of a freeze.
+m27_hangs() {
+  local f n=0
+  echo "== interpreter guest stacks from hung programs"
+  for f in "$M27_ROOT"/var/tmp/a2x-reports/stack-*.log; do
+    [ -f "$f" ] || continue
+    n=$((n + 1)); [ "$n" -le 12 ] || continue
+    # copy_plain opens the file first and reads only through that descriptor, and only when it is a plain file with
+    # no second link: a name in a shared folder is otherwise a hard link someone else left for a root reader. Only
+    # the dump's own lines are kept, so nothing a guest wrote can reach the report as it stands.
+    echo "-- ${f##*/}"; copy_plain "$f" 4096 2>/dev/null | grep -a '^\[stack\] ' | cut -c1-400
+  done
+  [ "$n" != 0 ] || echo "(none: no program was asked for its stack with kill -USR2)"
+  echo
+}
 m27_state() {
   local out rc v val autogo heads labels l d D x86=0 dang=0 k f flags n msg
   echo "== driver state on macOS 27, $(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -882,10 +901,11 @@ m27_bringup_logs() {
   m27_tail "Apple-driver link refusal (kmutil output)" /Library/NullMoth/golden-gate/apple-kmutil-failure.log 24000
   m27_tail "this Mac's hardware facts" /Library/NullMoth/golden-gate/apple-hardware-facts.log 30000
   m27_reports /var/tmp/a2x-reports
+  m27_hangs
   # the bring-up lines from the kernel's own buffer (root only); the unified-log queries above keep the rest
   echo "== kernel buffer: display bring-up lines"
   if [ "$(id -u)" != 0 ]; then echo "(not readable by this user: Send logs, which asks for the administrator password, reads it)"
-  else bounded 20 dmesg 2>&1 | grep -E 'auto-go|go\([0-9]\)|rm_init_adapter|nv_get_firmware|vnode_open failed|NVAccel: headless|NVRMDisplay|0xdc0080|NVRM.*(fail|error)|stopped after' | tail -n 200; fi
+  else bounded 20 dmesg 2>&1 | grep -E 'auto-go|go\([0-9]\)|rm_init_adapter|nv_get_firmware|vnode_open failed|NVAccel: headless|NVRMDisplay|0xdc0080|NVRM.*(fail|error)|stopped after|interrupts taken during adapter start|arming source 0|no source reports MSI|PCI message controller|IOKit is not quiet|ACPI:   stuck ' | tail -n 200; fi
 }
 # Kernel page-in failures with errno 94 (field: apfs_pagein "... ino N/N ... error 94 (process)" and decmpfs "Verification
 # failed with error 94"): the log names an inode, not a file. This names the files, so a report says which ones are damaged.
@@ -2040,7 +2060,7 @@ if [ $REMOVE = 1 ]; then
     UN="$(cd "$(dirname "$0")" && pwd)/nullmoth-uninstall.sh"; [ -x "$UN" ] || UN=$ST/uninstall.sh
     [ -x "$UN" ] || stop "no uninstaller in $ST"
     [ "$UN" != "$ST/uninstall.sh" ] && { cp "$UN" "$ST/uninstall.sh" 2>/dev/null || note "could not keep a copy of the uninstaller in $ST"; }
-    "$UN" "${DRIVER_BACKUP:-}" 2>&1 | sed 's/^/NOTE /'
+    NM_REMOVE_VIA="the Liberator app (Remove)" "$UN" "${DRIVER_BACKUP:-}" 2>&1 | sed 's/^/NOTE /'
     rc=${PIPESTATUS[0]}; [ "$rc" = 0 ] || stop "the driver uninstaller failed (exit $rc)"
     # Game Mode is part of what the app installs: removing the driver removes it too (it restores what it changed)
     [ -f "$(dirname "$0")/nullmoth-gamemode-service.sh" ] && /bin/bash "$(dirname "$0")/nullmoth-gamemode-service.sh" remove 2>&1 | sed 's/^/NOTE /' || true
@@ -2399,7 +2419,7 @@ phase_native() {
 if [ $NATIVE = 1 ]; then
   step "Setting up a Mac Pro (2019) started by Apple's firmware"
   note "experimental: this Mac has no OpenCore, so the driver's settings go in this Mac's own NVRAM boot-args"
-  [ -z "$UPD$USBMAP$VERB$EFIREAD${GPUTEST:-}${BACKLIGHT:-}${HIDPI:-}${XE:-}${RDNA4:-}${ITLWM:-}${HYBRID:-}${RYZEN:-}${GPUBOOST:-}${EXPER:-}${GAMEMODE:-}${CODESIGN:-}${GPUKIT:-}$([ "${AUTOLOGINOFF:-0}" = 1 ] && echo x)" ] || \
+  [ -z "$UPD$USBMAP$VERB$EFIREAD${GPUTEST:-}${BACKLIGHT:-}${HIDPI:-}${DISPARG:-}${XE:-}${RDNA4:-}${ITLWM:-}${HYBRID:-}${RYZEN:-}${GPUBOOST:-}${EXPER:-}${GAMEMODE:-}${CODESIGN:-}${GPUKIT:-}$([ "${AUTOLOGINOFF:-0}" = 1 ] && echo x)" ] || \
     stop "that option changes an OpenCore config, and this Mac Pro starts without one; macOS 26 runs on it as it is. Nothing was changed"
   # Apple's firmware loads only Apple-signed kernel extensions while SIP is on, and NVRAM boot-args cannot be set.
   csrutil status 2>/dev/null | grep -q 'status: disabled\.' || \
@@ -2706,6 +2726,28 @@ if [ -n "${HIDPI:-}" ]; then
   [ "$HIDPI" = on ] && nv="$nv nvfbhidpi=1"
   nvram_boot_args "${nv# }" || note "could not write boot-args to NVRAM or the OpenCore config"
   ok "HiDPI modes $HIDPI - takes effect at the next restart"; cleanup; echo "RESULT ok"; exit 0
+fi
+
+if [ -n "${DISPARG:-}" ]; then
+  # The settings panel's display settings (HDR, colour depth, refresh and the rest) are boot arguments of the driver.
+  # The panel wrote them to NVRAM alone, and a config that lists boot-args under NVRAM.Delete, as every config built
+  # here does, has OpenCore put its own line back at each start: the setting was gone after the restart it asked for.
+  # So the config's line is changed, as the HiDPI and brightness switches do. <name>=<value> sets one; <name>= takes
+  # it out. Only the driver's own names are taken.
+  DK=${DISPARG%%=*}; DV=""; case "$DISPARG" in *=*) DV=${DISPARG#*=};; *) stop "--display-arg takes <name>=<value>, or <name>= to take the setting out";; esac
+  printf '%s' "$DK" | grep -Eq '^nv[a-z0-9]{2,24}$' || stop "--display-arg takes one of the driver's own display settings. Nothing was changed"
+  [ -z "$DV" ] || printf '%s' "$DV" | grep -Eq '^[A-Za-z0-9_.,:/@-]{1,48}$' || stop "that value for $DK holds characters a boot argument cannot. Nothing was changed"
+  step "Display setting $DK"
+  BKC="$C.nullmoth-display-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKC" || stop "could not back up $C$(ro_why "$C")"
+  new=""; for a in $(get NVRAM.Add.$B.boot-args); do case "$a" in "$DK"|"$DK="*) ;; *) new="$new $a";; esac; done
+  [ -n "$DV" ] && new="$new $DK=$DV"; new=${new# }
+  if has NVRAM.Add.$B.boot-args; then plutil -replace NVRAM.Add.$B.boot-args -string "$new" "$C"
+  else plutil -insert NVRAM.Add.$B.boot-args -string "$new" "$C"; fi
+  plutil -lint "$C" >/dev/null || { cp -p "$BKC" "$C"; stop "editing the config failed - the original is restored"; }
+  nv=""; for a in $(nvram boot-args 2>/dev/null | cut -f2-); do case "$a" in "$DK"|"$DK="*) ;; *) nv="$nv $a";; esac; done
+  [ -n "$DV" ] && nv="$nv $DK=$DV"
+  nvram_boot_args "${nv# }" || note "could not write boot-args to NVRAM; the OpenCore config has the change"
+  ok "$DK ${DV:+set to $DV}${DV:-taken out} - takes effect at the next restart"; cleanup; echo "RESULT ok"; exit 0
 fi
 
 phase_xe_graphics
@@ -3177,6 +3219,17 @@ if [ -n "${EXPER:-}" ]; then
     vegaapu) echo NMVegaAPU;; rdna3) echo AMDRadeonRDNA3;; rkl) echo "WhateverXe AppleIntelTGLCompat";; esac; }
   xneeds_of() { case "$1" in kbl) echo "Lilu VirtualSMC";; hda|navi2x|rdna2i|vegaapu|rdna3|rkl) echo Lilu;; esac; }
   XKD="$(dirname "$C")/Kexts"; XSRC=/Library/NullMoth/kexts
+  # The GPU drivers come in one package, the same one the 1401 Windows build places (p1401/own_gpu.py PACKAGE, kept equal by
+  # mac/tools/test_experimental_gpu.py). An EFI built before them, or by hand, gets the driver from it here.
+  XGPU_SHA=d3ccbf75ef2e52d1679eaa68132bb78547376ccfc8e9d875fa975a8de4d76e22; XGD=""
+  xgpu_pkg() {  # download and unpack the package once; checked against its pinned SHA-256
+    [ -n "$XGD" ] && return 0
+    local d; d=$(mktemp -d) || return 1
+    curl -fsSL --connect-timeout 20 --speed-limit 1024 --speed-time 120 --retry 3 --retry-delay 3 -o "$d/p.zip" "https://nullmothsystems.com/mirror/$XGPU_SHA" \
+      && [ "$(shasum -a 256 "$d/p.zip" | awk '{print $1}')" = "$XGPU_SHA" ] && ditto -x -k "$d/p.zip" "$d/x" || { rm -rf "$d"; return 1; }
+    XGD=$d/x; }
+  xgpu_ok() { local want; want=$(awk -v n="$1.kext" '$2 == n {print $1}' "$XGD/SHA256SUMS" 2>/dev/null)
+    [ -n "$want" ] && [ ! -L "$XGD/Kexts/$1.kext" ] && [ "$(shasum -a 256 "$XGD/Kexts/$1.kext/Contents/MacOS/$1" 2>/dev/null | awk '{print $1}')" = "$want" ]; }
   xcount() { local i=0; while plutil -extract "Kernel.Add.$i.BundlePath" raw -o - "$C" >/dev/null 2>&1; do i=$((i + 1)); done; echo $i; }
   xidx() { local i=0 b; while b=$(plutil -extract "Kernel.Add.$i.BundlePath" raw -o - "$C" 2>/dev/null); do [ "${b##*/}" = "$1.kext" ] && { echo $i; return; }; i=$((i + 1)); done; }
   xon() { local i; i=$(xidx "$1"); [ -n "$i" ] && [ "$(plutil -extract "Kernel.Add.$i.Enabled" raw -o - "$C" 2>/dev/null)" = true ]; }
@@ -3204,18 +3257,27 @@ if [ -n "${EXPER:-}" ]; then
     for k in $(xkext_of $id); do i=$(xidx "$k")
     case "$XWANT" in *,$id,*)
       for need in $(xneeds_of $id); do xon "$need" || { cp -p "$BKC" "$C"; stop "$k needs $need.kext loaded by OpenCore and this EFI does not load it - nothing changed"; }; done
-      if [ -z "$i" ]; then   # an EFI built before 2.9: take the driver from the installed NVIDIA driver package
-        # the GPU drivers come only from a 1401 build (own_gpu.py places them); no installed package carries them
-        case "$id" in kbl|hda) ;; *) cp -p "$BKC" "$C"; stop "this EFI does not carry $k.kext: build the EFI again with 1401, which places it switched off for this graphics card - nothing changed";; esac
-        # what goes into the EFI is loaded into the kernel: the copy comes only from a driver the installer placed
-        # (root-owned, nobody else able to write it, no link anywhere in it)
-        xtrusted() { [ -z "$(find "$1" \( -type l -o ! -user root -o -perm -002 -o -perm -020 \) -print -quit 2>/dev/null)" ]; }
-        [ -f "$XSRC/$k.kext/Contents/MacOS/$k" ] && [ ! -L "$XSRC/$k.kext" ] && xtrusted "$XSRC/$k.kext" || { cp -p "$BKC" "$C"; stop "this EFI does not carry $k.kext and the installed NVIDIA driver has none to copy; update the driver to 2.9 or build the EFI again with 1401 2.9 - nothing changed"; }
+      if [ -z "$i" ]; then   # the EFI does not carry this driver yet: copy it in, switched off, then switch it on below
+        src=$XSRC; xmin=24.0.0
+        case "$id" in
+          kbl|hda)
+            # what goes into the EFI is loaded into the kernel: the copy comes only from a driver the installer placed
+            # (root-owned, nobody else able to write it, no link anywhere in it)
+            xtrusted() { [ -z "$(find "$1" \( -type l -o ! -user root -o -perm -002 -o -perm -020 \) -print -quit 2>/dev/null)" ]; }
+            [ -f "$XSRC/$k.kext/Contents/MacOS/$k" ] && [ ! -L "$XSRC/$k.kext" ] && xtrusted "$XSRC/$k.kext" || { cp -p "$BKC" "$C"; stop "this EFI does not carry $k.kext and the installed NVIDIA driver has none to copy; update the driver to 2.9 or build the EFI again with 1401 2.9 - nothing changed"; };;
+          *)
+            # AMDRadeonRDNA3 keeps RX4Darwin's bundle identifier, so it can never sit beside the RDNA 4 driver
+            [ "$k" != AMDRadeonRDNA3 ] || [ -z "$(xidx AMDRadeonRDNA4)" ] || { cp -p "$BKC" "$C"; stop "this EFI carries the RDNA 4 driver, which cannot load beside AMDRadeonRDNA3.kext - nothing changed"; }
+            xgpu_pkg || { cp -p "$BKC" "$C"; stop "$k.kext could not be downloaded from the NullMoth mirror. Check the internet connection and try again - nothing changed"; }
+            xgpu_ok "$k" || { cp -p "$BKC" "$C"; stop "the downloaded $k.kext did not match its SHA-256 - nothing changed"; }
+            src=$XGD/Kexts
+            case "$id" in navi2x|rdna2i|vegaapu) xmin=25.0.0;; esac;;   # Lilu refuses these before Tahoe
+        esac
         [ -d "$XKD" ] || { cp -p "$BKC" "$C"; stop "the EFI has no Kexts folder beside its config - nothing changed"; }
-        rm -rf "$XKD/$k.kext.nullmoth-new"; ditto "$XSRC/$k.kext" "$XKD/$k.kext.nullmoth-new" && rm -rf "$XKD/$k.kext" && mv "$XKD/$k.kext.nullmoth-new" "$XKD/$k.kext" \
+        rm -rf "$XKD/$k.kext.nullmoth-new"; ditto "$src/$k.kext" "$XKD/$k.kext.nullmoth-new" && rm -rf "$XKD/$k.kext" && mv "$XKD/$k.kext.nullmoth-new" "$XKD/$k.kext" \
           || { rm -rf "$XKD/$k.kext.nullmoth-new"; cp -p "$BKC" "$C"; stop "could not copy $k.kext into the EFI$(ro_why "$XKD") - nothing changed"; }
         i=$(xcount)
-        plutil -insert "Kernel.Add.$i" -json "{\"Arch\":\"x86_64\",\"BundlePath\":\"$k.kext\",\"Comment\":\"NullMoth experimental driver\",\"Enabled\":false,\"ExecutablePath\":\"Contents/MacOS/$k\",\"MaxKernel\":\"\",\"MinKernel\":\"24.0.0\",\"PlistPath\":\"Contents/Info.plist\"}" "$C" \
+        plutil -insert "Kernel.Add.$i" -json "{\"Arch\":\"x86_64\",\"BundlePath\":\"$k.kext\",\"Comment\":\"NullMoth experimental driver\",\"Enabled\":false,\"ExecutablePath\":\"Contents/MacOS/$k\",\"MaxKernel\":\"\",\"MinKernel\":\"$xmin\",\"PlistPath\":\"Contents/Info.plist\"}" "$C" \
           || { rm -rf "$XKD/$k.kext"; cp -p "$BKC" "$C"; stop "could not add $k.kext to the config - nothing changed"; }
         echo "CHANGE experimental: $k.kext copied into the EFI"
       fi
@@ -3606,8 +3668,9 @@ for k in Lilu.kext AMFIPass.kext; do
 done
 for k in "${FETCH[@]+"${FETCH[@]}"}"; do fetch_kext $k "$KX"; done
 lp=$(kpos Lilu.kext); ap=$(kpos AMFIPass.kext)
-[ -n "$ap" ] && [ -n "$lp" ] && [ "$ap" -lt "$lp" ] && stop "AMFIPass.kext loads before Lilu.kext in Kernel -> Add; move it below Lilu in the config, then try again"
-NEEDAMFIPASS=$(( ${#ADDK[@]} + ${#FETCH[@]} ))
+# AMFIPass is a Lilu plugin: listed before Lilu it never loads, so it is moved to straight after Lilu
+AMFIMOVE=0; [ -n "$ap" ] && [ -n "$lp" ] && [ "$ap" -lt "$lp" ] && { AMFIMOVE=1; echo "CHANGE Kernel -> Add: move AMFIPass.kext below Lilu.kext (a Lilu plugin listed before Lilu never loads)"; }
+NEEDAMFIPASS=$(( ${#ADDK[@]} + ${#FETCH[@]} + AMFIMOVE ))
 NEEDTRUST=0
 if [ $TRUST = 1 ]; then
   ti=$(kpos NMTrust.kext)
@@ -3826,6 +3889,12 @@ if [ $DRY = 0 ]; then
     if [ $k = Lilu.kext ]; then plutil -insert Kernel.Add.0 -json "$j" "$C" || fail=1
     else plutil -insert Kernel.Add -json "$j" -append "$C" || fail=1; fi
   done
+  if [ $AMFIMOVE = 1 ]; then   # after the removal Lilu sits one place earlier, so its old index is the place straight after it
+    ap=$(kpos AMFIPass.kext); lp=$(kpos Lilu.kext)
+    if [ -n "$ap" ] && [ -n "$lp" ] && [ "$ap" -lt "$lp" ]; then
+      j=$(plutil -extract Kernel.Add.$ap json -o - "$C") && plutil -remove Kernel.Add.$ap "$C" && plutil -insert Kernel.Add.$lp -json "$j" "$C" || fail=1
+    fi
+  fi
   if [ $NEEDTRUST = 1 ]; then
     rm -rf "$KX/NMTrust.kext.nullmoth-new"
     ditto "$TRUSTK" "$KX/NMTrust.kext.nullmoth-new" && rm -rf "$KX/NMTrust.kext" && mv "$KX/NMTrust.kext.nullmoth-new" "$KX/NMTrust.kext" || fail=1

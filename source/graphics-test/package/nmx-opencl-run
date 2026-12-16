@@ -1,0 +1,15 @@
+#!/bin/bash
+# nmx-opencl-run <program> [args...]: runs a program that uses Apple's OpenCL framework with its OpenCL calls going to the
+# AMD or Intel GPU through rusticl. The shim is inserted into that one process; nothing else on the system changes.
+# It works for programs that dyld lets take an inserted library: not the system's own programs, and not programs signed with the
+# hardened runtime without the entitlement that allows DYLD_INSERT_LIBRARIES.
+set -u
+U=${NMX_USERLAND:-/Library/NullMoth/gpu-userland}
+[ $# -ge 1 ] || { echo "usage: nmx-opencl-run <program> [args...]" >&2; exit 2; }
+[ -f "$U/opencl/lib/libnmxclshim.dylib" ] || { echo "nmx-opencl-run: the OpenCL shim is not installed under $U/opencl" >&2; exit 1; }
+export RUSTICL_ENABLE=${RUSTICL_ENABLE:-zink}
+export DYLD_FALLBACK_LIBRARY_PATH="$U:$U/opencl/lib${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
+# Zink reaches the GPU through the Vulkan loader, which finds drivers only through manifests: ours sit at the top of the directory
+export VK_DRIVER_FILES=${VK_DRIVER_FILES:-$U/radeon_icd.json:$U/intel_icd.json}
+export DYLD_INSERT_LIBRARIES="$U/opencl/lib/libnmxclshim.dylib${DYLD_INSERT_LIBRARIES:+:$DYLD_INSERT_LIBRARIES}"
+exec "$@"

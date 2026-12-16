@@ -1,6 +1,6 @@
 # Translator drift: repo source/translator vs the shipped copy (12-02)
 
-Compared `arm2x86.py`, `xlat.py`, `xlat2.py` and `ops/abigen/abi_gen.py` (repo `source/translator`) with the mini copy `candidate/` of the same names. Read-only. Tool: `~/Work/apple/b8/patches/translator-sync/classify.py`.
+Compared `arm2x86.py`, `xlat.py`, `xlat2.py` and `ops/abigen/abi_gen.py` (repo `source/translator`) with the mini copy `candidate/` of the same names. Read-only. Tool: `work/b8/patches/translator-sync/classify.py`.
 
 ## Result: there is nothing to port from the copy, so the series is empty
 

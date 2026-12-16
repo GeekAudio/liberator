@@ -55,12 +55,21 @@ run() { if [ "$MODE" = "--apply" ]; then "$@"; else echo "  would run: $*"; fi; 
 # first install, for uninstall; these are the ones each later install replaced). The folder is named at the end.
 RUNBK=$(r /Library/NullMoth/backups)/system-$(date +%Y%m%d-%H%M%S); RUNBK_USED=0
 backup_current() { local dst=$1 src=$2 rel; [ -f "$dst" ] && [ ! -L "$dst" ] || return 0; cmp -s "$dst" "$src" && return 0
-  rel=${dst#"$SYS"}; rel=${rel#"$DATA"}; mkdir -p "$RUNBK$(dirname "$rel")" && chmod 700 "$(dirname "$RUNBK")" "$RUNBK" \
+  # The data volume of a system that is not running is named "<system volume> - Data": taking the system volume's name
+  # off first left " - Data/..." and the copy went to a folder beside the dated one, which then failed the install.
+  case "$dst" in "$DATA"/*) rel=${dst#"$DATA"};; *) rel=${dst#"$SYS"};; esac; mkdir -p "$RUNBK$(dirname "$rel")" && chmod 700 "$(dirname "$RUNBK")" "$RUNBK" \
     && cp -p "$dst" "$RUNBK$rel" && RUNBK_USED=1; }   # root-only folder: replaced programs keep their set-id bits
+# MEASURED on macOS 27.2: neither `cp -X` nor `ditto --noextattr --norsrc` drops com.apple.quarantine - the copy
+# carries it (macOS applies it to the destination; only com.apple.provenance is left when it is removed). launchd
+# refuses a job file that has it with error 155, and a kit unpacked from a downloaded archive has it on everything: a
+# laptop reported every one of the kit's jobs refused that way, so the collection loader never ran and macOS 27 started
+# with no driver at all. Removing the attribute is the only thing that works; do not "simplify" this back to cp -X.
+unquarantine() { /usr/bin/xattr -d com.apple.quarantine "$1" 2>/dev/null; return 0; }
 place() { local mode=$1 src=$2 dst=$3
   if [ "$MODE" != "--apply" ]; then echo "  would place: $dst"; return 0; fi
   backup_current "$dst" "$src" || die "could not keep a copy of $dst before replacing it"
-  cp "$src" "$dst.ggnew" && chown root:wheel "$dst.ggnew" && chmod "$mode" "$dst.ggnew" && mv -f "$dst.ggnew" "$dst" || { rm -f "$dst.ggnew"; die "could not place $dst"; }; }
+  cp -X "$src" "$dst.ggnew" && chown root:wheel "$dst.ggnew" && chmod "$mode" "$dst.ggnew" \
+    && unquarantine "$dst.ggnew" && mv -f "$dst.ggnew" "$dst" || { rm -f "$dst.ggnew"; die "could not place $dst"; }; }
 add() { local mode=$1 src=$2 lf=$3 d p todo="" x left
   d=$(r "$lf")
   [ -f "$src" ] || die "kit has no ${src#"$HERE"/}"
@@ -100,14 +109,30 @@ KITBUILD=$(sed -n 's/^BuildVersion:[[:space:]]*//p' "$HERE/BUILT-ON.txt")
 
 if [ "$MODE" = "--uninstall" ]; then
   [ -d "$ORIG" ] || die "nothing to uninstall: $ORIG does not exist"
-  n=0
+  # The gates this removes are named by the window server's and the login window's own job files, which are put back
+  # here. A put-back that fails on a read-only system volume, followed by the removal, leaves those jobs naming files
+  # that are gone, and the next start has no desktop: so the volume is made writable first, every put-back is counted,
+  # and nothing is removed after one failed.
+  UNMNT=${SYS:-/}
+  if mount | grep -F " on $UNMNT (" | grep -q 'read-only'; then
+    /sbin/mount -uw "$UNMNT" 2>/dev/null
+    mount | grep -F " on $UNMNT (" | grep -q 'read-only' && die "the system volume is read-only and could not be made writable: nothing was put back or removed"
+  fi
+  n=0; nfail=0
   while IFS= read -r b; do
     f=$(r "${b#"$ORIG"}")
-    cp -p "$b" "$f.ggrestore" && mv -f "$f.ggrestore" "$f" && n=$((n+1))
+    if cp -p "$b" "$f.ggrestore" && mv -f "$f.ggrestore" "$f"; then n=$((n+1)); else rm -f "$f.ggrestore"; nfail=$((nfail+1)); echo "  could not put back $f" >&2; fi
   done < <(find "$ORIG" -type f)
-  for f in /Library/LaunchDaemons/com.nullmoth.a2xarm.plist /Library/LaunchDaemons/com.nullmoth.bringup.auxload.plist \
+  [ "$nfail" = 0 ] || die "$nfail of Apple's own files could not be put back: nothing was removed, and the kept originals are still in $ORIG"
+  # Programs routed for ARM apps are put back by the script that routed them, while it and its tools are still here.
+  # On a volume that is not the running system there is no account to act in: the routed programs stay as they are.
+  UA=$(r /Library/NullMoth/libexec/a2x-userapps.sh)
+  if [ -z "$SYS" ] && [ -f "$UA" ]; then
+    /bin/bash "$UA" --undo || echo "  NOTE: not every routed program could be put back (see /var/log/a2x-userapps.log)" >&2
+  fi
+  for f in /Library/LaunchDaemons/com.nullmoth.a2xarm.plist /Library/LaunchDaemons/com.nullmoth.a2xuserapps.plist /Library/LaunchDaemons/com.nullmoth.bringup.auxload.plist \
            /Library/LaunchDaemons/com.nullmoth.keepdisplayawake.boot.plist /Library/LaunchDaemons/com.nullmoth.startreport.plist /Library/LaunchDaemons/com.nullmoth.spotlightown.plist; do
-    [ -f "$(r "$f")" ] && { [ -z "$SYS" ] && launchctl bootout system "$f" 2>/dev/null; rm -f "$(r "$f")"; }
+    [ -f "$(r "$f")" ] && { [ -z "$SYS" ] && /bin/launchctl bootout system "$f" 2>/dev/null; rm -f "$(r "$f")"; }
   done
   rm -rf "$(r /Library/NullMoth/cacheset)" "$(r /Library/NullMoth/cacheset.stamp)"
   rm -rf "$(r /usr/libexec/a2x)" "$(r /Library/NullMoth/bringup)" "$(r /usr/local/libexec/a2x-keepalive.sh)" "$(r /usr/local/libexec/a2x-userapps.sh)" "$(r /usr/local/lib/arm2x86)"
@@ -468,7 +493,7 @@ for lf in $KEEP_ROUTED; do
   fi
   cmp -s "$o" "$f" || { cp -p "$o" "$f.ggapple" && mv -f "$f.ggapple" "$f"; } || { rm -f "$f.ggapple"; kfail=$((kfail+1)); echo "  could not put Apple's $lf in place"; continue; }
   if /bin/bash "$HERE/a2x/mkroute.sh" "$HERE/a2x/a2xhost-mac.unsigned" "$f" "$f.ggroute" \
-     && chown root:wheel "$f.ggroute" && chmod 755 "$f.ggroute" && mv -f "$f.ggroute" "$f"; then kdone=$((kdone+1))
+     && chown root:wheel "$f.ggroute" && chmod 755 "$f.ggroute" && unquarantine "$f.ggroute" && mv -f "$f.ggroute" "$f"; then kdone=$((kdone+1))
   else rm -f "$f.ggroute"; kfail=$((kfail+1)); echo "  could not route $lf"; fi
 done
 say "routes kept: $kdone made, $kfail failed"

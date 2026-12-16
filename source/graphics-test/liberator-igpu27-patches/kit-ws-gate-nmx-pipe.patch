@@ -1,0 +1,278 @@
+diff -ru a/bringup/ws-gate.sh b/bringup/ws-gate.sh
+--- a/bringup/ws-gate.sh
++++ b/bringup/ws-gate.sh
+@@ -30,11 +30,18 @@
+ # -r roots the listing at each NVAccel: without it, -d 1 stops at the registry's Root and NVAccel's own properties are
+ # never printed (that read reported "plugin name withheld" on a boot whose desktop ran on the Metal pipe).
+ IOREG=/usr/sbin/ioreg
+-accel_props() { "$IOREG" -r -c NVAccel -d 1 -l 2>/dev/null; }
+-accel_pipe()  { "$IOREG" -r -c NVAccel -d 1 -l 2>/dev/null; }
+-fb_props()    { "$IOREG" -r -c NVRMNVDAFramebuffer -d 1 -l 2>/dev/null; }
+-coredisplay_set() { /usr/bin/defaults write "$COREDISPLAY" useIOP_onNVIDIA -bool true; }
+-coredisplay_get() { /usr/bin/defaults read "$COREDISPLAY" useIOP_onNVIDIA 2>/dev/null; }
++# The accelerator, its framebuffer class and CoreDisplay's switch for that GPU's vendor. These are the NVIDIA driver's;
++# the built-in AMD/Intel path with a display pipe points them at NMXAccel and NMXGPU's framebuffer (nmx_select).
++ACCEL_CLASS=NVAccel
++FB_CLASS=NVRMNVDAFramebuffer        # what ioreg is asked for (a subclass answers too)
++FB_CLASS_RE=NVRMNVDAFramebuffer     # the class names a listing may show for it
++IOP_KEY=useIOP_onNVIDIA
++accel_props() { "$IOREG" -r -c "$ACCEL_CLASS" -d 1 -l 2>/dev/null; }
++accel_pipe()  { "$IOREG" -r -c "$ACCEL_CLASS" -d 1 -l 2>/dev/null; }
++fb_props()    { "$IOREG" -r -c "$FB_CLASS" -d 1 -l 2>/dev/null; }
++coredisplay_set() { /usr/bin/defaults write "$COREDISPLAY" "$IOP_KEY" -bool true; }
++coredisplay_off() { /usr/bin/defaults write "$COREDISPLAY" "$IOP_KEY" -bool false; }
++coredisplay_get() { /usr/bin/defaults read "$COREDISPLAY" "$IOP_KEY" 2>/dev/null; }
+ start_windowserver() { exec "$WS" "$@"; }
+ # Which graphics this machine starts macOS 27 on: the graphics package writes "apple" here on a machine that runs on
+ # Apple's own AMD or Intel driver. No file, or anything else, is the NVIDIA driver.
+@@ -46,13 +53,13 @@
+ # The built-in AMD/Intel path ("test"): NMXGPU attaches from its own thread once its firmware folder is mounted, then
+ # publishes its framebuffer. A window server started before that draws on the firmware's framebuffer and does not move
+ # to NMXGPU's when it arrives, so the first start waits for the framebuffer, for NMXGPU saying it left the GPU alone
+-# (nullmoth-gpu-state), or for the bound. Nothing is armed: this path has no accelerator display pipe yet, so the
+-# window server composites in software onto NMXGPU's framebuffer (or the firmware's).
++# (nullmoth-gpu-state), or for the bound. Without a display pipe (arm_nmx_pipe) the window server composites in software
++# onto NMXGPU's framebuffer (or the firmware's).
+ await_nmx_fb() {
+   local i st
+   say "== first WindowServer start this boot: waiting for the AMD/Intel driver's framebuffer (up to $((WAIT_TRIES * 2)) s)"
+   for i in $(seq 1 "$WAIT_TRIES"); do
+-    if nmx_fb | grep -q '<class NMXGPUFB'; then
++    if nmx_fb | grep -E -q '<class NMXGPU(Intel|AMD)?FB'; then
+       say "framebuffer after ~$((i * 2)) s - starting WindowServer on it"
+       echo "nmx $(date '+%T')" >> "$MARK"; return 0
+     fi
+@@ -66,6 +73,69 @@
+   say "timed out: no AMD/Intel framebuffer after $((WAIT_TRIES * 2)) s - starting WindowServer on the firmware's framebuffer"
+   echo "firmware $(date '+%T') no-nmx-framebuffer" >> "$MARK"; return 1
+ }
++# With boot-arg nmxfb_pipe=1, NMXGPU makes its framebuffer under a class that names the vendor (NMXGPUIntelFB,
++# NMXGPUAMDFB): CoreDisplay reads the vendor from the framebuffer's class name and looks for a display pipe only when
++# that vendor's switch is on (useIOP_onIG, useIOP_onAMD). Without the boot-arg the class is NMXGPUFB, which names no
++# vendor, and CoreDisplay never looks for a pipe. nmx_vendor prints IG, AMD, or nothing.
++nmx_vendor() {
++  local out
++  out=$(nmx_fb)
++  case "$out" in *'<class NMXGPUIntelFB'*) echo IG;; *'<class NMXGPUAMDFB'*) echo AMD;; esac
++}
++# Points the checks at NMXAccel, NMXGPU's framebuffer and this vendor's CoreDisplay switch. Fails (changing nothing)
++# when the framebuffer names no vendor: then there is no pipe on this path to check.
++nmx_select() {
++  local v
++  v=$(nmx_vendor)
++  [ -n "$v" ] || return 1
++  ACCEL_CLASS=NMXAccel; FB_CLASS=NMXGPUFB; FB_CLASS_RE='NMXGPUIntelFB|NMXGPUAMDFB'; IOP_KEY=useIOP_on$v
++  return 0
++}
++# nmx_off <reason>: this start composites in software onto NMXGPU's framebuffer. A framebuffer that names its vendor
++# sends CoreDisplay looking for a display pipe (useIOP_onIG is on by default), and with no armed pipe behind it the
++# window server would find none and composite with no destination, so the vendor's switch is turned off first.
++nmx_off() {
++  coredisplay_off
++  say "$1 - $IOP_KEY off, the window server composites in software onto NMXGPU's framebuffer"
++  echo "software $(date '+%T') $2" >> "$MARK"
++}
++arm_nmx_pipe() {
++  # NMXAccel's order is the NVIDIA accelerator's without the NVIDIA display link (K5, AGDC): its head, level 1, read
++  # back, level 4, then the display pipe and CoreDisplay's switch for this vendor. Its controls are debug.nmxaccel*:
++  # the NVIDIA accelerator can be loaded beside it and owns debug.nvaccel*.
++  local i h ok=0 armed caps how
++  if ! nmx_select; then
++    say "NMXGPU's framebuffer names no vendor (nmxfb_pipe=1 is not set): no display pipe to arm"
++    return
++  fi
++  if [ "$(sysctl_r debug.nmxaccel_pipe)" != 1 ]; then
++    nmx_off "NMXAccel is not running with nmxfb_pipe=1 (debug.nmxaccel_pipe: $(sysctl_r debug.nmxaccel_pipe))" nmx-no-accelerator-pipe
++    return
++  fi
++  for i in $(seq 1 "$WAIT_TRIES"); do
++    h=$(sysctl_r debug.nmxaccel_heads_published)
++    case "$h" in ''|*[!0-9]*) ;; *) if [ $((h & 1)) = 1 ]; then ok=1; break; fi;; esac
++    sleep 2
++  done
++  if [ $ok != 1 ]; then
++    nmx_off "timed out: NMXGPU's framebuffer did not become head 0 of NMXAccel in $((WAIT_TRIES * 2)) s" nmx-no-head
++    return
++  fi
++  armed=$(sysctl_r debug.nmxaccelfb)
++  case "$armed" in
++    '') nmx_off "head 0 after ~$((i * 2)) s; debug.nmxaccelfb does not answer - not arming" nmx-no-control; return;;
++    0) sysctl_w debug.nmxaccelfb 1; sleep 1
++       if [ "$(sysctl_r debug.nmxaccelfb)" != 1 ]; then nmx_off "level 1 did not take" nmx-level1; return; fi
++       sysctl_w debug.nmxaccelfb 4; sleep 2; how="armed 1->4";;
++    *) how="already at level $armed";;
++  esac
++  sysctl_w debug.nmxaccel_iop 1
++  coredisplay_set
++  caps=$(pipe_caps)
++  say "NMXAccel head 0 after ~$((i * 2)) s; $how + IOP, $IOP_KEY on, display-pipe capabilities $caps"
++  # first line "armed", as on the NVIDIA path: the hand-off script matches on it
++  echo "armed $(date '+%T') nmx caps=$caps" > "$MARK"
++}
+ # Apple's accelerator comes from the same auxiliary kernel collection as NVAccel does, as late in the start. A window
+ # server started before it exists picks the software compositor and never looks again, so it waits here, bounded.
+ # There is nothing to arm: Apple's driver publishes its own display pipe.
+@@ -113,9 +183,9 @@
+   local out fbs linked id
+   out=$(fb_props) || { echo unknown; return; }
+   [ -n "$out" ] || { echo "0 0 -"; return; }
+-  fbs=$(printf '%s\n' "$out" | grep -c '<class NVRMNVDAFramebuffer')
++  fbs=$(printf '%s\n' "$out" | grep -E -c "<class ($FB_CLASS_RE),")
+   linked=$(printf '%s\n' "$out" | grep -c '"IOAccelTypes" = "')
+-  id=$(printf '%s\n' "$out" | sed -n 's/.*<class NVRMNVDAFramebuffer, id \(0x[0-9a-f]*\).*/\1/p' | head -n 1)
++  id=$(printf '%s\n' "$out" | sed -n -E "s/.*<class ($FB_CLASS_RE), id (0x[0-9a-f]*).*/\2/p" | head -n 1)
+   echo "$fbs $linked ${id:--}"
+ }
+ 
+@@ -132,7 +202,7 @@
+     [ "$fbs" -gt 0 ] && [ "$linked" -ge "$fbs" ] && break
+     sleep 2; i=$((i + 1)); r=$(fb_link)
+   done
+-  accel=$(accel_props | sed -n 's/.*<class NVAccel, id \(0x[0-9a-f]*\).*/\1/p' | head -n 1)
++  accel=$(accel_props | sed -n "s/.*<class $ACCEL_CLASS, id \(0x[0-9a-f]*\).*/\1/p" | head -n 1)
+   if [ "$r" = unknown ]; then say "framebuffer link: the registry did not answer"; return; fi
+   set -- $r; fbs=$1; linked=$2; id=$3
+   say "framebuffer link: $linked of $fbs framebuffer(s) name their accelerator (framebuffer $id, accelerator ${accel:--})$([ $i -gt 0 ] && echo ", waited $((i * 2)) s")$([ "$fbs" -gt 0 ] && [ "$linked" -lt "$fbs" ] && echo " - NOT LINKED: the window server is expected to find no display pipe")"
+@@ -140,6 +210,7 @@
+ 
+ record_preconditions() {
+   # Names every fact that is not in place. Prints nothing when the window server can start on the Metal pipe.
++  # Returns 1 when something is missing.
+   local mpn caps iop missing=""
+   mpn=$(plugin_name_back); caps=$(pipe_caps); iop=$(coredisplay_get)
+   [ -z "$iop" ] && iop=unset
+@@ -152,6 +223,7 @@
+     say "  starting the window server on the software compositor, which has no destination surface here - a session that"
+     say "  composites a full desktop is expected to die. Fix what is named above before reading anything else."
+     echo "software $(date '+%T')$missing" >> "$MARK"
++    return 1
+   else
+     say "pre-exec: Metal plugin name back, display-pipe capabilities $caps, useIOP 1 - starting on the Metal pipe"
+     echo "ready $(date '+%T') caps=$caps" >> "$MARK"
+@@ -234,9 +306,19 @@
+   if [ ! -e "$MARK" ]; then
+     : > "$MARK"
+     place_cryptexes
+-    case "$(graphics_path)" in apple) await_apple_accel;; test) await_nmx_fb;; *) arm_pipe;; esac
++    case "$(graphics_path)" in apple) await_apple_accel;; test) await_nmx_fb && arm_nmx_pipe;; *) arm_pipe;; esac
+   fi
+-  case "$(graphics_path)" in apple|test) ;; *) await_fb_link; record_preconditions;; esac
++  case "$(graphics_path)" in
++    apple) ;;
++    # every start on the built-in path with a pipe records its preconditions; one without a pipe has none to record.
++    # Unlike the NVIDIA path, NMXGPU's framebuffer is a real destination for the software compositor, so a start that
++    # is missing a fact turns the vendor's switch off and composites in software instead of dying.
++    test) if nmx_select && [ "$(sysctl_r debug.nmxaccel_pipe)" = 1 ]; then
++            await_fb_link
++            record_preconditions || nmx_off "the Metal pipe is not ready for this start" nmx-preconditions
++          fi;;
++    *) await_fb_link; record_preconditions;;
++  esac
+   start_windowserver "$@"
+ }
+ 
+diff -ru a/tests/ws-gate.selftest.sh b/tests/ws-gate.selftest.sh
+--- a/tests/ws-gate.selftest.sh
++++ b/tests/ws-gate.selftest.sh
+@@ -18,8 +18,12 @@
+       debug.nvaccel_heads_published) [ "$HEADS_AT" -gt 0 ] && { POLL=$((POLL + 1)); [ "$POLL" -ge "$HEADS_AT" ] && echo 1; };;
+       debug.nvaccelfb) echo "$FB";;
+       debug.nvrmfb_agdc_k5) echo "$K5";;
+-      debug.nvrmfb_agdc) echo "$AG";; esac; }
+-  sysctl_w() { echo "sysctl $1=$2" >> "$LOG"; [ "$1" = debug.nvaccelfb ] && [ "$2" = 1 ] && FB=$LEVEL1_TAKES; return 0; }
++      debug.nvrmfb_agdc) echo "$AG";;
++      debug.nmxaccel_pipe) echo "$NPIPE";;
++      debug.nmxaccel_heads_published) if [ "$NHEAD_AT" -gt 0 ] && { NPOLL=$((NPOLL + 1)); [ "$NPOLL" -ge "$NHEAD_AT" ]; }; then echo 1; else echo 0; fi;;
++      debug.nmxaccelfb) echo "$NFB";; esac; }
++  sysctl_w() { echo "sysctl $1=$2" >> "$LOG"; [ "$1" = debug.nvaccelfb ] && [ "$2" = 1 ] && FB=$LEVEL1_TAKES
++               [ "$1" = debug.nmxaccelfb ] && [ "$2" = 1 ] && NFB=$NLEVEL1_TAKES; return 0; }
+   # a fake ioreg that answers like the real one: with -d 1 and no -r it prints only the registry's Root (measured)
+   IOREG="$t/ioreg"
+   cat > "$IOREG" <<'FAKE'
+@@ -35,16 +39,25 @@
+   echo '      "IOFBDependentIndex" = 0'
+   echo '    }'; exit 0;;
+ esac
+-echo '+-o NVAccel  <class NVAccel, id 0x1000004a1, registered, matched, active, busy 0 (0 ms), retain 30>'
++case " $* " in *" NMXGPUFB "*)
++  echo "+-o $NFBCLASS  <class $NFBCLASS, id 0x1000005f0, registered, matched, active, busy 0 (1 ms), retain 20>"
++  echo '    {'
++  echo '      "IOAccelTypes" = "IOService:/PCI0/IGPU/NMXAccel"'
++  echo '      "nmx-accel-head" = 0'
++  echo '    }'; exit 0;;
++esac
++cls=NVAccel; case " $* " in *" NMXAccel "*) cls=NMXAccel;; esac
++echo "+-o $cls  <class $cls, id 0x1000004a1, registered, matched, active, busy 0 (0 ms), retain 30>"
+ echo '    {'
+ [ "$MPN" = 1 ] && echo '      "MetalPluginName" = "NVMTLDriver"'
+-echo '      "IOClass" = "NVAccel"'
++echo "      \"IOClass\" = \"$cls\""
+ n=0; while [ "$n" -lt "$CAPS" ]; do echo '      "IOAccelDisplayPipeCapabilities" = {"DisplayPipeSupported"=Yes}'; n=$((n + 1)); done
+ echo '    }'
+ FAKE
+-  chmod 755 "$IOREG"; export REGISTRY MPN CAPS
++  chmod 755 "$IOREG"; NFBCLASS=NMXGPUFB; export REGISTRY MPN CAPS NFBCLASS
+   FBPOLL="$t/fbpoll"; FBS=1; FBLINK_AT=1; export FBPOLL FBS FBLINK_AT
+-  coredisplay_set() { echo "coredisplay set" >> "$LOG"; IOP=1; }
++  coredisplay_set() { echo "coredisplay set $IOP_KEY" >> "$LOG"; IOP=1; }
++  coredisplay_off() { echo "coredisplay off $IOP_KEY" >> "$LOG"; IOP=0; }
+   # the display link controls as the driver left them: on unless an arm says otherwise ("" = the control gives no answer)
+   K5=1; AG=1
+   # the cryptex step: a stand-in script that says it ran, where the gate looks for the real one
+@@ -161,8 +174,55 @@
+   rm -f "$MARK" "$t/npoll"; : > "$LOG"; NFB_AT=0; NSTATE=""; wsgate_main; LOGTXT=$(cat "$LOG")
+   check "test path: no framebuffer within the bound is said, marked, and the window server is still started" \
+     'has "timed out: no AMD/Intel framebuffer" && has "exec WindowServer" && ! has "sysctl " && grep -q "^firmware .*no-nmx-framebuffer" "$MARK"'
++  # the built-in path with a display pipe (nmxfb_pipe=1): NMXGPU's framebuffer names its vendor and NMXAccel gets armed.
++  # Each start runs in a subshell, as each real start is its own process: the gate points its checks at NMXAccel for
++  # that start only.
++  nmx_fb() { [ -n "$NFBCLASS" ] && echo "+-o $NFBCLASS  <class $NFBCLASS, id 0x1000005f0>"; }
++  nmx_gpu() { :; }
++  nstart() {  # <fb class> <nmxaccel_pipe> <head after N looks, 0 never> <nmxaccelfb> <level 1 takes> <MPN> <CAPS> <IOP> [keep]
++    [ -n "${9:-}" ] || rm -f "$MARK"; : > "$LOG"; NPOLL=0
++    NFBCLASS=$1; NPIPE=$2; NHEAD_AT=$3; NFB=$4; NLEVEL1_TAKES=$5; MPN=$6; CAPS=$7; IOP=$8; REGISTRY=live; export NFBCLASS MPN CAPS REGISTRY
++    ( wsgate_main ); LOGTXT=$(cat "$LOG"); MARKTXT=$(cat "$MARK" 2>/dev/null)
++  }
++  order() { printf '%s\n' "$LOGTXT" | grep -n -F -- "$1" | head -1 | cut -d: -f1; }
++  nstart NMXGPUIntelFB 1 1 0 1 1 1 ""
++  check "pipe, Intel: arms NMXAccel 1 then 4, then the pipe, then useIOP_onIG, records the preconditions met and starts the window server" \
++    'has "sysctl debug.nmxaccelfb=1" && has "sysctl debug.nmxaccelfb=4" && has "sysctl debug.nmxaccel_iop=1" && has "coredisplay set useIOP_onIG" && has "pre-exec: Metal plugin name back" && has "exec WindowServer" && [ "$(printf "%s\n" "$MARKTXT" | head -1 | cut -c1-5)" = armed ]'
++  check "pipe, Intel: the writes come in that order (1, 4, pipe, CoreDisplay)" \
++    '[ "$(order "nmxaccelfb=1")" -lt "$(order "nmxaccelfb=4")" ] && [ "$(order "nmxaccelfb=4")" -lt "$(order "nmxaccel_iop=1")" ] && [ "$(order "nmxaccel_iop=1")" -lt "$(order "coredisplay set")" ]'
++  check "pipe, Intel: nothing of the NVIDIA driver is written (no debug.nvaccel*, no K5, no AGDC, no useIOP_onNVIDIA)" \
++    '! has "sysctl debug.nvaccel" && ! has "nvrmfb_agdc" && ! has "useIOP_onNVIDIA"'
++  nstart NMXGPUAMDFB 1 1 0 1 1 1 ""
++  check "pipe, AMD: the same arm, and the CoreDisplay switch written is useIOP_onAMD" \
++    'has "sysctl debug.nmxaccelfb=4" && has "coredisplay set useIOP_onAMD" && ! has "useIOP_onIG" && has "exec WindowServer"'
++  nstart NMXGPUFB 1 1 0 1 1 1 ""
++  check "no pipe asked for (the framebuffer is NMXGPUFB): nothing is armed and no CoreDisplay switch is touched" \
++    'has "names no vendor" && ! has "sysctl " && ! has "coredisplay" && has "exec WindowServer"'
++  nstart NMXGPUIntelFB "" 1 0 1 1 1 ""
++  check "pipe asked for but NMXAccel is not running with it: useIOP_onIG is turned OFF (no pipe behind an Intel framebuffer), software, marked" \
++    'has "coredisplay off useIOP_onIG" && ! has "sysctl " && has "exec WindowServer" && marked "nmx-no-accelerator-pipe"'
++  nstart NMXGPUIntelFB 1 0 0 1 1 1 ""
++  check "the framebuffer never becomes head 0: bounded, switch off, not armed, marked" \
++    'has "did not become head 0" && has "coredisplay off useIOP_onIG" && ! has "sysctl debug.nmxaccelfb" && marked "nmx-no-head" && has "exec WindowServer"'
++  nstart NMXGPUIntelFB 1 1 0 0 1 1 ""
++  check "level 1 does not take: switch off, the pipe and level 4 are not written" \
++    'has "level 1 did not take" && ! has "sysctl debug.nmxaccelfb=4" && ! has "sysctl debug.nmxaccel_iop" && has "coredisplay off useIOP_onIG"'
++  nstart NMXGPUIntelFB 1 1 "" 1 1 1 ""
++  check "the arm control does not answer: not armed, switch off" \
++    'has "debug.nmxaccelfb does not answer" && ! has "sysctl debug.nmxaccelfb" && has "coredisplay off useIOP_onIG"'
++  nstart NMXGPUIntelFB 1 1 4 1 1 1 ""
++  check "already at level 4: the level is left alone, the pipe and the switch are still written" \
++    '! has "sysctl debug.nmxaccelfb" && has "already at level 4" && has "sysctl debug.nmxaccel_iop=1" && has "coredisplay set useIOP_onIG"'
++  nstart NMXGPUIntelFB 1 1 0 1 1 0 ""
++  check "armed but no display-pipe capabilities: named, and the switch is turned back off so the window server composites in software" \
++    'has "no-display-pipe-capabilities" && has "coredisplay off useIOP_onIG" && marked "nmx-preconditions" && has "exec WindowServer"'
++  nstart NMXGPUIntelFB 1 1 4 1 1 1 1 keep
++  check "a later start in the same boot arms nothing again and still records the preconditions" \
++    '! has "sysctl " && ! has "waiting for the AMD/Intel" && has "pre-exec: Metal plugin name back, display-pipe capabilities 1, useIOP 1" && has "framebuffer link: 1 of 1"'
++  check "the framebuffer link is read from NMXGPU's framebuffer and NMXAccel" \
++    'has "(framebuffer 0x1000005f0, accelerator 0x1000004a1)"'
+   echo nvidia > "$GFXPATH"; start 1 0 1 1 4 ""
+-  check "control: with the path file naming anything else, the NVIDIA pipe is armed as before" 'has "armed 1->4" && has "exec WindowServer"'
++  check "control: with the path file naming anything else, the NVIDIA pipe is armed as before" 'has "armed 1->4" && has "exec WindowServer" && has "coredisplay set useIOP_onNVIDIA" && ! has "nmxaccel"'
+   rm -rf "$t"
+   echo "$fails failed"
+   [ "$fails" = 0 ]

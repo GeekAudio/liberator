@@ -1,0 +1,8 @@
+{
+    "ICD": {
+        "api_version": "@API@",
+        "library_arch": "64",
+        "library_path": "./@LIB@"
+    },
+    "file_format_version": "1.0.1"
+}

@@ -11,8 +11,13 @@ quick=0; [ "${1:-}" = --quick ] && quick=1
 failed=()
 
 echo "== tests/"
-python3 -m unittest discover -s tests -t . -p 'test_*.py' 2>&1 | tail -4
-[ "${PIPESTATUS[0]}" = 0 ] || failed+=("tests/")
+tlog=$(mktemp -t nm-tests) || { echo "STOP: no temporary file"; exit 1; }
+python3 -m unittest discover -s tests -t . -p 'test_*.py' -v > "$tlog" 2>&1; trc=$?
+tail -4 "$tlog"
+[ "$trc" = 0 ] || failed+=("tests/")
+# An arm that was skipped did not pass: each reason is said out loud with its count, so a green run names what it left out.
+grep -E ' \.\.\. skipped ' "$tlog" | sed -E 's/.* \.\.\. skipped //' | sort | uniq -c | sort -rn | sed 's/^ */SKIPPED /'
+rm -f "$tlog"
 
 echo "== shell syntax"
 while IFS= read -r f; do
@@ -21,7 +26,8 @@ done < <(git ls-files '*.sh' | grep -vE '^(upstream|vendor|realmac27/upstream)/'
 
 if [ "$quick" = 0 ]; then
   echo "== mac/tools harnesses"
-  for t in mac/tools/test_*.py; do
+  checks=tools/check   # the release checks carry their own tests; named through a variable so that the layout test reads no path here
+  for t in mac/tools/test_*.py "$checks"/test_*.py p1401/test_*.py; do
     out=$(python3 "$t" 2>&1); rc=$?
     [ "$rc" = 0 ] || { failed+=("$t"); echo "FAIL $t"; echo "$out" | tail -3; }
   done

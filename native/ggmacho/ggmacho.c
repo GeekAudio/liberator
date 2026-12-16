@@ -548,6 +548,7 @@ static int cmd_rebuild(const char *cache_path, const char *image_path, const cha
         else if ((lv = kv_get(&late, a))) { const uint8_t *s = extra.p + lv->v; str_add(&selref, (const char *)s, strlen((const char *)s), a); }
     }
     str_sort(&selref);
+    if (getenv("DSCX_FORCE_NEW_SELREFS") && *getenv("DSCX_FORCE_NEW_SELREFS")) selref.n = own.n = 0;   /* tests: the tightest header shape */
     const char *xsel[4096]; size_t xsellen[4096]; int nxsel = 0;
     KVA fix_after = {0};   /* name-field address -> index into xsel */
 
@@ -675,6 +676,14 @@ static int cmd_rebuild(const char *cache_path, const char *image_path, const cha
         s.flags = 0x10; s.key = 21; r->data[21] = xcalloc(8, 1); r->datalen[21] = 8;
         memcpy(r->data[21], get_bytes(r, iisec.addr, 8), 8);
         s.secs = xcalloc(1, sizeof(Sect)); s.nsecs = 1; s.secs[0] = iisec; s.secs[0].addr = a0; strcpy(s.secs[0].seg, "__DATA_CONST");
+        /* the shared GOT slots start zero and are bound by name, so when nothing of the image lies between they fit in
+           this segment's zero-filled tail: one segment command fewer in a header with little room */
+        uint64_t ghi = have_got ? gotseg.vmaddr + gotseg.vmsize : 0; int between = 0;
+        for (int i = 1; have_got && i < r->nsegs; i++) if (a0 < r->segs[i]->vmaddr + r->segs[i]->vmsize && r->segs[i]->vmaddr < ghi) between = 1;
+        if (have_got && !between) {
+            s.vmsize = ghi - a0;
+            for (int i = 0; i < nout; i++) if (out[i].key == 20) { memmove(&out[i], &out[i + 1], (nout - i - 1) * sizeof(Seg)); nout--; break; }
+        }
         out[nout++] = s;
     }
     for (int i = 0; i < nout; i++) for (int j = i + 1; j < nout; j++) if (out[j].vmaddr < out[i].vmaddr) { Seg t = out[i]; out[i] = out[j]; out[j] = t; }
@@ -688,8 +697,7 @@ static int cmd_rebuild(const char *cache_path, const char *image_path, const cha
         for (int k = 0; nxsel && k < last->nsecs; k++) if (!strcmp(last->secs[k].sect, "__objc_selrefs")) die(2, "last data segment already has __objc_selrefs; extra selector refs need another home");
         if (nxsel) { Sect *x = &last->secs[last->nsecs++]; memset(x, 0, sizeof *x); strcpy(x->sect, "__objc_selrefs"); strcpy(x->seg, last->name);
             x->addr = sra; x->size = 8 * nxsel; x->align = 3; x->flags = 0x10000005; }
-        if (extra.n) { Sect *x = &last->secs[last->nsecs++]; memset(x, 0, sizeof *x); strcpy(x->sect, "__dscx_methname"); strcpy(x->seg, last->name);
-            x->addr = stra; x->size = extra.n; x->align = 0; x->flags = 0x2; }
+        /* the new strings need no section of their own: only pointers reach them, and the header has no room to spare */
         int key = last->key; uint64_t nl = r->datalen[key] + (sra - end) + 8 * nxsel + extra.n;
         r->data[key] = xrealloc(r->data[key], nl); memset(r->data[key] + r->datalen[key], 0, nl - r->datalen[key]);
         uint8_t *w = r->data[key] + r->datalen[key] + (sra - end);

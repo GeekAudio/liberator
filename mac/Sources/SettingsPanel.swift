@@ -46,6 +46,13 @@ final class SettingsPanel: NSObject, WKScriptMessageHandler {
         guard let tab = out.firstIndex(of: "\t") else { return "" }
         return out[out.index(after: tab)...].trimmingCharacters(in: .whitespacesAndNewlines)
     }
+    private func startedByOpenCore() -> Bool {
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/nvram"); p.arguments = ["4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:opencore-version"]
+        let pipe = Pipe(); p.standardOutput = pipe; p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return false }   // nvram could not be started: treated as no OpenCore, the plain NVRAM write
+        let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self); p.waitUntilExit()
+        return p.terminationStatus == 0 && out.contains("\t")
+    }
     private func confText() -> String { (try? String(contentsOfFile: catalog.confPath, encoding: .utf8)) ?? "" }
 
     private func current(_ s: DriverSettings.Setting, _ ba: String, _ conf: String) -> String {
@@ -97,9 +104,17 @@ final class SettingsPanel: NSObject, WKScriptMessageHandler {
             let a = NSAlert(); a.messageText = "Change this setting?"; a.informativeText = describe(s, change, value: value)
             a.addButton(withTitle: "Change"); a.addButton(withTitle: "Cancel")
             guard a.runModal() == .alertFirstButtonReturn else { reply("result", ["id": id, "ok": false, "message": "Cancelled. Nothing was changed."]); return }
-            let cmd = DriverSettings.command(catalog, change), cat = catalog
+            // A display setting is a boot argument. On a Mac started by OpenCore the config's own line is changed too
+            // (setup's --display-arg): NVRAM alone is put back to the config's line at the next start.
+            var cmd = DriverSettings.command(catalog, change)
+            if case .bootArgs = change, startedByOpenCore(), let res = Bundle.main.resourceURL {
+                var v: String? = nil
+                do { v = try DriverSettings.normalize(catalog, s, value) } catch { v = nil }   // plan() above already took this value
+                cmd = Privileged.bundleScript(res.appendingPathComponent("nullmoth-setup.sh").path, ["--display-arg", "\(s.key)=\(v ?? "")"])
+            }
+            let cat = catalog
             DispatchQueue.global().async {
-                let r = Privileged.run(cmd, timeout: 120)
+                let r = Privileged.run(cmd, timeout: 5 * 60)
                 if let e = r.error { self.reply("result", ["id": id, "ok": false, "message": e]); return }
                 // read it back: report what is on the machine, not what we meant to write
                 let now = self.current(s, self.bootArgs(), self.confText())

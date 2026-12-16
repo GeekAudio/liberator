@@ -115,7 +115,10 @@ BOOT_ARGS_ALLOWED = ("-v", "-lilubetaall", "-vsmcbeta", "-no_compat_check",
                      # a kernel panic restarts the machine, as a Mac does, instead of leaving a frozen screen: macOS 27
                      # on a PC cannot save a panic report, so a held panic screen helps nobody. It replaces any debug
                      # value the PC's own config carried (the common 0x100 holds a panic forever).
-                     "debug=0x100100")
+                     "debug=0x100100",
+                     # the Intel Arc package's framebuffer takes the screen only when asked; the kit's only.arcxe list
+                     # keeps this argument to machines that have such a card
+                     "arcxefb=1")
 
 _KERNEL = re.compile(r"\d{1,2}\.\d{1,2}\.\d{1,2}\Z")
 _KEXT = re.compile(r"[A-Za-z0-9_.+-]{1,96}\.kext\Z")
@@ -502,10 +505,15 @@ def apply(efi_dir, kit, notices, report=None, kit_model=False, apple_dir=None, a
     first, end, after_lilu = [], [], []
     fetched = _fetched_apple(kit, apple_dir, apple_verify, changes)
     left_out = {f["fallback_kext"] for f in kext_rows(kit) if f["name"] in fetched and f.get("fallback_kext")}
+    # a kext of the Radeon RX 9000 package (only.rdna4) goes to a machine with such a card, which Golden Gate decides
+    card_only = set((kit.get("only") or {}).get("rdna4") or [])
     for k in kit["kexts"]:
         name = k["name"]
         if name in left_out:
             changes.append({"v3": "fallback left out", "kext": name})
+            continue
+        if name in card_only:
+            changes.append({"v3": "card-specific kext left out", "kext": name})
             continue
         # A macOS 27 setup that already starts with AppleRTC (put there by an earlier kit; the copy is the machine's own,
         # the kit no longer carries it) keeps that clock: our NMXRTC is not added beside it, two clocks would fight, and a
@@ -598,7 +606,8 @@ def apply(efi_dir, kit, notices, report=None, kit_model=False, apple_dir=None, a
     # builds made here are NVIDIA builds: the built-in graphics path's arguments (only.test) are Golden Gate's to add
     # and the Mac Pro (Late 2013) arguments (only.macpro6) belong to that Mac alone, which Golden Gate sets up
     only = kit.get("only") or {}
-    test_only = set(only.get("test") or []) | set(only.get("macpro6") or [])
+    # and the Intel Arc argument (only.arcxe) belongs to a machine with that card, which Golden Gate also decides
+    test_only = set(only.get("test") or []) | set(only.get("macpro6") or []) | set(only.get("arcxe") or [])
     wanted = [a for a in kit["boot_args"] if a not in test_only]
     for a in wanted:
         if "=" in a:

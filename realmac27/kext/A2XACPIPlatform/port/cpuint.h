@@ -164,6 +164,10 @@ public:
     void             noteController(IOInterruptController *ctl);
 
     IOInterruptController *messageController(void) const { return fMSI; }
+    UInt32           messageBase(void) const { return fMSIBase; }
+    UInt32           messageCount(void) const { return fMSICount; }
+    // The boot processor's own local APIC id, as read from its local APIC; false when it could not be read.
+    bool             ownApicID(UInt32 *id) const { *id = fCPULapic[0]; return fX2APIC || fLAPIC; }
 
     // Only the boot processor takes interrupts: takes every processor-1 message source out of the PCI message
     // controller's pool, so no device is given a vector on a processor that is not running.

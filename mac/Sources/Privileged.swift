@@ -141,7 +141,7 @@ enum Privileged {
         if timedOut { p.terminate(); _ = finished.wait(timeout: .now() + 5) }
         let stderr = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         let output = (try? String(contentsOf: out, encoding: .utf8)) ?? ""
-        if timedOut { return Result(output: output, error: "Stopped after \(Int(timeout / 60)) minutes without finishing.", cancelled: false) }
+        if timedOut { return Result(output: output, error: "Stopped after \(Int(timeout / 60)) minutes without finishing. The step may still be running in the background: restart this Mac before trying again.", cancelled: false) }
         // osascript reports Cancel at the password prompt as error -128 ("User canceled.")
         let cancelled = stderr.contains("-128")
         if p.terminationStatus != 0 {

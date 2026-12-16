@@ -55,7 +55,7 @@ class Write(unittest.TestCase):
         with patch.object(rawdisk, "_k32", lambda: type("K", (), {"CloseHandle": lambda *a: None})()), \
                 patch.object(rawdisk, "_volumes_on", lambda k, d: []), patch.object(rawdisk, "_open", lambda k, p: 7), \
                 patch.object(rawdisk, "_ioctl", ioctl), patch.object(rawdisk, "_write_at", write_at), \
-                patch.object(rawdisk, "run_health", lambda *a: None):
+                patch.object(rawdisk, "run_health", lambda *a, **kw: None):
             said = []
             try:
                 rawdisk.wipe_mbr_fat32(3, 16 << 30, 1 << 30, say=said.append)

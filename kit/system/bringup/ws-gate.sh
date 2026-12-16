@@ -46,13 +46,54 @@ display_elsewhere() {
   echo "yes ($other other graphics chip(s))"; return 0
 }
 ELSEWHERE_MARK=/var/run/nullmoth-display-elsewhere   # emptied at every boot
+LEGACY_MARK=/var/run/nullmoth-display-legacy         # emptied at every boot
 GFXPATH=/Library/NullMoth/bringup/graphics-path
 graphics_path() { cat "$GFXPATH" 2>/dev/null; }
 apple_accel()   { "$IOREG" -r -c IOAccelerator -d 1 2>/dev/null; }
+# IOKit is quiet when the platform expert device, whose busy count includes every service below it, reads busy 0.
+# A registry that does not answer is not quiet.
+iokit_quiet() {
+  local out; out=$("$IOREG" -p IOService -d 2 -w0 2>/dev/null)
+  printf '%s\n' "$out" | grep -q ', busy 0' && ! printf '%s\n' "$out" | grep -qE ', busy [1-9]'
+}
+kmutil_loaded() { /usr/bin/kmutil showloaded "$@" 2>/dev/null; }
+# The auxiliary collection is loaded after start-up by its own job; until one of its extensions runs, matching has not
+# seen the drivers it carries.
+aux_loaded() { [ "$(kmutil_loaded --collection aux | grep -c '^ *[0-9]')" -gt 0 ]; }
+nvrm_service() { "$IOREG" -r -c NVRM -d 1 2>/dev/null | grep -q '<class NVRM,'; }
+# NVIDIA's own resource manager (the Maxwell/Pascal route) or its bridge runs.
+legacy_rm_loaded() { kmutil_loaded | grep -qE 'com\.nvidia\.|com\.nullmoth\.NVRMLegacy'; }
+# Why the awaited object cannot come, or nothing (status 1) while it still can: matching is over (IOKit quiet, the
+# auxiliary collection loaded) and nothing that could make it matched.
+apple_accel_cannot_come() {
+  iokit_quiet && aux_loaded || return 1
+  echo "IOKit is quiet with the auxiliary collection loaded, and no driver that makes an accelerator matched"
+}
+# NVAccel's heads are NVRMFB framebuffers, which attach only to the display nubs NVRM creates; NVRMLegacy creates none,
+# so with no NVRM service a card held by NVIDIA's own driver never gets a head.
+nvidia_head_cannot_come() {
+  nvrm_service && return 1
+  iokit_quiet && aux_loaded || return 1
+  legacy_rm_loaded && { echo "IOKit is quiet with the auxiliary collection loaded, and NVIDIA's own legacy driver holds this card (no NVRM service, so no NVAccel head)"; return 0; }
+  echo "IOKit is quiet with the auxiliary collection loaded, and the NVIDIA driver did not take this card (no NVRM service)"
+}
 nmx_fb()        { "$IOREG" -r -c NMXGPUFB -d 1 2>/dev/null; }
 nmx_gpu()       { "$IOREG" -r -c NMXGPU -d 1 -l 2>/dev/null; }
+kmsg()          { /sbin/dmesg 2>/dev/null; }
+# The AMD/Intel driver attaches on its own thread after matching, so a quiet IOKit says nothing about it. Its verdict is
+# in the kernel's message buffer: "driving VVVV:DDDD" once the attach is over (any framebuffer is published before that
+# line) or "no driver took VVVV:DDDD". Prints "failed" or "attached" once every NMXGPU service has printed one; status 1
+# while one has not, or when the buffer no longer holds the lines (then the wait runs its full time, as before).
+nmx_attach_over() {
+  local n k
+  n=$(nmx_gpu | grep -c '<class NMXGPU,')
+  [ "$n" -gt 0 ] || return 1
+  k=$(kmsg | grep -aE 'NullMoth GPU: (driving|no driver took) [0-9a-f]{4}:[0-9a-f]{4}')
+  [ "$(printf '%s\n' "$k" | grep -c 'NullMoth GPU: ')" -ge "$n" ] || return 1
+  case "$k" in *'no driver took'*) echo failed;; *) echo attached;; esac
+}
 await_nmx_fb() {
-  local i st
+  local i st v why gone=0 over=0
   say "== first WindowServer start this boot: waiting for the AMD/Intel driver's framebuffer (up to $((WAIT_TRIES * 2)) s)"
   for i in $(seq 1 "$WAIT_TRIES"); do
     if nmx_fb | grep -E -q '<class NMXGPU(Intel|AMD)?FB'; then
@@ -63,6 +104,25 @@ await_nmx_fb() {
     if [ -n "$st" ]; then
       say "the AMD/Intel driver left the GPU to the firmware ($st) - starting WindowServer on the firmware's framebuffer"
       echo "firmware $(date '+%T') nmx-left" >> "$MARK"; return 1
+    fi
+    # No NMXGPU service once matching is over: the AMD/Intel driver took no chip (the only graphics may be an NVIDIA
+    # card older than Kepler), so its framebuffer cannot come. Three answers in a row.
+    if [ -z "$(nmx_gpu)" ] && iokit_quiet && aux_loaded; then gone=$((gone + 1)); else gone=0; fi
+    if [ "$gone" -ge 3 ]; then
+      say "no AMD/Intel framebuffer after ~$((i * 2)) s and none can come: IOKit is quiet with the auxiliary collection loaded and the AMD/Intel driver took no chip - starting WindowServer on the firmware's framebuffer"
+      echo "firmware $(date '+%T') no-nmx-gpu" >> "$MARK"; return 1
+    fi
+    # NMXGPU is there but its attach is over with no framebuffer: it failed, or it attached for rendering only, or its
+    # display could not be brought up (the driver's last "NullMoth display:" line says why). Two answers in a row.
+    if v=$(nmx_attach_over); then over=$((over + 1)); else over=0; fi
+    if [ "$over" -ge 2 ]; then
+      if [ "$v" = failed ]; then
+        say "no AMD/Intel framebuffer after ~$((i * 2)) s and none can come: the AMD/Intel driver's attach failed (no driver took the chip) - starting WindowServer on the firmware's framebuffer"
+        echo "firmware $(date '+%T') nmx-attach-failed" >> "$MARK"; return 1
+      fi
+      why=$(kmsg | grep -a 'NullMoth display: ' | tail -1 | sed 's/.*NullMoth display: //' | cut -c1-160)
+      say "no AMD/Intel framebuffer after ~$((i * 2)) s and none can come: the AMD/Intel driver attached without a display${why:+ (its last display line: $why)} - starting WindowServer on the firmware's framebuffer"
+      echo "firmware $(date '+%T') nmx-attached-no-framebuffer" >> "$MARK"; return 1
     fi
     sleep 2
   done
@@ -122,10 +182,17 @@ arm_nmx_pipe() {
 await_apple_accel() {
   local i
   say "== first WindowServer start this boot: waiting for Apple's graphics accelerator (up to $((WAIT_TRIES * 2)) s)"
+  local gone=0 why
   for i in $(seq 1 "$WAIT_TRIES"); do
     if apple_accel | grep -q '<class '; then
       say "accelerator after ~$((i * 2)) s - starting WindowServer on it"
       echo "apple $(date '+%T')" >> "$MARK"; return 0
+    fi
+    # three answers in a row (6 s), so a registry between two matching passes is not taken for a finished one
+    if why=$(apple_accel_cannot_come); then gone=$((gone + 1)); else gone=0; fi
+    if [ "$gone" -ge 3 ]; then
+      say "no accelerator after ~$((i * 2)) s and none can come: $why - starting WindowServer without it"
+      echo "software $(date '+%T') no-apple-accelerator" >> "$MARK"; return 1
     fi
     sleep 2
   done
@@ -240,10 +307,20 @@ arm_pipe() {
     return
   fi
   say "== first WindowServer start this boot: waiting for NVAccel's display head (up to $((WAIT_TRIES * 2)) s)"
-  local seen=0 why
+  local seen=0 why gone=0
   for i in $(seq 1 "$WAIT_TRIES"); do
     h=$(sysctl_r debug.nvaccel_heads_published)
     if [ -n "$h" ] && [ "$h" -ge 1 ]; then ok=1; break; fi
+    if why=$(nvidia_head_cannot_come); then gone=$((gone + 1)); else gone=0; fi
+    if [ "$gone" -ge 3 ]; then
+      case "$why" in *"legacy driver holds"*)
+        say "no NVAccel head after ~$((i * 2)) s and none can come: $why - starting WindowServer on NVIDIA's own legacy driver"
+        coredisplay_off; echo "legacy $(date '+%T')" > "$LEGACY_MARK"; echo "legacy $(date '+%T')" >> "$MARK"
+        return;;
+      esac
+      say "no NVAccel head after ~$((i * 2)) s and none can come: $why - starting WindowServer on the software compositor"
+      return
+    fi
     # three answers in a row (6 s), so a monitor still waking up is not taken for "no display"
     if why=$(display_elsewhere); then seen=$((seen + 1)); else seen=0; fi
     if [ "$seen" -ge 3 ]; then
@@ -260,6 +337,8 @@ arm_pipe() {
   local armed
   armed=$(sysctl_r debug.nvaccelfb)
   if [ -z "$armed" ]; then
+    # Not armed: the display preference a good start left on would send the window server down the armed path.
+    coredisplay_off
     say "head after ~$((i * 2)) s; debug.nvaccelfb does not answer - not arming"
     return
   fi
@@ -281,6 +360,7 @@ arm_pipe() {
   fi
   sysctl_w debug.nvaccelfb 1; sleep 1
   if [ "$(sysctl_r debug.nvaccelfb)" != 1 ]; then
+    coredisplay_off
     say "level 1 did not take - starting WindowServer on the software compositor"
     return
   fi
@@ -322,6 +402,7 @@ wsgate_main() {
             record_preconditions || nmx_off "the Metal pipe is not ready for this start" nmx-preconditions
           fi;;
     *) if [ -e "$ELSEWHERE_MARK" ]; then say "screen on another graphics chip: no Metal display pipe this start"
+       elif [ -e "$LEGACY_MARK" ]; then say "card held by NVIDIA's own legacy driver: no Metal display pipe this start"
        else await_fb_link; record_preconditions; fi;;
   esac
   start_windowserver "$@"

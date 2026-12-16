@@ -74,6 +74,10 @@ arm("each fetch names the pinned commit", calls and all("/raw/c46910a4cbd8332ac4
 out, got, calls = run("13c2")   # GTX 970, GM204
 arm("a Maxwell 2 card fetches gm200, gm204 and gm206 only", "OK" in out and {p.split("/")[1] for p in got if p.startswith("nvidia/")} == {"gm200", "gm204", "gm206"}, out.strip()[:120])
 out, got, calls = run("1381")   # GTX 750 Ti, GM107: needs no signed firmware
+body = FUNCS[FUNCS.index("nvlegacy_fw() {"):]
+body = body[:body.index("\n}\n")]
+arm("NVIDIA firmware never comes from NullMoth's mirror (its licence allows hosting only for open source systems)",
+    "mirror_fw" not in body and "nullmothsystems" not in body, body[:80])
 arm("a Maxwell 1 card downloads nothing", calls == [] and got == [] and out.strip() == "", (out.strip(), calls[:1]))
 out, got, calls = run("1e84")   # RTX 2070 Super, Turing: the NVIDIA driver's own firmware path, not this one
 arm("a Turing card downloads nothing here", calls == [] and got == [], calls[:1])

@@ -48,7 +48,7 @@ def main():
         kc = os.path.join(data, "Library", "KernelCollections", "AuxiliaryKernelExtensions.kc")
         linked = open(kc).read().split() if os.path.isfile(kc) else []
         base.arm("the GCN set's renamed kexts are linked into macOS 27's collection",
-                 rc == 0 and all(b in linked for b in GCN), f"rc {rc}, linked {linked}")
+                 base.finished(rc, out) and all(b in linked for b in GCN), f"rc {rc}, linked {linked}")
         base.arm("the test graphics driver is not linked", TEST_DRIVER not in linked, f"linked {linked}")
         base.arm("NullMoth's own test graphics driver is still left behind", "left to the kit's own start-up drivers" in out
                  and TEST_DRIVER in out.split("left to the kit's own start-up drivers")[1].split("\n")[0], out[-600:])

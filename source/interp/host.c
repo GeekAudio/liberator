@@ -2515,6 +2515,9 @@ static int stop_rd(unsigned long a, unsigned long *v) {
 static int g_stop_written;
 static __thread const char *g_stop_sel, *g_stop_cls;
 static const char *g_stop_import; static unsigned long g_stop_import_site;
+/* The crash reporter's annotation record, defined in a64_rt.c (CrashReporterClient's layout, version 5). Apple's own
+   libraries put their reason in `message` and that is what a crash report shows, so every named stop sets it. */
+extern struct a2x_crashinfo { uint64_t version, message, signature, backtrace, message2, thread, dialog_mode, abort_cause; } a2x_crash_info;
 struct stop_buf { char b[4096]; int n; };
 static void stop_add(struct stop_buf *s, const char *fmt, ...) {
     int room = (int)sizeof s->b - s->n;
@@ -2598,6 +2601,10 @@ void a2x_stop_record(const char *reason, const char *detail, int sig, const void
     }
     stop_add(&s, "a2x-stop: end\n");
     ssize_t ig = write(g_errfd, s.b, (size_t)s.n); (void)ig;
+    /* The same record as the crash report's "Application Specific Information", which is how Apple's own libraries
+          say why a process died and the only one of these copies that reaches a .ips - the file a user sends. The
+          buffer is static, so the reporter can still read it while the process is being reported on. */
+    a2x_crash_info.message = (uint64_t)(uintptr_t)s.b;
     /* A system daemon's stderr goes nowhere (launchd keeps only the exit code: Spotlight's mds died with 139 six
           times in a boot and left no report). The same report is also kept, newest per program, in a root-only
           folder; open/write/close are safe in a signal handler, and a process that cannot write there skips it. */
@@ -2643,12 +2650,59 @@ void a2x_stop_import(const char *sym, unsigned long site) {
 void a2x_stop(const char *reason, const char *detail) { a2x_stop_record(reason, detail, 0, 0, 0); }
 void a2x_stop_objc(const char *sel, const char *cls) { g_stop_sel = sel; g_stop_cls = cls; }
 
+/* WHEN THE HANDLER HAS NO STACK LEFT. SA_NODEFER is deliberate: a recovered call runs guest code inside the handler
+   and that code may fault again, so nesting is normal. A fault none of the recovery paths below can take, raised
+   inside guest code the handler itself entered, is different: each turn pushes another handler frame, and Finder died
+   of it on every window it opened (64 launches in one boot, exit 139, a sample of 200+ frames of eh_guard -> libffi
+   -> call_rf -> eh_guard, nothing in any log). The headroom is the honest test rather than a count of handlers: it is
+   already measured here for the low-stack line, it holds on a 512 KB worker and on the 64 MiB mapping alike, and it
+   cannot be left wrong by a guest that leaves the handler without returning. 64 KB is under the 96 KB the warning
+   uses, so the warning still comes first. */
+#define A2X_FAULT_STACK_MIN (64u << 10)
+static unsigned long fault_stack_left(void *uc) {
+    if (!uc) return ~0ul;
+    unsigned long rsp = (unsigned long)((ucontext_t *)uc)->uc_mcontext->__ss.__rsp;
+    unsigned long hi = (unsigned long)(uintptr_t)pthread_get_stackaddr_np(pthread_self());
+    unsigned long sz = (unsigned long)pthread_get_stacksize_np(pthread_self());
+    if (!hi || !sz || rsp > hi || rsp < hi - sz) return ~0ul;      /* on another stack: this test says nothing */
+    return rsp - (hi - sz);
+}
+
 static void fault(int sig, siginfo_t *si, void *uc) {
     /* a native caller entering guest code is not a crash: it is a call that needs the interpreter */
     unsigned long fa = si ? (unsigned long)(uintptr_t)si->si_addr : 0;
     { extern void a2x_exc_front_tick(void); a2x_exc_front_tick(); }   /* exc_front.c: the host's port ahead of a program's exception handler */
     if (a2x_sse_align_fixup(uc)) return;
     fault_lowstack_check(sig, fa, uc);   /* 1102g diag (patch_lowstack.py) */
+    if (fault_stack_left(uc) < A2X_FAULT_STACK_MIN) {
+        char d[200];
+        _STRUCT_MCONTEXT64 *mc = ((ucontext_t *)uc)->uc_mcontext;
+        snprintf(d, sizeof d, "signal %d at 0x%lx, rip 0x%llx rsp 0x%llx, %lu bytes of stack left, %d recovered calls deep",
+                 sig, fa, mc->__ss.__rip, mc->__ss.__rsp, fault_stack_left(uc), g_fault_depth);
+        a2x_stop_record("the fault handler ran out of stack", d, sig, si ? si->si_addr : 0, uc);
+        /* The default action, not _exit: a signal that ends the process this way is what makes the system write the
+           crash report, and the record above rides in it as the report's own reason. _exit writes none. */
+        struct sigaction dfl; memset(&dfl, 0, sizeof dfl); dfl.sa_handler = SIG_DFL;
+        sigaction(sig, &dfl, 0);
+        sigset_t m; sigemptyset(&m); sigaddset(&m, sig);
+        pthread_sigmask(SIG_UNBLOCK, &m, 0);
+        raise(sig);
+        _exit(128 + sig);                   /* not reached: the default action ends the process */
+    }
+    /* A CALL THROUGH A NULL POINTER, NAMED. Executing at 0 recovers on no path here, and the words under rsp are the
+       only record of which native frame made the call: libdispatch calling a block whose invoke was 0 is how Finder
+       died on every window. The report used to need ARM2X86_TRACE_TRAMP, which a user's machine never has. */
+    if (uc && ((ucontext_t *)uc)->uc_mcontext->__ss.__rip == 0) {
+        _STRUCT_MCONTEXT64 *mc = ((ucontext_t *)uc)->uc_mcontext;
+        char d[400]; int n = snprintf(d, sizeof d, "rsp 0x%llx rbp 0x%llx rax 0x%llx; words at rsp:",
+                                      mc->__ss.__rsp, mc->__ss.__rbp, mc->__ss.__rax);
+        for (int i = 0; i < 6 && n < (int)sizeof d - 24; i++) {
+            unsigned long v = 0;
+            if (!stop_rd((unsigned long)mc->__ss.__rsp + 8 * (unsigned)i, &v)) break;   /* unreadable: stop, do not fault */
+            n += snprintf(d + n, sizeof d - n, " 0x%lx", v);
+        }
+        a2x_stop_record("a call through a null pointer", d, sig, si ? si->si_addr : 0, uc);
+    }
     if (g_trace_tramp > 0 && uc) { /* wsigbus diag: every fault, recovered or not */
         _STRUCT_MCONTEXT64 *mc = ((ucontext_t *)uc)->uc_mcontext;
         char tb[256];
@@ -2961,23 +3015,41 @@ static int dump_name(char *b, size_t bs, unsigned long a) {
         return snprintf(b, bs, "%s+%#lx", di.dli_sname, a - (unsigned long)di.dli_saddr);
     return snprintf(b, bs, "%#lx", a);
 }
+/* WHERE A HUNG TRANSLATED PROGRAM IS, when it never crashes. A GUI or launchd program's stderr is /dev/null, so the
+   dump below went nowhere on the machines that needed it: the Dock freezes on every right-click and samples only show
+   the interpreter's own dispatch address, which says nothing about the guest. One file per program and pid, beside
+   the stop records. Falls back to stderr. */
+static int dump_fd(void) {
+    /* The stop records' folder, with their rules: shared and sticky (01733), so any program may add its own and none
+       may read, replace or delete another's. Never through a link someone left at the name, and only a plain file of
+       ours with no second link - /tmp would let anyone pre-create the name and read what a report then collects. */
+    char fn[320];
+    if (mkdir(A2X_REPORT_DIR, 01733) == 0) chmod(A2X_REPORT_DIR, 01733);
+    snprintf(fn, sizeof fn, A2X_REPORT_DIR "/stack-%s.%u.%d.log", getprogname(), (unsigned)geteuid(), (int)getpid());
+    int fd = open(fn, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return 2;
+    struct stat fs;
+    if (fstat(fd, &fs) != 0 || !S_ISREG(fs.st_mode) || fs.st_nlink != 1 || fs.st_uid != geteuid()) { close(fd); return 2; }
+    return fd;
+}
 static void stackdump(int sig, siginfo_t *si, void *uc) {
     (void)si; (void)uc;
     if (g_dump_main_set && !pthread_main_np()) { pthread_kill(g_dump_main, sig); return; }
     char b[600], nm[300]; int n; ssize_t ig;
+    int fd = dump_fd();
     dump_name(nm, sizeof nm, a2x_report_pc(0));
-    n = snprintf(b, sizeof b, "[stack] guest pc %s\n", nm); ig = write(2, b, (size_t)n);
+    n = snprintf(b, sizeof b, "[stack] guest pc %s\n", nm); ig = write(fd, b, (size_t)n);
     const a64 *st = a64_cur_state;
     if (st) {
         Dl_info di;
         if (st->x[16] && dladdr((const void *)(uintptr_t)st->x[16], &di) && di.dli_sname) {
-            n = snprintf(b, sizeof b, "[stack] in native %s\n", di.dli_sname); ig = write(2, b, (size_t)n); }
+            n = snprintf(b, sizeof b, "[stack] in native %s\n", di.dli_sname); ig = write(fd, b, (size_t)n); }
         dump_name(nm, sizeof nm, st->x[30] & 0x7fffffffffffUL);
-        n = snprintf(b, sizeof b, "[stack] g lr %s\n", nm); ig = write(2, b, (size_t)n);
+        n = snprintf(b, sizeof b, "[stack] g lr %s\n", nm); ig = write(fd, b, (size_t)n);
         unsigned long fp = st->x[29], nfp, lr;
         for (int k = 0; k < 24 && dump_rd(fp, &nfp) && dump_rd(fp + 8, &lr) && lr; k++) {
             dump_name(nm, sizeof nm, lr & 0x7fffffffffffUL);
-            n = snprintf(b, sizeof b, "[stack] g%-2d %s\n", k, nm); ig = write(2, b, (size_t)n);
+            n = snprintf(b, sizeof b, "[stack] g%-2d %s\n", k, nm); ig = write(fd, b, (size_t)n);
             if (nfp <= fp) break;
             fp = nfp;
         }
@@ -2985,9 +3057,10 @@ static void stackdump(int sig, siginfo_t *si, void *uc) {
     void *bt[28]; int nb = backtrace(bt, 28);
     for (int k = 1; k < nb; k++) {
         dump_name(nm, sizeof nm, (unsigned long)bt[k]);
-        n = snprintf(b, sizeof b, "[stack] n%-2d %s\n", k, nm); ig = write(2, b, (size_t)n);
+        n = snprintf(b, sizeof b, "[stack] n%-2d %s\n", k, nm); ig = write(fd, b, (size_t)n);
     }
     (void)ig;
+    if (fd != 2) close(fd);
 }
 /* B32s · THE macOS 27 KERNEL REFUSES SOME sigreturns WITH EPERM, AND _sigtramp ANSWERS WITH ud2.
       Bare metal WindowManager crash-looped 1,397 times (exit 139 -> SIGILL at _sigtramp+0x33). Measured with an
@@ -3151,10 +3224,21 @@ static void install_fault_handler(void) {
         }
         a2x_trap_probe = 0;
     }
-    if (A2X_DBGENV("ARM2X86_STACKDUMP")) {
-        if (pthread_main_np()) { g_dump_main = pthread_self(); g_dump_main_set = 1; }
-        struct sigaction sd; memset(&sd, 0, sizeof sd); sd.sa_sigaction = stackdump; sd.sa_flags = SA_SIGINFO | SA_RESTART;
-        sigaction(SIGUSR2, &sd, 0);
+    /* A HUNG PROGRAM MUST BE ABLE TO SAY WHERE IT IS. The Dock freezes on every right-click and a sample of it names
+       only the interpreter's dispatch address, which tells nobody anything; the guest stack behind it was reachable
+       only with ARM2X86_STACKDUMP in the environment, which no machine in the field has. `kill -USR2 <pid>` now
+       writes it beside the stop records, as stack-<program>.<uid>.<pid>.log. Only when the program has not claimed
+       SIGUSR2 itself: a few
+       programs use it, and theirs comes first. A guest that claims it later replaces this through sig_guest.c. */
+    {
+        struct sigaction cur;
+        int claimed = sigaction(SIGUSR2, 0, &cur) == 0
+                      && cur.sa_sigaction != 0 && (void *)cur.sa_handler != (void *)SIG_DFL;
+        if (!claimed || A2X_DBGENV("ARM2X86_STACKDUMP")) {
+            if (pthread_main_np()) { g_dump_main = pthread_self(); g_dump_main_set = 1; }
+            struct sigaction sd; memset(&sd, 0, sizeof sd); sd.sa_sigaction = stackdump; sd.sa_flags = SA_SIGINFO | SA_RESTART;
+            sigaction(SIGUSR2, &sd, 0);
+        }
     }
 }
 

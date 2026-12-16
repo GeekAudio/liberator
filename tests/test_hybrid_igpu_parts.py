@@ -57,7 +57,7 @@ class OptIn(unittest.TestCase):
         prog = ('GPUS_GIVEN=0; DISPLAYS_GIVEN=0; APPLEIDS_GIVEN=0; HYBRID=0\n'
                 'nvidia_ids() { echo 10DE:2504; }; card_supported() { return 0; }; upper() { echo "$1" | tr a-z A-Z; }\n'
                 'display_ids() { echo 8086:3E92; }; apple_graphics_ids() { echo 8086:3E92; }; accelerated_ids() { :; }\n'
-                + cut("stage_path") + 'stage_path; echo "$GFX $HYBRID"\n')
+                + cut("stage_path") + 'rdna4_here() { return 1; }\nstage_path; echo "$GFX $HYBRID"\n')
         out = subprocess.run(["/bin/bash", "-c", prog], capture_output=True, text=True, timeout=30).stdout.split()
         self.assertEqual(out, ["nvidia", "0"])
 

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.nullmoth.rtw89d</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Library/Application Support/RTW89/rtw89d</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>LKPI_FIRMWARE_DIR</key>
+		<string>/Library/Application Support/RTW89/Firmware</string>
+	</dict>
+	<key>WorkingDirectory</key>
+	<string>/Library/Application Support/RTW89</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>/var/log/rtw89d.log</string>
+	<key>StandardErrorPath</key>
+	<string>/var/log/rtw89d.log</string>
+</dict>
+</plist>

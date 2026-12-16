@@ -1,0 +1,214 @@
+diff -ru a/tools/test_nmx_hybrid.cpp b/tools/test_nmx_hybrid.cpp
+--- a/tools/test_nmx_hybrid.cpp
++++ b/tools/test_nmx_hybrid.cpp
+@@ -24,6 +24,23 @@
+     ARM("a buffer that is not mapped yet is not ready", nmx_hybrid_scanout_reply(1, &r, 0, 1920, 1080, 7680) == NMX_HYBRID_NOT_READY);
+     ARM("a pitch under 4 bytes a pixel is not ready", nmx_hybrid_scanout_reply(1, &r, (uint64_t)(uintptr_t)buf, 1920, 1080, 4000) == NMX_HYBRID_NOT_READY);
+     ARM("a NULL request is refused", nmx_hybrid_scanout_reply(1, nullptr, (uint64_t)(uintptr_t)buf, 1920, 1080, 7680) == NMX_HYBRID_BAD_VERSION);
++    /* the own display pipe (nmxfb_pipe=1): NMXAccel's head 0 on a PC with no NVIDIA GPU */
++    ARM("pipe: no boot-arg is off", nmx_pipe_level(0, 1) == 0);
++    ARM("pipe: only nmxfb_pipe=1 turns it on (0, 2 and -1 are off)",
++        nmx_pipe_level(1, 1) == 1 && nmx_pipe_level(1, 0) == 0 && nmx_pipe_level(1, 2) == 0 && nmx_pipe_level(1, -1) == 0);
++    ARM("pipe: the shared buffer and output 0 are head 0", nmx_pipe_head_for_slot(-1) == 0 && nmx_pipe_head_for_slot(0) == 0);
++    ARM("pipe: outputs 1-3 are heads 1-3, output 4 has no head",
++        nmx_pipe_head_for_slot(1) == 1 && nmx_pipe_head_for_slot(3) == 3 && nmx_pipe_head_for_slot(4) == -1);
++    ARM("role: neither switch answers nothing", nmx_scanout_role(0, 0, 0) == NMX_SCANOUT_NONE);
++    ARM("role: the pipe switch with a head answers NMXAccel", nmx_scanout_role(0, 1, 0) == NMX_SCANOUT_OWN);
++    ARM("role: the pipe switch on an output with no head answers nothing", nmx_scanout_role(0, 1, -1) == NMX_SCANOUT_NONE);
++    ARM("role: hybrid wins over the pipe (that panel is the NVIDIA accelerator's head 4)", nmx_scanout_role(1, 1, 0) == NMX_SCANOUT_HYBRID);
++    ARM("class: pipe off keeps NMXGPUFB on Intel and AMD (no vendor in the name, no display-pipe path in CoreDisplay)",
++        nmx_pipe_fb_class(0, 0x8086) == NMX_FB_CLASS_PLAIN && nmx_pipe_fb_class(0, 0x1002) == NMX_FB_CLASS_PLAIN);
++    ARM("class: pipe on names Intel for 8086 and AMD for 1002",
++        nmx_pipe_fb_class(1, 0x8086) == NMX_FB_CLASS_INTEL && nmx_pipe_fb_class(1, 0x1002) == NMX_FB_CLASS_AMD);
++    ARM("class: pipe on with an unknown vendor keeps NMXGPUFB", nmx_pipe_fb_class(1, 0x10de) == NMX_FB_CLASS_PLAIN && nmx_pipe_fb_class(1, 0) == NMX_FB_CLASS_PLAIN);
++    ARM("head key is the one NMXAccel reads", strcmp(NMX_PIPE_HEAD_KEY, "nmx-accel-head") == 0);
+     printf("%d failed\n", fails);
+     return fails != 0;
+ }
+diff -ru a/xkpi/xnu/nmx_fb.cpp b/xkpi/xnu/nmx_fb.cpp
+--- a/xkpi/xnu/nmx_fb.cpp
++++ b/xkpi/xnu/nmx_fb.cpp
+@@ -161,6 +161,8 @@
+     uint32_t fGen = 0;                  /* the table generation this framebuffer last took */
+     NMXBacklightHandler *fBacklight = nullptr;   /* nmxfb_backlight=1: the panel's brightness as a macOS display parameter */
+     int fHybrid = 0;   /* boot-arg nmhybrid: this panel belongs to a laptop whose NVIDIA GPU composites (nmx_hybrid.h) */
++    bool fPipe = false;   /* boot-arg nmxfb_pipe=1: NMXAccel composites and copies each frame into this buffer (nmx_hybrid.h) */
++    int fPipeHead = -1;   /* this framebuffer's head on NMXAccel, or -1: no display pipe */
+ 
+     static void vblFire(thread_call_param_t p0, thread_call_param_t) {
+         NMXGPUFB *me = (NMXGPUFB *)p0;
+@@ -176,6 +178,7 @@
+ 
+ public:
+     void enableGamma(bool on) { fGamma = on; }
++    void enablePipe(bool on) { fPipe = on; }
+     void enableHdr(bool on) { fHdr = on; if (on) publishRange(); }
+     /* the timing range with the colour and dynamic-range modes the display allows: WindowServer reads
+        supportedDynamicRangeModes from it before it offers an HDR option. Published only with nmxfb_hdr=1. */
+@@ -317,6 +320,19 @@
+               setProperty("IOFBDependentIndex", (unsigned long long)NMX_HYBRID_DEPENDENT_INDEX, 32);
+               setProperty("built-in", kOSBooleanTrue);
+               FBLOG("hybrid: provider NMXGPUFB %ux%u pitch %u (CPU-mapped scanout, no VRAM)", fInfo.width, fInfo.height, fInfo.pitch);
++          } else if (fPipe) {
++              /* NMXAccel watches for this key; the accelerator's display machine then gets this framebuffer as head N and
++                 its pipe copies each composited frame into the buffer through nvScanoutInfo's CPU mapping */
++              const int head = nmx_pipe_head_for_slot(fSlot);
++              if (nmx_scanout_role(0, 1, head) == NMX_SCANOUT_OWN) {
++                  fPipeHead = head;
++                  setProperty(NMX_PIPE_HEAD_KEY, (unsigned long long)head, 32);
++                  FBLOG("display pipe: head %d of NMXAccel, %ux%u pitch %u (frames are copied into this buffer)",
++                        head, fInfo.width, fInfo.height, fInfo.pitch);
++              } else {
++                  FBLOG("display pipe: output %d has no head on NMXAccel (it has %u); composited in software",
++                        fSlot, NMX_PIPE_MAX_HEADS);
++              }
+           } }
+         return true;
+     }
+@@ -356,8 +372,9 @@
+ 
+     IOReturn enableController() override { return kIOReturnSuccess; }
+     IOReturn callPlatformFunction(const OSSymbol *fn, bool wait, void *p1, void *p2, void *p3, void *p4) override {
+-        if (fHybrid && fn && fn->isEqualTo(NMX_HYBRID_FN_SCANOUT)) {
+-            const int rc = nmx_hybrid_scanout_reply(fHybrid, (NMXVramRequest *)p1, fInfo.kva, fInfo.width, fInfo.height, fInfo.pitch);
++        const int role = nmx_scanout_role(fHybrid, fPipeHead >= 0, fPipeHead);
++        if (role != NMX_SCANOUT_NONE && fn && fn->isEqualTo(NMX_HYBRID_FN_SCANOUT)) {
++            const int rc = nmx_hybrid_scanout_reply(1, (NMXVramRequest *)p1, fInfo.kva, fInfo.width, fInfo.height, fInfo.pitch);
+             return rc == NMX_HYBRID_OK ? kIOReturnSuccess : (rc == NMX_HYBRID_NOT_READY ? kIOReturnNotReady : kIOReturnBadArgument);
+         }
+         return IOFramebuffer::callPlatformFunction(fn, wait, p1, p2, p3, p4);
+@@ -604,6 +621,51 @@
+ };
+ OSDefineMetaClassAndStructors(NMXGPUFB, IOFramebuffer)
+ 
++/* The same framebuffer under a class name that carries the GPU vendor, made only with the display pipe on
++   (nmx_pipe_fb_class in nmx_hybrid.h says why the name matters to CoreDisplay). */
++class NMXGPUIntelFB : public NMXGPUFB {
++    OSDeclareDefaultStructors(NMXGPUIntelFB)
++};
++OSDefineMetaClassAndStructors(NMXGPUIntelFB, NMXGPUFB)
++class NMXGPUAMDFB : public NMXGPUFB {
++    OSDeclareDefaultStructors(NMXGPUAMDFB)
++};
++OSDefineMetaClassAndStructors(NMXGPUAMDFB, NMXGPUFB)
++
++/* the PCI vendor of the GPU a service sits on, or 0 */
++static uint16_t gpuVendor(IOService *gpu)
++{
++    IORegistryEntry *e = gpu;
++    for (int up = 0; e && up < 8 && !e->metaCast("IOPCIDevice"); up++) e = e->getParentEntry(gIOServicePlane);
++    OSData *v = e ? OSDynamicCast(OSData, e->getProperty("vendor-id")) : nullptr;
++    if (!v || v->getLength() < 2) return 0;
++    const uint8_t *b = (const uint8_t *)v->getBytesNoCopy();
++    return (uint16_t)(b[0] | (b[1] << 8));
++}
++
++/* a new framebuffer for 'gpu', of the class and with the pipe setting the boot arguments ask for. The hybrid switch wins:
++   a hybrid laptop's panel is the NVIDIA accelerator's head 4, never NMXAccel's. */
++static NMXGPUFB *newFramebuffer(IOService *gpu)
++{
++    int v = 0, h = 0;
++    const int pv = PE_parse_boot_argn("nmxfb_pipe", &v, sizeof v);
++    const int ph = PE_parse_boot_argn("nmhybrid", &h, sizeof h);
++    const int pipe = nmx_pipe_level(pv, v) && !nmx_hybrid_level(ph, h);
++    const uint16_t vendor = gpuVendor(gpu);
++    NMXGPUFB *fb = nullptr;
++    switch (nmx_pipe_fb_class(pipe, vendor)) {
++    case NMX_FB_CLASS_INTEL: fb = OSTypeAlloc(NMXGPUIntelFB); break;
++    case NMX_FB_CLASS_AMD:   fb = OSTypeAlloc(NMXGPUAMDFB); break;
++    default:                 fb = OSTypeAlloc(NMXGPUFB); break;
++    }
++    if (fb) {
++        fb->enablePipe(pipe != 0);
++        if (pipe) FBLOG("display pipe on (nmxfb_pipe=1): framebuffer class %s for GPU vendor %04x",
++                        fb->getMetaClass()->getClassName(), vendor);
++    }
++    return fb;
++}
++
+ /*
+  * Independent displays (nmxfb_outputs=1 or the property "nullmoth-fb-outputs"): one NMXGPUFB per lit output, each with its
+  * own buffer, so macOS sees an extended desktop. The manager keeps the set of framebuffers equal to the bridge's active
+@@ -633,7 +695,7 @@
+         nmx_fb_info info;
+         int st = nmx_fb_out_state(m->dev, sl, &info);
+         if (st == NMX_SLOT_ACTIVE && !m->fb[sl]) {
+-            NMXGPUFB *fb = OSTypeAlloc(NMXGPUFB);
++            NMXGPUFB *fb = newFramebuffer(m->gpu);
+             if (fb) { fb->setSlot(sl); fb->enableGamma(m->gamma); fb->enableHdr(m->hdr); }
+             if (fb == nullptr || !fb->initWith(m->dev, info) || !fb->attach(m->gpu) || !fb->start(m->gpu)) {
+                 if (fb) { fb->detach(m->gpu); fb->release(); }
+@@ -730,7 +792,7 @@
+         FBLOG("no framebuffer (%d)", err);
+         return nullptr;
+     }
+-    NMXGPUFB *fb = OSTypeAlloc(NMXGPUFB);
++    NMXGPUFB *fb = newFramebuffer(gpu);
+     if (fb) { fb->enableGamma(gamma != 0); fb->enableHdr(hdr != 0); }
+     if (fb == nullptr || !fb->initWith(dev, info) || !fb->attach(gpu)) {
+         OSSafeReleaseNULL(fb);
+diff -ru a/xkpi/xnu/nmx_hybrid.h b/xkpi/xnu/nmx_hybrid.h
+--- a/xkpi/xnu/nmx_hybrid.h
++++ b/xkpi/xnu/nmx_hybrid.h
+@@ -9,6 +9,7 @@
+  *
+  * Switch: boot-arg nmhybrid=1 (copy). Absent, 0 or any other value: off, and nothing in nmx_fb.cpp changes behaviour.
+  * The same boot-arg drives NVAccel and NMIntelFB; levels 2 to 4 (zero-copy import, panel-owned buffers, copy engine) are Intel-only and treated as 1 here.
++ * The same answer serves NMXAccel's own display pipe on a PC with no NVIDIA GPU (nmxfb_pipe=1, below).
+  *
+  * The request layout is the NVIDIA driver's NVRMVramRequest, ABI version 2 (kexts/NVRMFB/nvrm_vram_abi.h); the size
+  * assertion below fails the build when it drifts.
+@@ -49,6 +50,53 @@
+ }
+ 
+ enum { NMX_HYBRID_OK = 0, NMX_HYBRID_BAD_VERSION = -1, NMX_HYBRID_NOT_READY = -2, NMX_HYBRID_OFF = -3 };
++
++/*
++ * Own display pipe: a PC whose only graphics is this AMD or Intel GPU. NMXAccel (the NVIDIA accelerator's source built
++ * for NMXGPU's GPUs) composites the desktop, and its display pipe copies each frame into this framebuffer, exactly as the
++ * hybrid path above copies into a panel for the NVIDIA accelerator. Switch: boot-arg nmxfb_pipe=1, which NMXAccel reads
++ * too. Absent, 0 or any other value: off, and the framebuffer is what it was (software-composited by WindowServer).
++ * The hybrid switch wins when both are set: that panel belongs to the NVIDIA accelerator's head 4.
++ */
++#define NMX_PIPE_HEAD_KEY  "nmx-accel-head"
++#define NMX_PIPE_MAX_HEADS 4u   /* the accelerator's heads 0-3; head 4 is the NVIDIA build's slot for another GPU's panel */
++
++static inline int nmx_pipe_level(int present, long long value)
++{
++    return (present && value == 1) ? 1 : 0;
++}
++
++/* The head an output takes: the one shared buffer (slot -1) and output 0 are head 0, outputs 1-3 heads 1-3, any later
++   output none (-1): it stays a software-composited framebuffer. */
++static inline int nmx_pipe_head_for_slot(int slot)
++{
++    if (slot <= 0) return 0;
++    return slot < (int)NMX_PIPE_MAX_HEADS ? slot : -1;
++}
++
++/* Who this framebuffer's nvScanoutInfo answer is for: nobody, the NVIDIA accelerator (hybrid), or NMXAccel (own). */
++enum { NMX_SCANOUT_NONE = 0, NMX_SCANOUT_HYBRID = 1, NMX_SCANOUT_OWN = 2 };
++static inline int nmx_scanout_role(int hybrid, int pipe, int head)
++{
++    if (hybrid) return NMX_SCANOUT_HYBRID;
++    if (pipe && head >= 0) return NMX_SCANOUT_OWN;
++    return NMX_SCANOUT_NONE;
++}
++
++/* The class the framebuffer is made as. CoreDisplay names a framebuffer's GPU vendor from its class name: it looks for
++   "Intel", "AMD", "AppleParavirt" and "NVDA" in it (GetGPUVendorForFramebufferService) and uses the display-pipe path
++   only for a vendor whose useIOP_on<vendor> switch is on (useIOP_onIG, useIOP_onAMD). "NMXGPUFB" names none, which is
++   what keeps WindowServer on its software path when there is no pipe. With the pipe on, the class carries the vendor.
++   With the pipe off the class stays NMXGPUFB: an Intel-named framebuffer with no pipe behind it would send WindowServer
++   to look for one (useIOP_onIG is on by default), find none, and composite in software with no destination. */
++enum { NMX_FB_CLASS_PLAIN = 0, NMX_FB_CLASS_INTEL = 1, NMX_FB_CLASS_AMD = 2 };
++static inline int nmx_pipe_fb_class(int pipe, uint16_t vendor)
++{
++    if (!pipe) return NMX_FB_CLASS_PLAIN;
++    if (vendor == 0x8086) return NMX_FB_CLASS_INTEL;
++    if (vendor == 0x1002) return NMX_FB_CLASS_AMD;
++    return NMX_FB_CLASS_PLAIN;
++}
+ 
+ /* The answer to nvScanoutInfo: the buffer's CPU mapping and geometry, and phys 0 so NVAccel copies into it. */
+ static inline int nmx_hybrid_scanout_reply(int level, NMXVramRequest *r, uint64_t kva, uint32_t width, uint32_t height,
