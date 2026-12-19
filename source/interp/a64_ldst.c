@@ -1,6 +1,10 @@
 // a64_ldst.c — Loads and stores: Arm ARM C4.1.88, except the Advanced SIMD structure forms (a64_ldstruct.c).
 #include "a64_priv.h"
 
+#if A2X_SLOTS
+const void *(*a64_table_view)(unsigned long);
+#endif
+
 /* a load's destination: W-sized loads zero the top half, the signed forms sign-extend to W or X */
 static void ldwrite(a64 *s, unsigned rt, uint64_t v, unsigned nbytes, int sign, int to64) {
     if (sign) {
@@ -83,6 +87,11 @@ int a64_ldst_spec(uint32_t i, struct a64_dec *d) {
         } else return A64X_NONE;
         d->sf = (uint8_t)n;
         d->f = (uint8_t)(V | (is_load << 1) | (sign << 2) | (to64 << 3) | (prfm << 4));
+#if A2X_SLOTS
+        /* ldrsw x16, [x17, x16, lsl #2]. Dock and DockHelper use this to
+           read signed branch offsets in sealed pages on every menu item. */
+        if (i == 0xb8b07a30u && a64_table_view) d->f |= A64_LDST_TABLE;
+#endif
         return A64X_LDST_REG;
     }
     return A64X_NONE;
@@ -129,6 +138,11 @@ int a64x_ldst_reg(a64 *s, const struct a64_dec *d) {
         if (is_load) vzw(s, (int)rt, (const void *)(uintptr_t)a, n);
         else cpyn((void *)(uintptr_t)a, s->v[rt], n);
     } else if (is_load) {
+#if A2X_SLOTS
+        /* An aligned word fits in one page. Open pages and ordinary data
+           resolve to their live addresses, even at the same load site. */
+        if ((d->f & A64_LDST_TABLE) && !(a & 3)) a = (uintptr_t)a64_table_view(a);
+#endif
         ldwrite(s, rt, mld(a, n), n, sign, to64);
     } else {
         mst(a, trw(rz(s, rt), n == 8), n);

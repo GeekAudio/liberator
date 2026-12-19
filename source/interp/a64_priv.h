@@ -105,6 +105,8 @@ int a64_sha(a64 *s, uint32_t i);       /* the SHA-1 and SHA-256 round instructio
    The routing is the group's own: a64_spec() (a64i.c) uses the same op0 table as a64_step, and each spec claims
    only encodings its group would have reached that form for (each spec says why its tests are disjoint from the
    branches that came before it in the group). */
+/* A64X_LDST_REG only. Use the interpreter to select the mapping at load time. */
+#define A64_LDST_TABLE 64
 struct a64_dec {
     uint64_t imm;                       /* immediate, offset, logical mask, or (generic) the instruction word */
     uint8_t rd, rn, rm, ra;             /* ra doubles as Rt2 / cond / bit / hw / option, per form */

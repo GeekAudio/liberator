@@ -38,6 +38,8 @@ extern char ***_NSGetArgv(void);
       instead, and we interpret the file beside us. */
 #define A2X_GUEST_EXT ".a2x64"
 #include "a64i.h"
+#include "dock_tables.h"
+#include "dock_helper.h"
 #include "rf_table.h"
 #include <objc/runtime.h>
 #include <signal.h>
@@ -5316,6 +5318,7 @@ static void a2x_adopt_signature(const char *guest) {
 
 #include <mach/mach.h>
 #include <servers/bootstrap.h>
+#include "dock_xpc.h"
 extern void *xpc_pipe_create_from_port(mach_port_t port, uint64_t flags);
 /* LIBXPC TAKES ITS ROLE FROM THE MAIN EXECUTABLE'S SECTIONS, and the main executable is this host.
       _libxpc_initializer runs getsectbyname("__TEXT", "__launchd" / "__xpcproxy" / "__launchctl") before a line
@@ -5682,6 +5685,9 @@ int main(int argc, char **argv, char **envp) {
     }
     a2x_report_to_file(gpath, argc, argv);
     a2x_guest_env(gpath);   /* every entry (launcher, CLI, bundle, route) has its guest path here */
+#if A2X_SLOTS
+    if (a2x_dock_tables(gpath)) a64_table_view = a2x_code_view;
+#endif
     { extern void a2x_wl_arm(void); a2x_wl_arm(); }   /* scan results from the older Wi-Fi driver family */
     { extern void a2x_dnil_arm(void); a2x_dnil_arm(); } /* a nil Data from translated code, read by native Swift */
     /* a guest under the standalone host had getprogname() = "a2xhost-mac": +[AOSUtilities isDaemon] read 0 in
@@ -5768,7 +5774,9 @@ int main(int argc, char **argv, char **envp) {
     /* The guest libc++ is loaded after everything else: initializers run last-loaded first, and its locale and
        iostream state must exist before any other image's initializer touches a stream. libc++abi and libunwind stay native
        (the exception runtime, and layout-identical), which is why its re-exports are not guest definitions. */
-    if (want_libcxx && map_guest_libcxx(&next_slide, trace)) return 3;
+    if (want_libcxx &&
+        !a2x_dock_helper_defer_libcxx(gpath, g_nimg, g_img[0].file, g_img[0].flen) &&
+        map_guest_libcxx(&next_slide, trace)) return 3;
 
     /* the function-start list is searched by every callback argument, so sort it once */
     if (ndlfail)
@@ -5836,6 +5844,7 @@ int main(int argc, char **argv, char **envp) {
           interpreter's own memmove. Dependencies first, the program last. ARM2X86_NO_INITS=1 turns it off. */
     a2x_secinit_as_guest(trace);  /* r14u: Apple's secinit as the guest, after the images, before any guest code */
     xpc_role_from_guest(trace);   /* before any guest code, initialisers included */
+    a2x_dock_xpc_services(gpath);
     run_static_inits(0, gargc, gargv, envp, trace);
 
     late_install_hooks();
