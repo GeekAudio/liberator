@@ -5,6 +5,21 @@
 #include <objc/message.h>
 #include <objc/runtime.h>
 
+/* During application check-in, SkyLight's first SessionGetInfo triggers
+   CoreAnalytics::Client::get(). Its synchronous endpoint lookup queues
+   behind our own XPC service registration on a busy launchd. Let the
+   existing worker open the same connection first. The 26B123 Intel getter
+   returns a borrowed singleton pointer. Leave events and policy to macOS. */
+static inline void *a2x_dock_analytics_client(void) {
+    void *image = dlopen("/System/Library/PrivateFrameworks/CoreAnalytics.framework/"
+                         "Versions/A/CoreAnalytics", RTLD_LAZY | RTLD_LOCAL | RTLD_NOLOAD);
+    if (!image) return NULL;
+    void *(*get_client)(void) = dlsym(image, "_ZN13CoreAnalytics6Client3getEv");
+    void *client = get_client ? get_client() : NULL;
+    dlclose(image);
+    return client;
+}
+
 /* On 26B123 NSMenuTrackingSession's first touch monitor synchronously looks
    up the BackBoard endpoint. When launchd is spawning SetStoreUpdateService
    that lookup stalls the menu's main thread. Resolve the existing framework's
@@ -21,6 +36,24 @@ static inline id a2x_dock_menu_service(void) {
     return ((id (*)(id, SEL))objc_msgSend)((id)cls, shared);
 }
 
+/* The first menu text cell asks CoreText for the system font while
+   launchd is starting SetStoreUpdateService. Resolve the font registry
+   after our other service lookups, without creating AppKit objects or
+   selecting the font the menu will use. */
+static inline int a2x_dock_prepare_menu_font(void) {
+    void *image = dlopen("/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText",
+                         RTLD_LAZY | RTLD_LOCAL | RTLD_NOLOAD);
+    if (!image) return 0;
+    const void *(*create)(unsigned, double, const void *) =
+        dlsym(image, "CTFontCreateUIFontForLanguage");
+    const unsigned system_font = 2; /* kCTFontUIFontSystem */
+    const void *font = create ? create(system_font, 0, NULL) : NULL;
+    int ready = font != NULL;
+    if (font) CFRelease(font);
+    dlclose(image);
+    return ready;
+}
+
 /* On 26B123, activating DockHelper's first listener synchronously registers
    the process's XPC services with launchd. Calling xpc_init_services alone
    just moves the stall to libxpc's dyld callback when AppKit loads App Intents
@@ -29,17 +62,22 @@ static inline id a2x_dock_menu_service(void) {
    resulting set while the main thread is still launching NSApplication.
    Leave the listener, subsequent image callbacks and fallback to libxpc. */
 static inline void a2x_dock_prepare_peer(void *context) {
+    void *pool = objc_autoreleasePoolPush();
+    a2x_dock_analytics_client();
+    objc_autoreleasePoolPop(pool);
+
     a2x_dock_prepare_metal(context);
     void (*init_services)(void) = dlsym(RTLD_DEFAULT, "xpc_init_services");
     if (!init_services) return;
 
-    void *pool = objc_autoreleasePoolPush();
+    pool = objc_autoreleasePoolPush();
     void *tools = dlopen("/System/Library/PrivateFrameworks/WritingToolsUI.framework/"
                          "Versions/A/WritingToolsUI", RTLD_LAZY | RTLD_LOCAL);
     if (tools) {
         init_services();
         dlclose(tools);
         a2x_dock_menu_service();
+        a2x_dock_prepare_menu_font();
     }
     objc_autoreleasePoolPop(pool);
 }

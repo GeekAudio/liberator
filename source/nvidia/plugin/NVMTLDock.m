@@ -1,3 +1,5 @@
+#import "nvmtl_dock_air.h"
+
 // Included after nvmtl_vk.c. RenderBox first loads its library and creates
 // the descriptor heap on the thread that must finish the first menu frame.
 // Both depend on a working device, but neither needs the menu or its shaders.
@@ -31,6 +33,7 @@ static void nvmtl_dock_prepare_frame(void)
         strcmp(path, "/System/Library/CoreServices/Dock.app/Contents/XPCServices/"
                      "DockHelper.xpc/Contents/MacOS/DockHelper") != 0) return;
 
+    atomic_store_explicit(&nvmtl_dock_air_enabled, true, memory_order_relaxed);
     dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
                      NULL, nvmtl_dock_prepare_resources);
 }

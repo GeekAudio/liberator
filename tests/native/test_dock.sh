@@ -60,3 +60,7 @@ grep -Fxq com.apple.WritingTools.xpc.WritingToolsViewService "$tmp/normal.stubs"
 cmp "$tmp/normal.stubs" "$tmp/early.stubs"
 cmp "$tmp/normal.stubs" "$tmp/race.stubs"
 echo "PASS DockHelper XPC service lists match for early and concurrent registration"
+
+clang -arch x86_64 "${cc_flags[@]}" "${ld_flags[@]}" -Wall -Wextra -Werror -fobjc-arc \
+    dock_frame.m -framework Foundation -o "$tmp/frame"
+"$tmp/frame"
