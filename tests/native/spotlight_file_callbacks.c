@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 typedef unsigned long Word;
@@ -21,7 +22,9 @@ _Static_assert(sizeof(Counts) == 96, "sync count ABI");
 typedef struct {
     int (*sync)(void *, int, Counts);
     int (*pre_sync)(void *, Counts);
-    Word reserved[4];
+    Word reserved_first;
+    void (*dispose)(void *);
+    Word reserved[2];
     void (*hold_imports)(void *);
     void (*resume_imports)(void *);
     Word remaining[10];
@@ -95,6 +98,13 @@ int SICreateNewIndex(Word a, Word b, Word c, Word d, Word e, Callbacks cb, Index
     saved[1] = cb;
     return 32;
 }
+void DisposeIndexCallbacks(void) {
+    for (unsigned i = 0; i < 2; ++i) {
+        IndexCallbacks *table = tables[i];
+        tables[i] = NULL;
+        table->dispose(table);
+    }
+}
 int RunIndexCallbacks(const Opaque *ctx, int late) {
     late_registration = late;
     opaque = ctx;
@@ -117,6 +127,7 @@ int RunIndexCallbacks(const Opaque *ctx, int late) {
 #else
 extern int SIOpenIndex(Word, Word, Word, Word, Word, Word, Callbacks, IndexCallbacks *, Word, Word);
 extern int SICreateNewIndex(Word, Word, Word, Word, Word, Callbacks, IndexCallbacks *, Word, Word);
+extern void DisposeIndexCallbacks(void);
 extern int RunIndexCallbacks(const Opaque *, int);
 extern int SIGetMaxTransactionID(Word);
 static int late_registration;
@@ -133,6 +144,16 @@ static int test_open(const char *name, int flags, ...) {
 static int test_unlink(const char *path) { return *path == 'c' ? 11 : -1; }
 static int test_rename(const char *from, const char *to) { return *from == 'd' && *to == 'e' ? 12 : -1; }
 static _Atomic unsigned holds[2], resumes[2];
+static IndexCallbacks *owned_tables[2];
+static unsigned disposed;
+static void test_dispose(void *argument) {
+    IndexCallbacks *table = argument;
+    unsigned i = *(const Word *)table->context - 1;
+    assert(i < 2 && owned_tables[i] == table);
+    owned_tables[i] = NULL;
+    ++disposed;
+    free(table);
+}
 static void test_hold(void *ctx) { holds[*(Word *)ctx - 1]++; }
 static void test_resume(void *ctx) { resumes[*(Word *)ctx - 1]++; }
 static int test_pre_sync(void *ctx, Counts input) {
@@ -145,35 +166,49 @@ static int test_sync(void *ctx, int reason, Counts input) {
 int main(void) {
     const Callbacks f = {test_open, test_unlink, test_rename};
     Word tags[] = {1, 2};
-    IndexCallbacks open = {.sync=test_sync, .pre_sync=test_pre_sync, .reserved={0,0,0,123},
-                           .hold_imports=test_hold, .resume_imports=test_resume, .context=tags};
-    IndexCallbacks create = open;
-    create.context = tags+1;
-    assert(SIOpenIndex(1,2,3,4,5,6,f,&open,8,9) == 31);
-    assert(SICreateNewIndex(1,2,3,4,5,f,&create,7,8) == 32);
-    assert(open.context == tags && create.context == tags + 1);
+    IndexCallbacks *open = malloc(sizeof *open);
+    IndexCallbacks *create = malloc(sizeof *create);
+    assert(open && create);
+    *open = (IndexCallbacks){.sync = test_sync, .pre_sync = test_pre_sync,
+                             .dispose = test_dispose, .reserved = {0, 123},
+                             .hold_imports = test_hold, .resume_imports = test_resume,
+                             .context = tags};
+    *create = *open;
+    create->context = tags + 1;
+    owned_tables[0] = open;
+    owned_tables[1] = create;
+    assert(SIOpenIndex(1,2,3,4,5,6,f,open,8,9) == 31);
+    assert(SICreateNewIndex(1,2,3,4,5,f,create,7,8) == 32);
+    assert(open->context == tags && create->context == tags + 1);
 #ifdef __arm64__
     /* A raw guest address can still run via fault recovery. Require a bridge. */
-    if (open.hold_imports == test_hold || open.resume_imports == test_resume ||
-        create.hold_imports == test_hold || create.resume_imports == test_resume) {
+    if (open->hold_imports == test_hold || open->resume_imports == test_resume ||
+        create->hold_imports == test_hold || create->resume_imports == test_resume) {
         puts("unbridged import callback");
         return 1;
     }
+    if (open->dispose == test_dispose || create->dispose == test_dispose) {
+        puts("unbridged index disposal callback");
+        return 1;
+    }
 #else
-    assert(open.hold_imports == test_hold && open.resume_imports == test_resume);
-    assert(create.hold_imports == test_hold && create.resume_imports == test_resume);
+    assert(open->hold_imports == test_hold && open->resume_imports == test_resume);
+    assert(create->hold_imports == test_hold && create->resume_imports == test_resume);
+    assert(open->dispose == test_dispose && create->dispose == test_dispose);
 #endif
-    assert(open.reserved[3] == 123 && create.reserved[3] == 123);
+    assert(open->reserved[1] == 123 && create->reserved[1] == 123);
     /* A repeated registration must preserve the retained callback addresses. */
-    IndexCallbacks saved = open;
-    assert(SIOpenIndex(1,2,3,4,5,6,f,&open,8,9) == 31);
-    assert(!memcmp(&saved, &open, sizeof open));
+    IndexCallbacks saved = *open;
+    assert(SIOpenIndex(1,2,3,4,5,6,f,open,8,9) == 31);
+    assert(!memcmp(&saved, open, sizeof saved));
     const Opaque ctx = { next };
     if (RunIndexCallbacks(&ctx, 0) || RunIndexCallbacks(NULL, 0)) return 1;
     late_registration = 1;
     if (RunIndexCallbacks(&ctx, 1)) return 1;
     for (unsigned i=0; i<2; ++i)
         assert(holds[i] == 3 * WORKERS / 2 && resumes[i] == holds[i]);
+    DisposeIndexCallbacks();
+    assert(disposed == 2 && !owned_tables[0] && !owned_tables[1]);
     puts("PASS: Spotlight file callbacks preserve variadic mode and leave no task identity tokens");
 }
 #endif

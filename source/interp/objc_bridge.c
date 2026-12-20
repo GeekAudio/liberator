@@ -584,7 +584,8 @@ static unsigned long a2x_si_open_callback(unsigned long fn) {
 
 /* The argument following SIFileOps is a separate, owned SIIndexCallbacks
    table. MDSIndexWrapper allocates it and its destructor frees that same
-   pointer. Keep its identity, context and remaining slots intact.
+   pointer via the disposal callback in slot 3. Preserve table identity
+   and leave disposal to the registered callback.
    The first two callbacks take CIDocCounts by value. On macOS 27.2 the
    native syncIndex supplies 96 inline bytes, while arm64 reads a copy
    through x2 (sync) or x1 (preSync). Both are MEMORY class on x86_64. */
@@ -594,6 +595,7 @@ static void a2x_si_index_callbacks(unsigned long table) {
     static const char *const signatures[] = {
         [0] = "i^vi{CIDocCounts=QQQQQQQQQQQQ}",
         [1] = "i^v{CIDocCounts=QQQQQQQQQQQQ}",
+        [3] = "v^v",  /* dispose the original callback table */
         /* syncIndex calls these with only the context at offset 0x90. */
         [6] = "v^v",  /* holdImports */
         [7] = "v^v",  /* resumeImports */
