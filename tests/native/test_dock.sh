@@ -42,3 +42,8 @@ interp=../../source/interp
 clang -arch x86_64 "${cc_flags[@]}" "${ld_flags[@]}" -DA2X_SLOTS=1 -include "$interp/a2x_flavour.h" \
     -Wl,-dead_strip dock_tables.c "$interp/a64_all.c" "$interp/a64slot.c" -o "$tmp/tables"
 "$tmp/tables"
+
+clang -arch x86_64 "${cc_flags[@]}" "${ld_flags[@]}" -Wall -Wextra -Werror -fobjc-arc \
+    dock_metal.m -framework Foundation -framework Metal -o "$tmp/metal"
+"$tmp/metal" first
+"$tmp/metal" race

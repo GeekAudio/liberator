@@ -40,6 +40,7 @@ extern char ***_NSGetArgv(void);
 #include "a64i.h"
 #include "dock_tables.h"
 #include "dock_helper.h"
+#include "dock_metal.h"
 #include "rf_table.h"
 #include <objc/runtime.h>
 #include <signal.h>
@@ -5774,9 +5775,10 @@ int main(int argc, char **argv, char **envp) {
     /* The guest libc++ is loaded after everything else: initializers run last-loaded first, and its locale and
        iostream state must exist before any other image's initializer touches a stream. libc++abi and libunwind stay native
        (the exception runtime, and layout-identical), which is why its re-exports are not guest definitions. */
-    if (want_libcxx &&
-        !a2x_dock_helper_defer_libcxx(gpath, g_nimg, g_img[0].file, g_img[0].flen) &&
-        map_guest_libcxx(&next_slide, trace)) return 3;
+    /* Both 26B123 DockHelper slices use native libc++. None of their 277 imports
+       needs its guest ABI, and only the guest library itself adds an initializer. */
+    const bool dock_helper = a2x_dock_helper_26b123(gpath, g_nimg, g_img[0].file, g_img[0].flen);
+    if (want_libcxx && !dock_helper && map_guest_libcxx(&next_slide, trace)) return 3;
 
     /* the function-start list is searched by every callback argument, so sort it once */
     if (ndlfail)
@@ -5852,6 +5854,11 @@ int main(int argc, char **argv, char **envp) {
     if (trace) fprintf(stderr, "[host] entry 0x%llx\n", (unsigned long long)(text + entryoff));
     stage(ST_GUEST, 0, 0, gpath);
     install_fault_handler();
+    /* Start only after guest setup and initializers, while AppKit still has
+       application registration and the XPC listener handshake ahead of it. */
+    if (dock_helper)
+        dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
+                         NULL, a2x_dock_prepare_metal);
     int r = __arm2x86_interp_run(text + entryoff, xs, vs);
     if (r) { fprintf(stderr, "[host] the program did not complete (reason %d above)\n", r); return 7; }
     if (trace) fprintf(stderr, "[host] main returned %ld\n", (long)xs[0]);

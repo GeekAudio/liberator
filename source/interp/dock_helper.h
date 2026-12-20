@@ -5,13 +5,10 @@
 #include <stdint.h>
 #include <string.h>
 
-/* Both 26B123 slices load native libc++ but none of their 277 imports
-   need the guest C++ ABI. The only extra initializer at startup belongs
-   to the guest library itself. Restrict the decision to the inspected
-   executable bytes and a single guest image. A new build, a bundled
-   guest dependency or a later dlopen keeps the usual C++ handling. */
-static inline int a2x_dock_helper_defer_libcxx(const char *path, unsigned images,
-                                               const uint8_t *slice, size_t size) {
+/* Both startup decisions are specific to these two inspected slices.
+   Any new build, additional guest image or different path gets normal startup. */
+static inline int a2x_dock_helper_26b123(const char *path, unsigned images,
+                                         const uint8_t *slice, size_t size) {
     static const char helper[] = "/System/Library/CoreServices/Dock.app/Contents/XPCServices/"
                                  "DockHelper.xpc/Contents/MacOS/DockHelper";
     if (images != 1 || size != 158336 || !slice || !path || strcmp(path, helper)) return 0;

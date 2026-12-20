@@ -28,16 +28,17 @@ int main(void) {
         uint8_t *bytes = malloc(n);
         assert(bytes && fseek(f, OSSwapBigToHostInt32(a[i].offset), SEEK_SET) == 0);
         assert(fread(bytes, 1, n, f) == n);
-        assert(a2x_dock_helper_defer_libcxx(helper, 1, bytes, n));
-        assert(!a2x_dock_helper_defer_libcxx(helper, 2, bytes, n));
-        assert(!a2x_dock_helper_defer_libcxx("/Applications/DockHelper", 1, bytes, n));
-        assert(!a2x_dock_helper_defer_libcxx(helper, 1, bytes, n - 1));
-        assert(!a2x_dock_helper_defer_libcxx(helper, 1, NULL, n));
+        assert(a2x_dock_helper_26b123(helper, 1, bytes, n));
+        assert(!a2x_dock_helper_26b123(helper, 2, bytes, n));
+        assert(!a2x_dock_helper_26b123(NULL, 1, bytes, n));
+        assert(!a2x_dock_helper_26b123("/Applications/DockHelper", 1, bytes, n));
+        assert(!a2x_dock_helper_26b123(helper, 1, bytes, n - 1));
+        assert(!a2x_dock_helper_26b123(helper, 1, NULL, n));
         bytes[n - 1] ^= 1;
-        assert(!a2x_dock_helper_defer_libcxx(helper, 1, bytes, n));
+        assert(!a2x_dock_helper_26b123(helper, 1, bytes, n));
         free(bytes);
     }
     fclose(f);
-    puts("PASS DockHelper libc++ eligibility for both slices and all fallback cases");
+    puts("PASS DockHelper startup eligibility for both slices and all fallback cases");
     return 0;
 }
