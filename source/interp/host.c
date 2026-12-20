@@ -39,6 +39,8 @@ extern char ***_NSGetArgv(void);
 #define A2X_GUEST_EXT ".a2x64"
 #include "a64i.h"
 #include "rf_table.h"
+#include "dock_slice.h"
+#include "dock_peer.h"
 #include <objc/runtime.h>
 #include <signal.h>
 #include <sys/ucontext.h>
@@ -5765,6 +5767,8 @@ int main(int argc, char **argv, char **envp) {
         if (drc) return drc;
     }
 
+    const bool dock_helper = a2x_dock_helper_26b123(gpath, g_nimg, g_img[0].file, g_img[0].flen);
+
     /* The guest libc++ is loaded after everything else: initializers run last-loaded first, and its locale and
        iostream state must exist before any other image's initializer touches a stream. libc++abi and libunwind stay native
        (the exception runtime, and layout-identical), which is why its re-exports are not guest definitions. */
@@ -5843,6 +5847,11 @@ int main(int argc, char **argv, char **envp) {
     if (trace) fprintf(stderr, "[host] entry 0x%llx\n", (unsigned long long)(text + entryoff));
     stage(ST_GUEST, 0, 0, gpath);
     install_fault_handler();
+    /* Start only after guest setup and initializers, while AppKit still has
+       application registration and the XPC listener handshake ahead of it. */
+    if (dock_helper)
+        dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
+                         NULL, a2x_dock_prepare_peer);
     int r = __arm2x86_interp_run(text + entryoff, xs, vs);
     if (r) { fprintf(stderr, "[host] the program did not complete (reason %d above)\n", r); return 7; }
     if (trace) fprintf(stderr, "[host] main returned %ld\n", (long)xs[0]);
