@@ -599,6 +599,10 @@ static void a2x_si_index_callbacks(unsigned long table) {
         /* syncIndex calls these with only the context at offset 0x90. */
         [6] = "v^v",  /* holdImports */
         [7] = "v^v",  /* resumeImports */
+        /* syncIndex brackets the work with a 32-bit power assertion ID.
+           Both callbacks also receive the source file, line and function. */
+        [8] = "I^vr*ir*",   /* assertPower */
+        [9] = "v^vIr*ir*",  /* releasePower */
     };
     for (unsigned i = 0; i < sizeof signatures / sizeof signatures[0]; ++i) {
         if (!signatures[i]) continue;

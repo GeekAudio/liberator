@@ -27,7 +27,9 @@ typedef struct {
     Word reserved[2];
     void (*hold_imports)(void *);
     void (*resume_imports)(void *);
-    Word remaining[10];
+    unsigned (*assert_power)(void *, const char *, int, const char *);
+    void (*release_power)(void *, unsigned, const char *, int, const char *);
+    Word remaining[8];
     void *context;
 } IndexCallbacks;
 _Static_assert(sizeof(IndexCallbacks) == 0x98, "index callback ABI");
@@ -74,13 +76,16 @@ static void *worker(void *arg) {
     if (f.open_fn("b", O_CREAT | O_RDWR, 0641) != 0641) mode_errors++;
     if (first != 1 && f.unlink_fn("c") != 11) bad++;
     if (first != 2 && f.rename_fn("d", "e") != 12) bad++;
-    /* Exercise both callbacks after the registering call has returned. */
+    /* Invoke retained callbacks in syncIndex order after registration returns. */
     IndexCallbacks *table = tables[i % 2];
     Counts input = sample(i % 2 + 1);
+    unsigned token = table->assert_power(table->context, "index.c", 2299, "syncIndex");
+    if (token != 0x80000001u + i % 2) bad++;
     table->hold_imports(table->context);
     if (table->pre_sync(table->context, input) != 111) bad++;
     if (table->sync(table->context, i + 2, input) != (int)i + 113) bad++;
     table->resume_imports(table->context);
+    table->release_power(table->context, token, "index.c", 2752, "syncIndex");
     /* The provider can call another function held in an opaque context
        after a bridged entry. A2X first sees its address at fault time. */
     if (opaque && opaque->run(17) != 18) bad++;
@@ -143,7 +148,17 @@ static int test_open(const char *name, int flags, ...) {
 }
 static int test_unlink(const char *path) { return *path == 'c' ? 11 : -1; }
 static int test_rename(const char *from, const char *to) { return *from == 'd' && *to == 'e' ? 12 : -1; }
-static _Atomic unsigned holds[2], resumes[2];
+static _Atomic unsigned holds[2], resumes[2], releases[2];
+static unsigned test_assert_power(void *ctx, const char *file, int line, const char *function) {
+    assert(!strcmp(file, "index.c") && line == 2299 && !strcmp(function, "syncIndex"));
+    return 0x80000000u | (unsigned)*(Word *)ctx;
+}
+static void test_release_power(void *ctx, unsigned token, const char *file, int line, const char *function) {
+    unsigned tag = (unsigned)*(Word *)ctx;
+    assert(tag >= 1 && tag <= 2 && token == (0x80000000u | tag));
+    assert(!strcmp(file, "index.c") && line == 2752 && !strcmp(function, "syncIndex"));
+    releases[tag - 1]++;
+}
 static IndexCallbacks *owned_tables[2];
 static unsigned disposed;
 static void test_dispose(void *argument) {
@@ -172,6 +187,7 @@ int main(void) {
     *open = (IndexCallbacks){.sync = test_sync, .pre_sync = test_pre_sync,
                              .dispose = test_dispose, .reserved = {0, 123},
                              .hold_imports = test_hold, .resume_imports = test_resume,
+                             .assert_power = test_assert_power, .release_power = test_release_power,
                              .context = tags};
     *create = *open;
     create->context = tags + 1;
@@ -187,6 +203,11 @@ int main(void) {
         puts("unbridged import callback");
         return 1;
     }
+    if (open->assert_power == test_assert_power || open->release_power == test_release_power ||
+        create->assert_power == test_assert_power || create->release_power == test_release_power) {
+        puts("unbridged sync power callback");
+        return 1;
+    }
     if (open->dispose == test_dispose || create->dispose == test_dispose) {
         puts("unbridged index disposal callback");
         return 1;
@@ -194,6 +215,8 @@ int main(void) {
 #else
     assert(open->hold_imports == test_hold && open->resume_imports == test_resume);
     assert(create->hold_imports == test_hold && create->resume_imports == test_resume);
+    assert(open->assert_power == test_assert_power && open->release_power == test_release_power);
+    assert(create->assert_power == test_assert_power && create->release_power == test_release_power);
     assert(open->dispose == test_dispose && create->dispose == test_dispose);
 #endif
     assert(open->reserved[1] == 123 && create->reserved[1] == 123);
@@ -206,7 +229,7 @@ int main(void) {
     late_registration = 1;
     if (RunIndexCallbacks(&ctx, 1)) return 1;
     for (unsigned i=0; i<2; ++i)
-        assert(holds[i] == 3 * WORKERS / 2 && resumes[i] == holds[i]);
+        assert(holds[i] == 3 * WORKERS / 2 && resumes[i] == holds[i] && releases[i] == holds[i]);
     DisposeIndexCallbacks();
     assert(disposed == 2 && !owned_tables[0] && !owned_tables[1]);
     puts("PASS: Spotlight file callbacks preserve variadic mode and leave no task identity tokens");
