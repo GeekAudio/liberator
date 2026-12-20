@@ -6,6 +6,24 @@
 #include <objc/message.h>
 #include <objc/runtime.h>
 
+/* During SLSNewConnection, SkyLight asks LaunchServices for our bundle
+   identifier. On Intel 26B123 this first acquires the session page with
+   (-1, true), blocking on launchd if xpc_init_services is registering
+   the helper's services. Let LaunchServices open the connection first.
+   No application check-in, SkyLight connection or retained page here. */
+static inline int a2x_dock_prepare_launch_services(void) {
+    void *image = dlopen("/System/Library/Frameworks/CoreServices.framework/Versions/A/"
+                         "Frameworks/LaunchServices.framework/Versions/A/LaunchServices",
+                         RTLD_LAZY | RTLD_LOCAL | RTLD_NOLOAD);
+    if (!image) return 0;
+    const void *(*copy_page)(int, int) = dlsym(image, "_LSSharedMemoryCopyForSessionID");
+    const void *page = copy_page ? copy_page(-1, 1) : NULL;
+    int ready = page != NULL;
+    if (page) CFRelease(page);
+    dlclose(image);
+    return ready;
+}
+
 /* SLSNewConnection creates a remote CAContext while launchd may be busy
    registering this process's XPC services. On 26B123 QuartzCore caches
    its default render server port and returns a separate send right per
@@ -80,6 +98,7 @@ static inline int a2x_dock_prepare_menu_font(void) {
    Leave the listener, subsequent image callbacks and fallback to libxpc. */
 static inline void a2x_dock_prepare_peer(void *context) {
     void *pool = objc_autoreleasePoolPush();
+    a2x_dock_prepare_launch_services();
     a2x_dock_analytics_client();
     a2x_dock_prepare_render_server();
     objc_autoreleasePoolPop(pool);

@@ -19,6 +19,9 @@ if [[ -n "$HOST_LD_DIR" ]]; then
     ld_flags=(--ld-path="$HOST_LD_DIR/ld")
     swift_ld=(-Xclang-linker "${ld_flags[@]}")
 fi
+# Optional on machines whose default Metal device is provided by NVMTL.
+translator=$NVMTL_DOCK_TRANSLATOR
+if [[ -n "$translator" && "$translator" != /* ]]; then translator="$PWD/$translator"; fi
 cd "$(dirname "$0")"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/dock-test.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
@@ -66,3 +69,9 @@ echo "PASS DockHelper XPC service lists match for early and concurrent registrat
 clang -arch x86_64 "${cc_flags[@]}" "${ld_flags[@]}" -Wall -Wextra -Werror -fobjc-arc \
     dock_frame.m -framework Foundation -o "$tmp/frame"
 "$tmp/frame"
+
+if [[ -n "$translator" ]]; then
+    clang -arch x86_64 "${cc_flags[@]}" "${ld_flags[@]}" -Wall -Wextra -Werror -fobjc-arc \
+        dock_lowering.m -framework Metal -framework Foundation -o "$tmp/lowering"
+    "$tmp/lowering" "$translator"
+fi

@@ -29,6 +29,7 @@
 #include "nvmtl_avail.h"
 #include "nvmtl_sample_positions.h"
 #include "nvmtl_log_failure.h"
+#import "nvmtl_dock_air.h"
 #include "nvmtl_failed_air.h"
 #include "nvmtl_env_knobs.h"
 #include "nvmtl_shared_wc.h"
@@ -2251,6 +2252,14 @@ static void nvmtl_pipeline_key_log(id f, const char *stage, const void *pipe)
     if (![f isKindOfClass:[NVMTLFunction class]]) return;
     NVMTLFunction *fn = f; static char kKey;
     if (objc_getAssociatedObject(fn, &kKey)) return;
+#if NVMTL_RELEASE
+    // nvlog_line drops normal keys in release. Avoid hashing entire AIR
+    // modules solely to format them. Preserve opt-in logs and the syslog
+    // failure filter for the two free-form fields in the message.
+    if (atomic_load_explicit(&nvmtl_dock_air_enabled, memory_order_relaxed) &&
+        !nvmtl_process_env_on() && !nvmtl_log_failure(fn->_fname.UTF8String) &&
+        !nvmtl_log_failure(fn->_specName.UTF8String)) return;
+#endif
     objc_setAssociatedObject(fn, &kKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     const uint32_t x = nvmtl_function_spv_fnv(fn);
     char air[17] = "-";

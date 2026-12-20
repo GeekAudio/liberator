@@ -52,6 +52,7 @@ int main(int argc, char **argv) {
                 }
             });
             if (race) {
+                assert(a2x_dock_prepare_launch_services());
                 assert(a2x_dock_prepare_render_server());
                 main_client = a2x_dock_analytics_client();
                 main_registration();
@@ -61,6 +62,12 @@ int main(int argc, char **argv) {
             assert(worker_service && worker_client);
             if (race) assert(main_client == worker_client);
         }
+        // The session page remains owned by LaunchServices. Callers may
+        // acquire and release it again while a worker does the same.
+        dispatch_apply(8, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
+            (void)i;
+            assert(a2x_dock_prepare_launch_services());
+        });
         check_render_server();
         assert(a2x_dock_prepare_menu_font());
         NSFont *font = [NSFont systemFontOfSize:0];
