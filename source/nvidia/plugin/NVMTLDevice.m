@@ -962,6 +962,8 @@ static id nvmtl_refuse_before_init(id obj)
     (void)CFBridgingRetain(obj);
     return nil;
 }
+static void nvmtl_dock_prepare_frame(void);
+
 - (instancetype)initWithAcceleratorPort:(mach_port_t)port {
     nvlog("-[NVMTLDevice initWithAcceleratorPort:%u] in %s", port, getprogname());
     {   /* this driver is built for macOS 27 only (the 1401 line keeps its own 15/26 check): on any other macOS, or
@@ -993,6 +995,7 @@ static id nvmtl_refuse_before_init(id obj)
     nvmtl_gl_caps_enable();
     if (nvmtl_vk_vendor() == 0x1002 || nvmtl_vk_vendor() == 0x8086) nvmtl_nmxvt_register();
     if (nvmtl_vk_vendor() == 0x10de) {   /* NVDEC/NVENC are NVIDIA engines reached through NVRM */
+        nvmtl_dock_prepare_frame();
         nvmtl_nvdec_register();
         nvmtl_nvenc_register();
         nvmtl_nvdec_hevc_register();
@@ -3419,6 +3422,7 @@ static void nvmtl_binding_fields(MTLStructType *st, NSUInteger base, NSUInteger 
 #import "NVMTL4ML.m"
 #import "NVMTLVendorCompiler.m"
 #include "nvmtl_vk.c"
+#import "NVMTLDock.m"
 #include "nvmtl_vk_tile.c"
 #import "NVMTLTile.m"
 #import "NVMTLSass.m"
