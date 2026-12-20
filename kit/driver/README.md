@@ -123,17 +123,23 @@ On build 26B123 the CPU fallback can draw a coloured tile without its symbol. Th
 binaries. It checks the original package first, then removes the stock exclusion from the installed
 copy of `nvmtl-allow.txt`. It preserves custom rules and linked files on this configuration.
 
-IconServices can still return an old tile after the new policy takes effect. In a new login session
-on a 2x display, run the following from the repository root as the logged-in user.
+IconServices can still return an old tile after the new policy takes effect. Once the icon agent
+is using Metal, run the following from the repository root as the logged-in user.
 
     clang -fobjc-arc -framework Foundation -framework CoreGraphics tests/native/settings_icons.m -o settings_icons
     ./settings_icons
 
-The test checks 24 pt and 32 pt images through the same IconServices requests as System Settings.
-A zero foreground count means the symbol is missing. A negative count indicates an invalid image
-or a failed lookup. For zero counts, `./settings_icons --refresh-blank` asks IconServices to render
-only those entries again. Recheck with `./settings_icons` and reopen System Settings. No cache
-removal is needed. Also check Safari, Maps and FaceTime in the Dock for transparent layered icons.
+The test requests 24 pt and 32 pt images at both 1x and 2x regardless of the current display.
+Privacy & Security uses some of the same symbols as the sidebar under its own type identifiers.
+For example, Network and Local Network have independent entries. A zero foreground count means
+the white symbol is missing. A negative count indicates an invalid image or a failed lookup.
+
+For zero counts, `./settings_icons --refresh-blank` asks IconServices to render only the affected
+identifiers, sizes and scales again. Recheck with `./settings_icons` in a new process. No cache
+removal is needed. Reopen System Settings on the affected display before checking Files and
+Folders, Local Network, Bluetooth and FileVault in Privacy & Security, and Firewall in Network.
+Moving an open window between displays can reuse an image from the previous scale. Also check
+Safari, Maps and FaceTime in the Dock for transparent layered icons.
 
 ## Local AI (opt-in)
 
