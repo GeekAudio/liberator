@@ -20,6 +20,16 @@ trap 'rm -rf "$tmp"' EXIT
 
 clang -arch x86_64 "${cc_flags[@]}" "${ld_flags[@]}" -Wall -Wextra -Werror dock_slice.c -o "$tmp/slice"
 "$tmp/slice"
+clang -arch x86_64 "${cc_flags[@]}" "${ld_flags[@]}" -Wall -Wextra -Werror dock_dispatch.c -o "$tmp/dispatch"
+"$tmp/dispatch"
+
+# Supply inert definitions for the generated bridge declarations.
+interp=../../source/interp
+awk '/^extern void / { sub(/^extern /,""); sub(/;$/, " {}"); print }' "$interp/rf_table.h" >"$tmp/stubs.c"
+clang -arch x86_64 "${cc_flags[@]}" "${ld_flags[@]}" -Wall -Wextra -Werror \
+    -I "$interp" dock_bind.c "$tmp/stubs.c" -o "$tmp/bind"
+"$tmp/bind"
+bash dock_install.sh "$tmp"
 
 clang -arch x86_64 "${cc_flags[@]}" "${ld_flags[@]}" -Wall -Wextra -Werror -fobjc-arc \
     dock_metal.m -framework Foundation -framework Metal -o "$tmp/metal"
