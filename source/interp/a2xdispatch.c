@@ -65,6 +65,7 @@ static const char *lab_host(const char *ship) {
 #endif
 
 #include "ent_key.h"
+#include "dock_helper.h"
 /* Scan the whole file for the needle. memmem is in libSystem, and the guest is mapped read-only
  * and never executed here, so this cannot run guest code. Returns -1 when the file is unreadable,
  * which is reported rather than guessed around. */
@@ -87,6 +88,18 @@ static int guest_is_catalyst(const char *path) {
           a2x_ent_key(xml, xl, key);
           snprintf(own_host, sizeof own_host, HOST_DIR "/hosts/%s/a2xhost-mac", key);
           if (access(own_host, X_OK) != 0) own_host[0] = 0;
+          /* The union host pays for thousands of entitlements on every
+             exec, before any startup optimization in the host can run.
+             Prefer an optional, separately installed empty-entitlement
+             host only for the exact 26B123 service. Preserve the installer
+             choice, set-id handling and normal exec fallback. */
+          if (!hit && !xl && !own_host[0] && a2x_dock_helper_file_26b123(path, m, len)) {
+              static const char dock[] = HOST_DIR "/hosts/DockHelper-26B123/a2xhost-mac";
+              char resolved[PATH_MAX];
+              if (a2x_setid_trusted_path(dock, resolved) && !strcmp(dock, resolved) &&
+                  access(dock, X_OK) == 0)
+                  snprintf(own_host, sizeof own_host, "%s", dock);
+          }
       } }
     munmap(m, len);
     return hit;

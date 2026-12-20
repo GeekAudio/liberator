@@ -6,6 +6,23 @@
 
 extern void xpc_init_services(void);
 
+static void check_render_server(void) {
+    mach_port_t (*get_port)(const char *) = dlsym(RTLD_DEFAULT, "CARenderServerGetServerPort");
+    assert(get_port);
+    mach_port_t port = get_port(NULL);
+    assert(MACH_PORT_VALID(port));
+    mach_port_urefs_t before, after;
+    assert(mach_port_get_refs(mach_task_self(), port, MACH_PORT_RIGHT_SEND, &before) == KERN_SUCCESS);
+    for (int i = 0; i < 8; ++i) assert(a2x_dock_prepare_render_server());
+    dispatch_apply(16, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
+        (void)i;
+        assert(a2x_dock_prepare_render_server());
+    });
+    assert(mach_port_get_refs(mach_task_self(), port, MACH_PORT_RIGHT_SEND, &after) == KERN_SUCCESS);
+    assert(before == after);
+    assert(mach_port_deallocate(mach_task_self(), port) == KERN_SUCCESS);
+}
+
 static void main_registration(void) {
     void *image = dlopen("/System/Library/PrivateFrameworks/WritingToolsUI.framework/"
                          "Versions/A/WritingToolsUI", RTLD_LAZY | RTLD_LOCAL);
@@ -35,6 +52,7 @@ int main(int argc, char **argv) {
                 }
             });
             if (race) {
+                assert(a2x_dock_prepare_render_server());
                 main_client = a2x_dock_analytics_client();
                 main_registration();
                 assert(a2x_dock_menu_service());
@@ -43,6 +61,7 @@ int main(int argc, char **argv) {
             assert(worker_service && worker_client);
             if (race) assert(main_client == worker_client);
         }
+        check_render_server();
         assert(a2x_dock_prepare_menu_font());
         NSFont *font = [NSFont systemFontOfSize:0];
         assert(font && font.pointSize > 0);

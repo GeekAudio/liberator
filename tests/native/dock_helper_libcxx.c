@@ -16,6 +16,21 @@ static const char helper[] = "/System/Library/CoreServices/Dock.app/Contents/"
 int main(void) {
     FILE *f = fopen(helper, "rb");
     assert(f);
+    assert(!fseek(f, 0, SEEK_END));
+    long len = ftell(f);
+    assert(len > 0);
+    rewind(f);
+    uint8_t *file = malloc(len);
+    assert(file && fread(file, 1, len, f) == (size_t)len);
+    assert(a2x_dock_helper_file_26b123(helper, file, len));
+    assert(!a2x_dock_helper_file_26b123("/tmp/DockHelper", file, len));
+    assert(!a2x_dock_helper_file_26b123(NULL, file, len));
+    assert(!a2x_dock_helper_file_26b123(helper, NULL, len));
+    assert(!a2x_dock_helper_file_26b123(helper, file, len - 1));
+    file[len - 1] ^= 1;
+    assert(!a2x_dock_helper_file_26b123(helper, file, len));
+    free(file);
+    rewind(f);
     struct fat_header h;
     struct fat_arch a[2];
     assert(fread(&h, sizeof h, 1, f) == 1);

@@ -38,6 +38,8 @@ done
 
 clang -arch x86_64 "${cc_flags[@]}" "${ld_flags[@]}" -Wall -Wextra -Werror dock_helper_libcxx.c -o "$tmp/libcxx"
 "$tmp/libcxx"
+clang -arch x86_64 "${cc_flags[@]}" "${ld_flags[@]}" -Wall -Wextra -Werror dock_dispatch.c -o "$tmp/dispatch"
+"$tmp/dispatch"
 interp=../../source/interp
 clang -arch x86_64 "${cc_flags[@]}" "${ld_flags[@]}" -DA2X_SLOTS=1 -include "$interp/a2x_flavour.h" \
     -Wl,-dead_strip dock_tables.c "$interp/a64_all.c" "$interp/a64slot.c" -o "$tmp/tables"

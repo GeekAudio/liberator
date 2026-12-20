@@ -2,8 +2,25 @@
 #define A2X_DOCK_PEER_H
 
 #include "dock_metal.h"
+#include <mach/mach.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
+
+/* SLSNewConnection creates a remote CAContext while launchd may be busy
+   registering this process's XPC services. On 26B123 QuartzCore caches
+   its default render server port and returns a separate send right per
+   lookup. Mirror CA::Context::connect_remote's release. Do not establish
+   a SkyLight connection on the worker or cache display state here. */
+static inline int a2x_dock_prepare_render_server(void) {
+    void *image = dlopen("/System/Library/Frameworks/QuartzCore.framework/"
+                         "Versions/A/QuartzCore", RTLD_LAZY | RTLD_LOCAL | RTLD_NOLOAD);
+    if (!image) return 0;
+    mach_port_t (*get_port)(const char *) = dlsym(image, "CARenderServerGetServerPort");
+    mach_port_t port = get_port ? get_port(NULL) : MACH_PORT_NULL;
+    int ready = MACH_PORT_VALID(port) && mach_port_deallocate(mach_task_self(), port) == KERN_SUCCESS;
+    dlclose(image);
+    return ready;
+}
 
 /* During application check-in, SkyLight's first SessionGetInfo triggers
    CoreAnalytics::Client::get(). Its synchronous endpoint lookup queues
@@ -64,6 +81,7 @@ static inline int a2x_dock_prepare_menu_font(void) {
 static inline void a2x_dock_prepare_peer(void *context) {
     void *pool = objc_autoreleasePoolPush();
     a2x_dock_analytics_client();
+    a2x_dock_prepare_render_server();
     objc_autoreleasePoolPop(pool);
 
     a2x_dock_prepare_metal(context);
