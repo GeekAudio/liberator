@@ -1,0 +1,128 @@
+diff --git a/source/sandbox/approval_query.h b/source/sandbox/approval_query.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..1b20f77f2a70997cf924a0c78592f13185babbf4
+--- /dev/null
++++ b/source/sandbox/approval_query.h
+@@ -0,0 +1,25 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#ifndef LIBERATOR_SANDBOX_APPROVAL_QUERY_H
++#define LIBERATOR_SANDBOX_APPROVAL_QUERY_H
++
++// macOS 27.2 x86_64, sandbox_query_approval_policy_for_path. Only this
++// SB_CHECK form supplies the category buffer and its in/out size at words
++// 8 and 9. Other callers can have as few as three words.
++static inline int sb_is_path_approval_query(const uint64_t a[7])
++{
++    return a[3] == 1 && a[5] == 0x10000001ULL;
++}
++
++static inline int sb_empty_approval_category(user_addr_t arg)
++{
++    struct { user_addr_t buffer, length; } category;
++    if (copyin(arg + 8 * sizeof(uint64_t), &category, sizeof category)) return EFAULT;
++    if (!category.buffer || !category.length) return EFAULT;
++
++    // Leaving the caller's capacity here makes libsandbox return a non-null
++    // empty string. Quick Look treats it as an unknown protected category.
++    const uint64_t bytes_written = 0;
++    return copyout(&bytes_written, category.length, sizeof bytes_written);
++}
++
++#endif
+diff --git a/source/sandbox/sandbox.c b/source/sandbox/sandbox.c
+index e953c4e35184c39b9d0ee9c5adaedd77bb747c5e..6d34e22dd0da40bfa14e4e7f858037866cf04dc8 100644
+--- a/source/sandbox/sandbox.c
++++ b/source/sandbox/sandbox.c
+@@ -21,6 +21,8 @@
+ #include <string.h>
+ #include <sys/vnode.h>
+ 
++#include "approval_query.h"
++
+ extern int file_vnode_withvid(int fd, vnode_t *vpp, uint32_t *vidp);   /* com.apple.kpi.bsd (file_vnode is private-only) */
+ extern int file_drop(int fd);
+ 
+@@ -428,6 +430,11 @@ static int sb_policy_syscall(struct proc *p, int call, user_addr_t arg)
+                 sb_self_logged++;
+                 printf("a2x-sandbox: self-check pid %d %s = sandboxed; root pid %d %s via %c\n", me, nm, rp, rn, why);
+             }
++        } else if (sb_is_path_approval_query(a)) {
++            // This model has no approval categories. Return the byte count
++            // separately from the access-check result.
++            int error = sb_empty_approval_category(arg);
++            if (error) return error;
+         }
+         if (a[0]) (void)copyout(&res, (user_addr_t)a[0], sizeof res);
+         return 0;
+diff --git a/tests/native/approval_query.c b/tests/native/approval_query.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..0ee15979f705bc1c847f0615270682a8fb0e5932
+--- /dev/null
++++ b/tests/native/approval_query.c
+@@ -0,0 +1,66 @@
++// SPDX-License-Identifier: BSD-3-Clause
++// clang -std=c11 -Wall -Wextra -Werror approval_query.c -o approval_query
++// Exercise the macOS 27.2 path-query layout in a bounded memory fixture.
++#include <assert.h>
++#include <errno.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++
++typedef uint64_t user_addr_t;
++static uint64_t words[10], length;
++static unsigned reads, writes, readable;
++static unsigned char data[128];
++
++static int copyin(user_addr_t from, void *dest, size_t len)
++{
++    reads++;
++    assert(from == (uintptr_t)&words[8] && len == 2 * sizeof(uint64_t));
++    if (readable < 10) return EFAULT;
++    memcpy(dest, &words[8], len);
++    return 0;
++}
++
++static int copyout(const void *src, user_addr_t to, size_t len)
++{
++    writes++;
++    if (to != (uintptr_t)&length || len != sizeof(length)) return EFAULT;
++    memcpy(&length, src, len);
++    return 0;
++}
++
++#include "../../source/sandbox/approval_query.h"
++
++static void check(uint64_t filter, uint64_t flags, unsigned available,
++                  user_addr_t buf, user_addr_t size, int expected, unsigned in, unsigned out)
++{
++    uint64_t saved[10] = {1, 2, 3, filter, 4, flags, 0, 0, buf, size};
++    memcpy(words, saved, sizeof(words));
++    reads = writes = 0;
++    readable = available;
++    length = sizeof(data);
++    memset(data, 0x5a, sizeof(data));
++    int error = sb_is_path_approval_query(words) ? sb_empty_approval_category((uintptr_t)words) : 0;
++    assert(error == expected);
++    assert(reads == in && writes == out);
++    assert(length == (out && !expected ? 0 : sizeof(data)));
++    assert(!memcmp(saved, words, sizeof(words)));
++    for (size_t i = 0; i < sizeof(data); ++i) assert(data[i] == 0x5a);
++}
++
++int main(void)
++{
++    const user_addr_t b = (uintptr_t)data, n = (uintptr_t)&length;
++    const uint64_t query = 0x10000001;
++    check(1, query, 10, b, n, 0, 1, 1);
++    check(1, 1, 7, b, n, 0, 0, 0);             // ordinary path check
++    check(0, 0, 3, 0, 0, 0, 0, 0);             // short prefix with zero-filled tail
++    check(2, query, 7, b, n, 0, 0, 0);
++    check(1, 0x40000001, 7, b, n, 0, 0, 0);
++    check(1, query, 9, b, n, EFAULT, 1, 0);
++    check(1, query, 10, 0, n, EFAULT, 1, 0);
++    check(1, query, 10, b, 0, EFAULT, 1, 0);
++    check(1, query, 10, b, 1, EFAULT, 1, 1);
++    puts("approval query: 9 cases passed");
++    return 0;
++}

@@ -1,0 +1,223 @@
+diff --git a/source/interp/archive_xpc.h b/source/interp/archive_xpc.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..a571fd4270f7ad2128e5721c78eaa29cbb79c900
+--- /dev/null
++++ b/source/interp/archive_xpc.h
+@@ -0,0 +1,36 @@
++#ifndef A2X_ARCHIVE_XPC_H
++#define A2X_ARCHIVE_XPC_H
++
++#include <dlfcn.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++#define AU_APP "/System/Library/CoreServices/Applications/Archive Utility.app"
++
++static inline int a2x_archive_guest(const char *path)
++{
++    return path && !strcmp(path, AU_APP "/Contents/MacOS/Archive Utility");
++}
++
++/* CFProcessPath identifies the guest to Foundation. The XPC domain still
++   originates at the standalone interpreter, so AUHelperService lookup fails
++   with ESRCH. Register the enclosing bundle before the guest initializes. */
++static inline int a2x_archive_xpc_services(void)
++{
++    void (*add_bundle)(const char *, uint64_t) = dlsym(RTLD_DEFAULT, "xpc_add_bundle");
++    if (!add_bundle) {
++        fputs("[host] Archive Utility: xpc_add_bundle unavailable\n", stderr);
++        return 0;
++    }
++    if (access(AU_APP "/Contents/XPCServices/AUHelperService.xpc/Contents/MacOS/AUHelperService", X_OK)) {
++        perror("[host] AUHelperService");
++        return 0;
++    }
++    add_bundle(AU_APP, 0);
++    return 1;
++}
++
++#undef AU_APP
++#endif
+diff --git a/source/interp/host.c b/source/interp/host.c
+index dcddeb69033b3ff7cf8ac27dd426b6f63b38ee1d..323bf49a506191bba345b700f7994d633b38fe55 100644
+--- a/source/interp/host.c
++++ b/source/interp/host.c
+@@ -38,6 +38,9 @@ extern char ***_NSGetArgv(void);
+       instead, and we interpret the file beside us. */
+ #define A2X_GUEST_EXT ".a2x64"
+ #include "a64i.h"
++#ifdef A2X_ARCHIVE_UTILITY
++#include "archive_xpc.h"
++#endif
+ #include "rf_table.h"
+ #include <objc/runtime.h>
+ #include <signal.h>
+@@ -5680,6 +5683,13 @@ int main(int argc, char **argv, char **envp) {
+             gpath = argv[1];
+         }
+     }
++#ifdef A2X_ARCHIVE_UTILITY
++    /* Only this program may run under the dedicated host's sandbox profile. */
++    if (!a2x_archive_guest(gpath)) {
++        fputs("[host] expected the system Archive Utility executable\n", stderr);
++        return 126;
++    }
++#endif
+     a2x_report_to_file(gpath, argc, argv);
+     a2x_guest_env(gpath);   /* every entry (launcher, CLI, bundle, route) has its guest path here */
+     { extern void a2x_wl_arm(void); a2x_wl_arm(); }   /* scan results from the older Wi-Fi driver family */
+@@ -5836,6 +5846,9 @@ int main(int argc, char **argv, char **envp) {
+           interpreter's own memmove. Dependencies first, the program last. ARM2X86_NO_INITS=1 turns it off. */
+     a2x_secinit_as_guest(trace);  /* r14u: Apple's secinit as the guest, after the images, before any guest code */
+     xpc_role_from_guest(trace);   /* before any guest code, initialisers included */
++#ifdef A2X_ARCHIVE_UTILITY
++    if (!a2x_archive_xpc_services()) return 69;
++#endif
+     run_static_inits(0, gargc, gargv, envp, trace);
+ 
+     late_install_hooks();
+diff --git a/source/interp/mkhost-mac3.sh b/source/interp/mkhost-mac3.sh
+index 34f89d8a022170e325283def4c6e31ff90256ed4..3e090430675fe11d01da41ce3423641c2fb1ddb6 100755
+--- a/source/interp/mkhost-mac3.sh
++++ b/source/interp/mkhost-mac3.sh
+@@ -10,6 +10,12 @@
+ set -u
+ D=$(cd "$(dirname "$0")" && pwd)
+ O=${1:?output path}
++profile=
++plist="$D/infoplist_reserve.bin"
++if [[ ${2:-} == --archive-utility ]]; then
++    profile=-DA2X_ARCHIVE_UTILITY=1
++    plist="/System/Library/CoreServices/Applications/Archive Utility.app/Contents/Info.plist"
++fi
+ X=${ARM2X86_LLVM:-/opt/homebrew/Cellar/llvm/22.1.8/bin}
+ SDK=${HOST_SDK:-$(xcrun --show-sdk-path)}
+ # The macOS 27.2 host is built against the 27.2 SDK (HOST_SDK) with the 27.2 linker (HOST_LD_DIR, its
+@@ -30,10 +36,10 @@ python3 "$D/mkrftable.py" || { echo "mkhost: mkrftable.py failed — REFUSING to
+ python3 "$D/mkcbslots.py" || { echo "mkhost: mkcbslots.py failed — REFUSING to build against a stale cb_slots.s" >&2; exit 2; }
+ "$X/clang" -arch x86_64 -c "$D/cb_slots.s" -o "$D/cb_slots.o" || exit 2
+ "$X/clang" -arch x86_64 -c "$D/swift_door.s" -o "$D/swift_door.o" || exit 2
+-"$X/clang" -arch x86_64 -isysroot "$SDK" $MINF $LDF -O2 -w -DA2X_SLOTS=1 -include "$D/a2x_flavour.h" ${A2X_BUILD_ID:+-DA2X_BUILD_ID="\"$A2X_BUILD_ID\""} ${A2X_SHIP:+-DA2X_SHIP=1 -ffile-prefix-map="$D"=. -Wl,-x} \
++"$X/clang" -arch x86_64 -isysroot "$SDK" $MINF $LDF $profile -O2 -w -DA2X_SLOTS=1 -include "$D/a2x_flavour.h" ${A2X_BUILD_ID:+-DA2X_BUILD_ID="\"$A2X_BUILD_ID\""} ${A2X_SHIP:+-DA2X_SHIP=1 -ffile-prefix-map="$D"=. -Wl,-x} \
+   -Wl,-headerpad,0x2000 -Wl,-no_pie -Wl,-image_base,0x400000000 -Wl,-stack_size,0x3C00000 \
+   -Wl,-segaddr,__ARMRSV,0x100000000 \
+-  -Wl,-sectcreate,__TEXT,__info_plist,"$D/infoplist_reserve.bin" \
++  -Wl,-sectcreate,__TEXT,__info_plist,"$plist" \
+   -o "$O" \
+   "$D/host.c" "$D/unwfix.c" "$D/machofix.c" "$D/a64_all.c" "$D/a64slot.c" "$D/a64_eh.c" "$D/vararg.c" \
+   "$D/host_doors.c" "$D/cb_host.c" "$D/tlv.c" "$D/sig_door.c" "$D/gss_abi.c" "$D/audit_abi.c" "$D/sig_guest.c" "$D/armident.c" "$D/exc_front.c" "$D/spawn_arch.c" "$D/ws_quartz.c" "$D/sl_display.c" "$D/swift_xi.c" "$D/ls_gate.c" "$D/guest_sections.c" "$D/guest_infoplist.c" "$D/cb_slots.o" "$D/swift_door.o" "$D/objc_bridge.c" "$D/swift_vlb.c" "$D/cxx_bridge.cpp" "$D/kreq_auxkc.c" \
+diff --git a/stock27/hosts/mkarchivehost.sh b/stock27/hosts/mkarchivehost.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..4acec3a8f2b7cdeb89ec1fa2234e6d14eaf18cd3
+--- /dev/null
++++ b/stock27/hosts/mkarchivehost.sh
+@@ -0,0 +1,39 @@
++#!/bin/bash
++# Build one Archive Utility host in a staging directory. No installation.
++# Usage: stock27/hosts/mkarchivehost.sh <output hosts directory>
++set -euo pipefail
++out=${1:?output hosts directory}
++root=$(cd "$(dirname "$0")/../.." && pwd)
++app="/System/Library/CoreServices/Applications/Archive Utility.app"
++guest="$app/Contents/MacOS/Archive Utility"
++helper="$app/Contents/XPCServices/AUHelperService.xpc/Contents/MacOS/AUHelperService"
++[[ $(sw_vers -buildVersion) == 26B123 && -x "$helper" ]] || {
++    echo "Expected Archive Utility with AUHelperService on 26B123" >&2
++    exit 1
++}
++codesign --verify --strict "$app"
++work=$(mktemp -d "${TMPDIR:-/tmp}/archive-host.XXXXXXXX")
++trap 'rm -rf "$work"' EXIT
++
++# Use the same raw entitlements key as a2x_one_exec. Keep the guest's sandbox
++# entitlement intact. secinit also needs the app's Info.plist at exec time.
++cc -I"$root/source/interp" "$root/stock27/hosts/a2xentkey.c" -o "$work/key"
++key=$("$work/key" "$guest" | cut -d ' ' -f1)
++[[ "$key" == 2d61164737f3267b ]] || { echo "Unexpected Archive Utility key: $key" >&2; exit 1; }
++"$work/key" -x "$guest" > "$work/ent.plist"
++plutil -lint "$work/ent.plist"
++dest="$out/$key"
++[[ ! -e "$dest" && ! -L "$dest" ]] || { echo "Already exists: $dest" >&2; exit 1; }
++
++# Both table generators write into the source directory. Isolate this build.
++cp -R "$root/source/interp" "$work/"
++cp "$root"/source/translator/xlat{,2}.py "$work/"
++export ARM2X86_SRC="$root/source/translator" A2X_SHIP=1
++host="$work/a2xhost-mac"
++/bin/bash "$work/interp/mkhost-mac3.sh" "$host" --archive-utility
++codesign -f -s - -i .a2xhost-mac --entitlements "$work/ent.plist" "$host"
++codesign --verify --strict "$host"
++mkdir -p "$out"
++mkdir "$dest"
++mv "$host" "$dest/a2xhost-mac"
++echo "Staged $dest/a2xhost-mac"
+diff --git a/tests/native/archive_utility.c b/tests/native/archive_utility.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..e305485a22ca5cc21b9495589864a4bd5b084965
+--- /dev/null
++++ b/tests/native/archive_utility.c
+@@ -0,0 +1,33 @@
++/* Inspect this process's service domain without extracting a document. */
++#include "../../source/interp/archive_xpc.h"
++
++extern void xpc_init_services(void);
++
++static int has_helper(void)
++{
++    char command[80], line[1024];
++    snprintf(command, sizeof command, "/bin/launchctl print pid/%d", getpid());
++    FILE *fp = popen(command, "r");
++    if (!fp) return -1;
++    int found = 0;
++    while (fgets(line, sizeof line, fp)) {
++        if (!strcmp(line + strspn(line, " \t"), "com.apple.archiveutility.auhelperservice\n"))
++            found = 1;
++    }
++    int failed = ferror(fp);
++    return pclose(fp) || failed ? -1 : found;
++}
++
++int main(void)
++{
++    const char *guest = "/System/Library/CoreServices/Applications/Archive Utility.app/Contents/MacOS/Archive Utility";
++    if (!a2x_archive_guest(guest) || a2x_archive_guest(NULL) ||
++        a2x_archive_guest("/Applications/Archive Utility.app/Contents/MacOS/Archive Utility") ||
++        a2x_archive_guest("/usr/bin/true"))
++        return 1;
++    xpc_init_services();
++    if (has_helper() != 0) return 2;
++    if (!a2x_archive_xpc_services() || has_helper() != 1) return 3;
++    puts("AUHelperService registered in the standalone process domain");
++    return 0;
++}
+diff --git a/tests/test_archive_utility.py b/tests/test_archive_utility.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..41fd3230c8382ed4c8046524073de4e3afc3ead5
+--- /dev/null
++++ b/tests/test_archive_utility.py
+@@ -0,0 +1,23 @@
++"""Exercise the Archive Utility bundle registration against the installed system."""
++import pathlib
++import subprocess
++import sys
++import tempfile
++import unittest
++
++
++class ArchiveUtility(unittest.TestCase):
++    def test_helper_registration(self):
++        build = subprocess.check_output(["sw_vers", "-buildVersion"], text=True).strip()
++        if build != "26B123":
++            self.skipTest("the dedicated host targets 26B123")
++        src = pathlib.Path(__file__).parent / "native" / "archive_utility.c"
++        with tempfile.TemporaryDirectory() as tmp:
++            test = pathlib.Path(tmp) / "archive_utility"
++            subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", src, "-o", test], check=True)
++            subprocess.run([test], timeout=15, check=True)
++
++
++def load_tests(loader, tests, pattern):
++    # The Windows packaging suite treats a skipped test as a failure.
++    return tests if sys.platform == "darwin" else unittest.TestSuite()

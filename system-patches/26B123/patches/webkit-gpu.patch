@@ -1,0 +1,13 @@
+diff --git a/source/nvidia/plugin/nvmtl_schedule_policy.h b/source/nvidia/plugin/nvmtl_schedule_policy.h
+index 359a02a5a1276ef474aff50aab4400b685efb0c2..6ccc4a66bd5668e26be06a79d31f8984cd053341 100644
+--- a/source/nvidia/plugin/nvmtl_schedule_policy.h
++++ b/source/nvidia/plugin/nvmtl_schedule_policy.h
+@@ -17,6 +17,8 @@ static inline int nvmtl_schedule_is_chromium_family(const char *process)
+ static inline int nvmtl_schedule_after_mode(const char *setting, const char *process)
+ {
+     if (setting && setting[0] >= '0' && setting[0] <= '3' && !setting[1]) return setting[0] - '0';
++    /* Host Safari scheduling policy. Respect any valid explicit mode first. */
++    if (process && !strcmp(process, "com.apple.WebKit.GPU")) return 1;
+     return nvmtl_schedule_is_chromium_family(process) ? 1 : 3;
+ }
+ #endif

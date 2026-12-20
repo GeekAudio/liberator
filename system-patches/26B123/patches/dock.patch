@@ -1,0 +1,2001 @@
+diff --git a/kit/system/install-system.sh b/kit/system/install-system.sh
+index 4dfa1a9872d7a7b3b98b72085085c104e545e37d..bcde28eed8385fee207b602a6e81a5d7491a56a8 100755
+--- a/kit/system/install-system.sh
++++ b/kit/system/install-system.sh
+@@ -177,6 +177,25 @@ run mkdir -p "$(r /usr/libexec/a2x)"
+ # so TCC sees the app, not the launcher (it carries com.apple.private.responsibility.set-arbitrary).
+ for f in a2xhost-cat a2xpre.dylib a2xresp; do place 755 "$HERE/a2x/$f" "$(r "/usr/libexec/a2x/$f")"; done
+ place 755 "$SIGNED" "$(r /usr/libexec/a2x/a2xhost-mac)"
++# Only this exact service has been tested without the union entitlements.
++# Sign the same interpreter from the kit. Never use the shared empty key.
++install_dock_host() {
++  local guest digest host dir
++  guest=$(r /System/Library/CoreServices/Dock.app/Contents/XPCServices/DockHelper.xpc/Contents/MacOS/DockHelper)
++  [ -f "$guest" ] || return 0
++  digest=$(/usr/bin/shasum -a 256 "$guest" 2>/dev/null | awk '{print $1}') || return 0
++  [ "$digest" = 0019044ee7fe41e21fca7971355fe15e6601a30e1c98e66670eff89fcba5242c ] || return 0
++  for dir in /usr/libexec/a2x/hosts /usr/libexec/a2x/hosts/DockHelper-26B123; do
++    [ ! -L "$(r "$dir")" ] || die "unexpected symbolic link at $dir"
++  done
++  host=$(mktemp "$NM_WORK/dock.XXXXXX") || die "cannot stage DockHelper host"
++  cp "$HERE/a2x/a2xhost-mac.unsigned" "$host" || die "copy DockHelper host"
++  /usr/bin/codesign -f -s - -i .a2xhost-mac "$host" || die "could not sign DockHelper host"
++  /usr/bin/codesign --verify --strict "$host" || die "DockHelper host does not verify"
++  add 755 "$host" /usr/libexec/a2x/hosts/DockHelper-26B123/a2xhost-mac
++  rm -f "$host"
++}
++install_dock_host
+ # The exec hook starts /usr/libexec/a2x/a2xhost for every Apple silicon program. It is the interpreter itself: it runs
+ # xpcproxy without a second exec, so a service keeps the identity launchd gave it, and starts every other program
+ # through a2xhost-mac or a2xhost-cat.
+diff --git a/source/interp/a2xdispatch.c b/source/interp/a2xdispatch.c
+index a61d6c921866a3db032a472781655a554fc5c7e1..62ea1c9522b1334f4e72094ed5b9ac96d24a56a0 100644
+--- a/source/interp/a2xdispatch.c
++++ b/source/interp/a2xdispatch.c
+@@ -64,7 +64,7 @@ static const char *lab_host(const char *ship) {
+ }
+ #endif
+ 
+-#include "ent_key.h"
++#include "dock_route.h"
+ /* Scan the whole file for the needle. memmem is in libSystem, and the guest is mapped read-only
+  * and never executed here, so this cannot run guest code. Returns -1 when the file is unreadable,
+  * which is reported rather than guessed around. */
+@@ -79,15 +79,8 @@ static int guest_is_catalyst(const char *path) {
+     close(fd);
+     if (m == MAP_FAILED) return -1;
+     int hit = memmem(m, len, NEEDLE, sizeof NEEDLE - 1) != 0;
+-    /* A host copy signed with this program's own entitlements, when the installer made one: the kernel rebuilds a
+-       host's whole entitlement list on every start, and the general host carries every program's. */
+     own_host[0] = 0;
+-    { const unsigned char *xml; size_t xl; char key[17];
+-      if (!hit && a2x_ent_blob(m, len, &xml, &xl)) {
+-          a2x_ent_key(xml, xl, key);
+-          snprintf(own_host, sizeof own_host, HOST_DIR "/hosts/%s/a2xhost-mac", key);
+-          if (access(own_host, X_OK) != 0) own_host[0] = 0;
+-      } }
++    if (!hit) a2x_mac_host(own_host, path, m, len);
+     munmap(m, len);
+     return hit;
+ }
+diff --git a/source/interp/a64_ldst.c b/source/interp/a64_ldst.c
+index ecafbb4194755cda4cc5e57a6a6e8c825936be2c..5d2e625b1c23acb725907e3534be08618ce110e9 100644
+--- a/source/interp/a64_ldst.c
++++ b/source/interp/a64_ldst.c
+@@ -1,6 +1,10 @@
+ // a64_ldst.c — Loads and stores: Arm ARM C4.1.88, except the Advanced SIMD structure forms (a64_ldstruct.c).
+ #include "a64_priv.h"
+ 
++#if A2X_SLOTS
++const void *(*a64_table_view)(unsigned long);
++#endif
++
+ /* a load's destination: W-sized loads zero the top half, the signed forms sign-extend to W or X */
+ static void ldwrite(a64 *s, unsigned rt, uint64_t v, unsigned nbytes, int sign, int to64) {
+     if (sign) {
+@@ -83,6 +87,11 @@ int a64_ldst_spec(uint32_t i, struct a64_dec *d) {
+         } else return A64X_NONE;
+         d->sf = (uint8_t)n;
+         d->f = (uint8_t)(V | (is_load << 1) | (sign << 2) | (to64 << 3) | (prfm << 4));
++#if A2X_SLOTS
++        /* ldrsw x16, [x17, x16, lsl #2]. Dock and DockHelper use this to
++           read signed branch offsets in sealed pages on every menu item. */
++        if (i == 0xb8b07a30u && a64_table_view) d->f |= A64_LDST_TABLE;
++#endif
+         return A64X_LDST_REG;
+     }
+     return A64X_NONE;
+@@ -129,6 +138,11 @@ int a64x_ldst_reg(a64 *s, const struct a64_dec *d) {
+         if (is_load) vzw(s, (int)rt, (const void *)(uintptr_t)a, n);
+         else cpyn((void *)(uintptr_t)a, s->v[rt], n);
+     } else if (is_load) {
++#if A2X_SLOTS
++        /* An aligned word fits in one page. Open pages and ordinary data
++           resolve to their live addresses, even at the same load site. */
++        if ((d->f & A64_LDST_TABLE) && !(a & 3)) a = (uintptr_t)a64_table_view(a);
++#endif
+         ldwrite(s, rt, mld(a, n), n, sign, to64);
+     } else {
+         mst(a, trw(rz(s, rt), n == 8), n);
+diff --git a/source/interp/a64_priv.h b/source/interp/a64_priv.h
+index 10233cf6de80bce274d0a1346be597212f05dbb7..e790b39d09ef1d4bff5e7c6684df1c9f2690495b 100644
+--- a/source/interp/a64_priv.h
++++ b/source/interp/a64_priv.h
+@@ -105,6 +105,8 @@ int a64_sha(a64 *s, uint32_t i);       /* the SHA-1 and SHA-256 round instructio
+    The routing is the group's own: a64_spec() (a64i.c) uses the same op0 table as a64_step, and each spec claims
+    only encodings its group would have reached that form for (each spec says why its tests are disjoint from the
+    branches that came before it in the group). */
++/* A64X_LDST_REG only. Use the interpreter to select the mapping at load time. */
++#define A64_LDST_TABLE 64
+ struct a64_dec {
+     uint64_t imm;                       /* immediate, offset, logical mask, or (generic) the instruction word */
+     uint8_t rd, rn, rm, ra;             /* ra doubles as Rt2 / cond / bit / hw / option, per form */
+diff --git a/source/interp/a64i.h b/source/interp/a64i.h
+index 67fe10d10d98b92bbf7f83a561abab7e209209de..9ebbd6cb18ee80a07fee5caecfa755218ca64271 100644
+--- a/source/interp/a64i.h
++++ b/source/interp/a64i.h
+@@ -11,6 +11,11 @@
+ #pragma once
+ #include <stdint.h>
+ 
++#if A2X_SLOTS
++/* Optional view for reads of inline switch tables, set once before guest execution. */
++extern const void *(*a64_table_view)(unsigned long);
++#endif
++
+ typedef struct a64 {
+     uint64_t x[31];                 // x0..x30
+     uint64_t sp;
+diff --git a/source/interp/a64slot.c b/source/interp/a64slot.c
+index 85a7847d88d06aee134f53632687f903ac54933a..2901313335b6c3708f85f21c16d3d01f9a22a5bf 100644
+--- a/source/interp/a64slot.c
++++ b/source/interp/a64slot.c
+@@ -1027,6 +1027,7 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
+     int id = a64_spec(i, &d), sf = d.sf;
+     *fall = 1;
+     ZXD = 0;
++    if (id == A64X_LDST_REG && (d.f & A64_LDST_TABLE)) return K_HELPER;
+     if (OPT & OPT_INPLACE) { int r = emit_inplace(e, m, A, id, &d, i); if (r >= 0) return r; }
+     switch (id) {
+     case A64X_ADR: {
+diff --git a/source/interp/dock_bind.h b/source/interp/dock_bind.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..0f86bdee8dc8070f6be9c122af3cf4748111d45e
+--- /dev/null
++++ b/source/interp/dock_bind.h
+@@ -0,0 +1,39 @@
++#ifndef A2X_DOCK_BIND_H
++#define A2X_DOCK_BIND_H
++
++#include <dlfcn.h>
++#include <stdint.h>
++#include <string.h>
++#include "rf_table.h"
++
++/* mkrftable.py emits unique ASCII names in strcmp order. Use the same
++   end sentinel as the original bridge scan, including on an exact miss. */
++static inline unsigned a2x_dock_rf_index(const char *name) {
++    unsigned lo = 0, hi = A64_RF_TABLE_N;
++    while (lo < hi) {
++        unsigned mid = lo + (hi - lo) / 2;
++        int cmp = strcmp(name, A64_RF_TABLE[mid].sym);
++        if (!cmp) return mid;
++        if (cmp < 0) hi = mid;
++        else lo = mid + 1;
++    }
++    return A64_RF_TABLE_N;
++}
++
++/* Repeated chained binds refer to the same immutable symbol bytes. Only
++   cache a successful flat lookup for this fixup walk. The named-library
++   lookup and the interposition decision still run for each binding. */
++struct a2x_dock_bind {
++    struct { const char *name; void *address; } flat[512];
++};
++static inline void *a2x_dock_flat(struct a2x_dock_bind *b, const char *name) {
++    uintptr_t i = (uintptr_t)name % (sizeof b->flat / sizeof b->flat[0]);
++    if (b->flat[i].name == name) return b->flat[i].address;
++    void *address = dlsym(RTLD_DEFAULT, name);
++    if (address) {
++        b->flat[i].name = name;
++        b->flat[i].address = address;
++    }
++    return address;
++}
++#endif
+diff --git a/source/interp/dock_helper.h b/source/interp/dock_helper.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..3ccdcd104357e4b57806667cda3e3707916facb4
+--- /dev/null
++++ b/source/interp/dock_helper.h
+@@ -0,0 +1,43 @@
++#ifndef A2X_DOCK_HELPER_H
++#define A2X_DOCK_HELPER_H
++
++#include <CommonCrypto/CommonDigest.h>
++#include <stdint.h>
++#include <string.h>
++
++#define A2X_DOCK_HELPER_PATH "/System/Library/CoreServices/Dock.app/Contents/XPCServices/" \
++                             "DockHelper.xpc/Contents/MacOS/DockHelper"
++
++/* The dispatcher sees the complete universal binary, before choosing a
++   host. An empty entitlement list is shared by many unrelated guests.
++   Never use its common key to provision a DockHelper-specific host. */
++static inline int a2x_dock_helper_file_26b123(const char *path, const void *file, size_t size) {
++    static const unsigned char expected[CC_SHA256_DIGEST_LENGTH] = {
++        0x00,0x19,0x04,0x4e,0xe7,0xfe,0x41,0xe2,0x1f,0xca,0x79,0x71,0x35,0x5f,0xe1,0x5e,
++        0x66,0x01,0xa3,0x0e,0x1c,0x98,0xe6,0x66,0x70,0xef,0xf8,0x9f,0xcb,0xa5,0x24,0x2c
++    };
++    if (size != 338560 || !file || !path || strcmp(path, A2X_DOCK_HELPER_PATH)) return 0;
++    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
++    return CC_SHA256(file, (CC_LONG)size, digest) && !memcmp(digest, expected, sizeof digest);
++}
++
++/* Restrict startup optimizations to these two inspected slices.
++   Any new build, additional guest image or different path gets normal startup. */
++static inline int a2x_dock_helper_26b123(const char *path, unsigned images,
++                                         const uint8_t *slice, size_t size) {
++    if (images != 1 || size != 158336 || !slice || !path || strcmp(path, A2X_DOCK_HELPER_PATH)) return 0;
++
++    static const unsigned char arm64e[CC_SHA256_DIGEST_LENGTH] = {
++        0x7e,0xde,0xba,0x80,0x44,0xb6,0x02,0x5e,0x03,0x1d,0x92,0x72,0x66,0x7e,0x89,0x7a,
++        0xc4,0x8e,0xde,0x98,0xd7,0x8a,0x96,0x14,0x7b,0xc2,0x58,0xa8,0x6c,0x69,0xda,0x31
++    };
++    static const unsigned char arm64e_x1[CC_SHA256_DIGEST_LENGTH] = {
++        0x93,0x85,0x28,0x40,0x62,0x44,0x53,0xb9,0x3b,0x20,0x71,0x92,0x2c,0x18,0x4a,0x07,
++        0xb1,0x9e,0x77,0x95,0xe1,0xe5,0x62,0x05,0x6c,0x80,0xcc,0xc0,0xcc,0xfc,0xef,0xae
++    };
++    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
++    if (!CC_SHA256(slice, (CC_LONG)size, digest)) return 0;
++    return !memcmp(digest, arm64e, sizeof digest) || !memcmp(digest, arm64e_x1, sizeof digest);
++}
++
++#endif
+diff --git a/source/interp/dock_metal.h b/source/interp/dock_metal.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..badfbb3faa94528d1c49614472fa0363e0935a55
+--- /dev/null
++++ b/source/interp/dock_metal.h
+@@ -0,0 +1,30 @@
++#ifndef A2X_DOCK_METAL_H
++#define A2X_DOCK_METAL_H
++
++#include <dispatch/dispatch.h>
++#include <dlfcn.h>
++
++extern void *objc_autoreleasePoolPush(void);
++extern void objc_autoreleasePoolPop(void *);
++extern void CFRelease(const void *);
++
++/* The transparent anchor window first enumerates devices synchronously in
++   +[NSCGSWindow createContext:]. That also starts NVMTL's RenderBox setup
++   just as menu tracking needs launchd and WindowServer. Let Metal perform
++   its own one-time registration earlier. Keep AppKit's normal enumeration
++   and device selection, even if this call is still running or returns nil. */
++static inline void a2x_dock_prepare_metal(void *unused) {
++    (void)unused;
++    void *pool = objc_autoreleasePoolPush();
++    void *metal = dlopen("/System/Library/Frameworks/Metal.framework/Versions/A/Metal",
++                         RTLD_LAZY | RTLD_LOCAL | RTLD_NOLOAD);
++    if (metal) {
++        const void *(*copy_devices)(void) = dlsym(metal, "MTLCopyAllDevices");
++        const void *devices = copy_devices ? copy_devices() : NULL;
++        if (devices) CFRelease(devices);
++        dlclose(metal);
++    }
++    objc_autoreleasePoolPop(pool);
++}
++
++#endif
+diff --git a/source/interp/dock_peer.h b/source/interp/dock_peer.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..828b35a7944916701fdbc7a3271112fd5d9f891c
+--- /dev/null
++++ b/source/interp/dock_peer.h
+@@ -0,0 +1,122 @@
++#ifndef A2X_DOCK_PEER_H
++#define A2X_DOCK_PEER_H
++
++#include "dock_metal.h"
++#include <mach/mach.h>
++#include <objc/message.h>
++#include <objc/runtime.h>
++
++/* During SLSNewConnection, SkyLight asks LaunchServices for our bundle
++   identifier. On Intel 26B123 this first acquires the session page with
++   (-1, true), blocking on launchd if xpc_init_services is registering
++   the helper's services. Let LaunchServices open the connection first.
++   No application check-in, SkyLight connection or retained page here. */
++static inline int a2x_dock_prepare_launch_services(void) {
++    void *image = dlopen("/System/Library/Frameworks/CoreServices.framework/Versions/A/"
++                         "Frameworks/LaunchServices.framework/Versions/A/LaunchServices",
++                         RTLD_LAZY | RTLD_LOCAL | RTLD_NOLOAD);
++    if (!image) return 0;
++    const void *(*copy_page)(int, int) = dlsym(image, "_LSSharedMemoryCopyForSessionID");
++    const void *page = copy_page ? copy_page(-1, 1) : NULL;
++    int ready = page != NULL;
++    if (page) CFRelease(page);
++    dlclose(image);
++    return ready;
++}
++
++/* SLSNewConnection creates a remote CAContext while launchd may be busy
++   registering this process's XPC services. On 26B123 QuartzCore caches
++   its default render server port and returns a separate send right per
++   lookup. Mirror CA::Context::connect_remote's release. Do not establish
++   a SkyLight connection on the worker or cache display state here. */
++static inline int a2x_dock_prepare_render_server(void) {
++    void *image = dlopen("/System/Library/Frameworks/QuartzCore.framework/"
++                         "Versions/A/QuartzCore", RTLD_LAZY | RTLD_LOCAL | RTLD_NOLOAD);
++    if (!image) return 0;
++    mach_port_t (*get_port)(const char *) = dlsym(image, "CARenderServerGetServerPort");
++    mach_port_t port = get_port ? get_port(NULL) : MACH_PORT_NULL;
++    int ready = MACH_PORT_VALID(port) && mach_port_deallocate(mach_task_self(), port) == KERN_SUCCESS;
++    dlclose(image);
++    return ready;
++}
++
++/* During application check-in, SkyLight's first SessionGetInfo triggers
++   CoreAnalytics::Client::get(). Its synchronous endpoint lookup queues
++   behind our own XPC service registration on a busy launchd. Let the
++   existing worker open the same connection first. The 26B123 Intel getter
++   returns a borrowed singleton pointer. Leave events and policy to macOS. */
++static inline void *a2x_dock_analytics_client(void) {
++    void *image = dlopen("/System/Library/PrivateFrameworks/CoreAnalytics.framework/"
++                         "Versions/A/CoreAnalytics", RTLD_LAZY | RTLD_LOCAL | RTLD_NOLOAD);
++    if (!image) return NULL;
++    void *(*get_client)(void) = dlsym(image, "_ZN13CoreAnalytics6Client3getEv");
++    void *client = get_client ? get_client() : NULL;
++    dlclose(image);
++    return client;
++}
++
++/* On 26B123 NSMenuTrackingSession's first touch monitor synchronously looks
++   up the BackBoard endpoint. When launchd is spawning SetStoreUpdateService
++   that lookup stalls the menu's main thread. Resolve the existing framework's
++   dispatch_once singleton after XPC registration. AppKit still owns the
++   monitor, its context IDs and its lifetime. Never load an extra image. */
++static inline id a2x_dock_menu_service(void) {
++    Class cls = objc_lookUpClass("BKSTouchDeliveryObservationService");
++    if (!cls) return nil;
++    SEL shared = sel_registerName("sharedInstance");
++    Method method = class_getClassMethod(cls, shared);
++    if (!method || method_getNumberOfArguments(method) != 2) return nil;
++    const char *types = method_getTypeEncoding(method);
++    if (!types || types[0] != '@') return nil;
++    return ((id (*)(id, SEL))objc_msgSend)((id)cls, shared);
++}
++
++/* The first menu text cell asks CoreText for the system font while
++   launchd is starting SetStoreUpdateService. Resolve the font registry
++   after our other service lookups, without creating AppKit objects or
++   selecting the font the menu will use. */
++static inline int a2x_dock_prepare_menu_font(void) {
++    void *image = dlopen("/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText",
++                         RTLD_LAZY | RTLD_LOCAL | RTLD_NOLOAD);
++    if (!image) return 0;
++    const void *(*create)(unsigned, double, const void *) =
++        dlsym(image, "CTFontCreateUIFontForLanguage");
++    const unsigned system_font = 2; /* kCTFontUIFontSystem */
++    const void *font = create ? create(system_font, 0, NULL) : NULL;
++    int ready = font != NULL;
++    if (font) CFRelease(font);
++    dlclose(image);
++    return ready;
++}
++
++/* On 26B123, activating DockHelper's first listener synchronously registers
++   the process's XPC services with launchd. Calling xpc_init_services alone
++   just moves the stall to libxpc's dyld callback when AppKit loads App Intents
++   and Writing Tools. WritingToolsUI brings in both App Intents images. Load
++   the same dependency after device enumeration, then let libxpc register the
++   resulting set while the main thread is still launching NSApplication.
++   Leave the listener, subsequent image callbacks and fallback to libxpc. */
++static inline void a2x_dock_prepare_peer(void *context) {
++    void *pool = objc_autoreleasePoolPush();
++    a2x_dock_prepare_launch_services();
++    a2x_dock_analytics_client();
++    a2x_dock_prepare_render_server();
++    objc_autoreleasePoolPop(pool);
++
++    a2x_dock_prepare_metal(context);
++    void (*init_services)(void) = dlsym(RTLD_DEFAULT, "xpc_init_services");
++    if (!init_services) return;
++
++    pool = objc_autoreleasePoolPush();
++    void *tools = dlopen("/System/Library/PrivateFrameworks/WritingToolsUI.framework/"
++                         "Versions/A/WritingToolsUI", RTLD_LAZY | RTLD_LOCAL);
++    if (tools) {
++        init_services();
++        dlclose(tools);
++        a2x_dock_menu_service();
++        a2x_dock_prepare_menu_font();
++    }
++    objc_autoreleasePoolPop(pool);
++}
++
++#endif
+diff --git a/source/interp/dock_route.h b/source/interp/dock_route.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..e0a00df2216998d17d6203ea78f3c6566253bb8d
+--- /dev/null
++++ b/source/interp/dock_route.h
+@@ -0,0 +1,30 @@
++#ifndef A2X_DOCK_ROUTE_H
++#define A2X_DOCK_ROUTE_H
++
++#include "dock_helper.h"
++#include "a2x_setid.h"
++#include "ent_key.h"
++#include <unistd.h>
++
++/* Both launchers must choose the host before exec. The kernel processes
++   the entire signature before the interpreter can run any guest code.
++   Keep the normal per-key host first. Never install an empty-key host on
++   behalf of DockHelper as that key is shared with unrelated programs. */
++static inline void a2x_mac_host(char out[96], const char *guest, const void *file, size_t size) {
++    const unsigned char *xml;
++    size_t len;
++    char key[17];
++    out[0] = 0;
++    if (!a2x_ent_blob(file, size, &xml, &len)) return;
++    a2x_ent_key(xml, len, key);
++    snprintf(out, 96, "/usr/libexec/a2x/hosts/%s/a2xhost-mac", key);
++    if (access(out, X_OK) == 0) return;
++    out[0] = 0;
++    if (len || !a2x_dock_helper_file_26b123(guest, file, size)) return;
++
++    static const char dock[] = "/usr/libexec/a2x/hosts/DockHelper-26B123/a2xhost-mac";
++    char resolved[PATH_MAX];
++    if (a2x_setid_trusted_path(dock, resolved) && !strcmp(dock, resolved) && access(dock, X_OK) == 0)
++        strlcpy(out, dock, 96);
++}
++#endif
+diff --git a/source/interp/dock_tables.h b/source/interp/dock_tables.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..aa40f5a05342032d0e1c03f74a7411c18520c45f
+--- /dev/null
++++ b/source/interp/dock_tables.h
+@@ -0,0 +1,13 @@
++#ifndef A2X_DOCK_TABLES_H
++#define A2X_DOCK_TABLES_H
++
++#include <string.h>
++
++/* Enable before the first decode. The shared host also runs unrelated guests. */
++static inline int a2x_dock_tables(const char *guest) {
++    return !strcmp(guest, "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock") ||
++           !strcmp(guest, "/System/Library/CoreServices/Dock.app/Contents/XPCServices/"
++                          "DockHelper.xpc/Contents/MacOS/DockHelper");
++}
++
++#endif
+diff --git a/source/interp/dock_xpc.h b/source/interp/dock_xpc.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..c767939a99cdff5f0913668a4b1a423c2357dc02
+--- /dev/null
++++ b/source/interp/dock_xpc.h
+@@ -0,0 +1,31 @@
++#ifndef A2X_DOCK_XPC_H
++#define A2X_DOCK_XPC_H
++
++#include <dlfcn.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++/* On 26B123 the PID domain originates at the interpreter, even with CFProcessPath
++   set to Dock. CopyMenu succeeds, but lookup of com.apple.dock.helper returns
++   ESRCH and the tile stays pressed. Register the enclosing bundle with libxpc
++   before Dock creates its connection. launchd still owns the service lifetime. */
++#define A2X_DOCK_BUNDLE "/System/Library/CoreServices/Dock.app"
++static inline void a2x_dock_xpc_services(const char *guest)
++{
++    if (strcmp(guest, A2X_DOCK_BUNDLE "/Contents/MacOS/Dock") != 0)
++        return;
++    if (access(A2X_DOCK_BUNDLE "/Contents/XPCServices/DockHelper.xpc", F_OK) != 0)
++        return;
++
++    void (*add_bundle)(const char *, uint64_t) = dlsym(RTLD_DEFAULT, "xpc_add_bundle");
++    if (!add_bundle) {
++        fputs("[host] cannot register Dock's XPC services: xpc_add_bundle unavailable\n", stderr);
++        return;
++    }
++    add_bundle(A2X_DOCK_BUNDLE, 0);
++}
++#undef A2X_DOCK_BUNDLE
++
++#endif
+diff --git a/source/interp/host.c b/source/interp/host.c
+index dcddeb69033b3ff7cf8ac27dd426b6f63b38ee1d..4bf2a87593f5dc17ac947a3abdc76f7c34d8ff1b 100644
+--- a/source/interp/host.c
++++ b/source/interp/host.c
+@@ -38,7 +38,11 @@ extern char ***_NSGetArgv(void);
+       instead, and we interpret the file beside us. */
+ #define A2X_GUEST_EXT ".a2x64"
+ #include "a64i.h"
++#include "dock_tables.h"
++#include "dock_helper.h"
++#include "dock_peer.h"
+ #include "rf_table.h"
++#include "dock_bind.h"
+ #include <objc/runtime.h>
+ #include <signal.h>
+ #include <sys/ucontext.h>
+@@ -637,6 +641,7 @@ static uint64_t guest_lookup(const char *name) {
+       separately so one line of the log answers "did a class pointer stay NULL". */
+ #define MISSING_MAX 32
+ struct ctx {
++    struct a2x_dock_bind *dock;
+     uint64_t text;              /* the image's __TEXT vmaddr — the slide is zero, we map where it asks */
+     unsigned long nrebase, nbind, nmissing;
+     const char *first_missing;
+@@ -836,8 +841,10 @@ static void apply(const struct a64_fixup *f, void *vc) {
+             return;
+         }
+     }
+-    for (unsigned k = 0; k < A64_RF_TABLE_N; k++) {
+-        if (strcmp(A64_RF_TABLE[k].sym, f->symbol)) continue;
++    unsigned k = 0;
++    if (c->dock) k = a2x_dock_rf_index(f->symbol);
++    else while (k < A64_RF_TABLE_N && strcmp(A64_RF_TABLE[k].sym, f->symbol)) ++k;
++    if (k < A64_RF_TABLE_N) {
+         /* A route exists for when the function is native. Where this system has no native copy and the program
+            brings its own (for example a framework inside the app that exists only as arm64 code), the program's
+            own definition is the one to call; the route would stop with "native function not found". */
+@@ -898,7 +905,7 @@ static void apply(const struct a64_fixup *f, void *vc) {
+     if (!a && nm && f->lib_ordinal >= 1 && f->lib_ordinal <= 252) {
+         void *t = a2x_twolevel_sym(c, f->lib_ordinal, nm);
+         if (t) {
+-            void *flat = dlsym(RTLD_DEFAULT, nm);
++            void *flat = c->dock ? a2x_dock_flat(c->dock, nm) : dlsym(RTLD_DEFAULT, nm);
+             Dl_info di;
+             if (flat && flat != t && dladdr(flat, &di) && di.dli_fname && a2x_flat_is_deliberate(di.dli_fname)) t = flat;
+             else if (flat && flat != t) {
+@@ -3512,7 +3519,7 @@ static void a2x_seal_code(unsigned first) {
+     }
+ }
+ 
+-static int finish_images(unsigned first, uint64_t text, int trace) {
++static int finish_images(unsigned first, uint64_t text, int trace, int dock_helper) {
+     /* new guest code: every decode cache starts a new epoch (fixups below rewrite bytes of these images) */
+     { extern unsigned a64_code_gen; __atomic_add_fetch(&a64_code_gen, 1, __ATOMIC_RELEASE); }
+     /* ── 3. fixups for every image, now that all exports are known ── */
+@@ -3522,7 +3529,9 @@ static int finish_images(unsigned first, uint64_t text, int trace) {
+     for (unsigned i = first; i < g_nimg; i++) {
+         stage(ST_FIXUPS, (int)i, 0, g_img[i].path);
+         cx.cur = i; memset(cx.dlh, 0, sizeof cx.dlh); memset(cx.dlh_done, 0, sizeof cx.dlh_done);
++        if (dock_helper && i == 0) cx.dock = calloc(1, sizeof *cx.dock);
+         int rc = a64_walk_fixups_slide(g_img[i].file, g_img[i].flen, g_img[i].slide, apply, &cx);
++        if (cx.dock) { free(cx.dock); cx.dock = NULL; }
+         if (rc && rc != -2) {       /* -2 is a classic image with LC_DYLD_INFO instead of chained fixups */
+             fprintf(stderr, "[host] fixups failed for %s rc=%d\n", g_img[i].path, rc);
+             return 5;
+@@ -3850,7 +3859,7 @@ int a2x_late_guest_load(const char *path) {
+     free(g_fnew); g_fnew = 0;
+     install_fault_handler();
+     fprintf(stderr, "[host] late guest image %s (images %u..%u)\n", use, n0, g_nimg - 1);
+-    rc = finish_images(n0, g_img[0].text_vmaddr, trace);
++    rc = finish_images(n0, g_img[0].text_vmaddr, trace, 0);
+     if (rc) { fprintf(stderr, "[host] late load of %s: registration failed (rc %d)\n", use, rc); goto out; }
+     a2x_seal_code(n0);
+     run_static_inits(n0, g_hargc, g_hargv, g_henvp, trace);
+@@ -5316,6 +5325,7 @@ static void a2x_adopt_signature(const char *guest) {
+ 
+ #include <mach/mach.h>
+ #include <servers/bootstrap.h>
++#include "dock_xpc.h"
+ extern void *xpc_pipe_create_from_port(mach_port_t port, uint64_t flags);
+ /* LIBXPC TAKES ITS ROLE FROM THE MAIN EXECUTABLE'S SECTIONS, and the main executable is this host.
+       _libxpc_initializer runs getsectbyname("__TEXT", "__launchd" / "__xpcproxy" / "__launchctl") before a line
+@@ -5497,7 +5507,7 @@ static void a2x_guest_env(const char *guest) {
+     fclose(f);
+ }
+ 
+-#include "ent_key.h"
++#include "dock_route.h"
+ static int a2x_one_exec(int *argcp, char ***argvp) {
+     char **argv = *argvp;
+     char self[4096]; uint32_t sz = sizeof self;
+@@ -5513,15 +5523,8 @@ static int a2x_one_exec(int *argcp, char ***argvp) {
+     void *m = mmap(0, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0); close(fd);
+     if (m == MAP_FAILED) { fprintf(stderr, "a2xhost: cannot map the guest %s\n", guest); _exit(3); }
+     cat = memmem(m, (size_t)st.st_size, "/System/iOSSupport", 18) != 0;
+-    /* A host copy signed with this program's own entitlements, when the installer made one: the kernel rebuilds a
+-       host's whole entitlement list on every start, and the general host carries every program's. */
+-    char own[96]; own[0] = 0;
+-    { const unsigned char *xml; size_t xl; char key[17];
+-      if (!cat && a2x_ent_blob(m, (size_t)st.st_size, &xml, &xl)) {
+-          a2x_ent_key(xml, xl, key);
+-          snprintf(own, sizeof own, "/usr/libexec/a2x/hosts/%s/a2xhost-mac", key);
+-          if (access(own, X_OK) != 0) own[0] = 0;
+-      } }
++    char own[96] = {0};
++    if (!cat) a2x_mac_host(own, guest, m, (size_t)st.st_size);
+     munmap(m, (size_t)st.st_size);
+     if (setenv("CFProcessPath", guest, 1) != 0 || setenv("A2X_GUEST", guest, 1) != 0) {
+         fprintf(stderr, "a2xhost: setenv failed: %s\n", strerror(errno)); _exit(4);
+@@ -5682,6 +5685,9 @@ int main(int argc, char **argv, char **envp) {
+     }
+     a2x_report_to_file(gpath, argc, argv);
+     a2x_guest_env(gpath);   /* every entry (launcher, CLI, bundle, route) has its guest path here */
++#if A2X_SLOTS
++    if (a2x_dock_tables(gpath)) a64_table_view = a2x_code_view;
++#endif
+     { extern void a2x_wl_arm(void); a2x_wl_arm(); }   /* scan results from the older Wi-Fi driver family */
+     { extern void a2x_dnil_arm(void); a2x_dnil_arm(); } /* a nil Data from translated code, read by native Swift */
+     /* a guest under the standalone host had getprogname() = "a2xhost-mac": +[AOSUtilities isDaemon] read 0 in
+@@ -5768,7 +5774,10 @@ int main(int argc, char **argv, char **envp) {
+     /* The guest libc++ is loaded after everything else: initializers run last-loaded first, and its locale and
+        iostream state must exist before any other image's initializer touches a stream. libc++abi and libunwind stay native
+        (the exception runtime, and layout-identical), which is why its re-exports are not guest definitions. */
+-    if (want_libcxx && map_guest_libcxx(&next_slide, trace)) return 3;
++    /* Both 26B123 DockHelper slices use native libc++. None of their 277 imports
++       needs its guest ABI, and only the guest library itself adds an initializer. */
++    const bool dock_helper = a2x_dock_helper_26b123(gpath, g_nimg, g_img[0].file, g_img[0].flen);
++    if (want_libcxx && !dock_helper && map_guest_libcxx(&next_slide, trace)) return 3;
+ 
+     /* the function-start list is searched by every callback argument, so sort it once */
+     if (ndlfail)
+@@ -5792,7 +5801,7 @@ int main(int argc, char **argv, char **envp) {
+                 g_fstart_dropped, FSTARTS_MAX, (unsigned long)g_nfstart + g_fstart_dropped);
+     if (trace) fprintf(stderr, "[host] %u guest function start(s)\n", g_nfstart);
+ 
+-    { int frc = finish_images(0, text, trace); if (frc) return frc; }
++    { int frc = finish_images(0, text, trace, dock_helper); if (frc) return frc; }
+     a2x_seal_code(0);
+     /* After the program is mapped and its code pages have their second view: the drawing helper loads libraries
+        and opens the graphics device, and their memory must not land in a range the steps above still claim. */
+@@ -5836,6 +5845,7 @@ int main(int argc, char **argv, char **envp) {
+           interpreter's own memmove. Dependencies first, the program last. ARM2X86_NO_INITS=1 turns it off. */
+     a2x_secinit_as_guest(trace);  /* r14u: Apple's secinit as the guest, after the images, before any guest code */
+     xpc_role_from_guest(trace);   /* before any guest code, initialisers included */
++    a2x_dock_xpc_services(gpath);
+     run_static_inits(0, gargc, gargv, envp, trace);
+ 
+     late_install_hooks();
+@@ -5843,6 +5853,11 @@ int main(int argc, char **argv, char **envp) {
+     if (trace) fprintf(stderr, "[host] entry 0x%llx\n", (unsigned long long)(text + entryoff));
+     stage(ST_GUEST, 0, 0, gpath);
+     install_fault_handler();
++    /* Start only after guest setup and initializers, while AppKit still has
++       application registration and the XPC listener handshake ahead of it. */
++    if (dock_helper)
++        dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
++                         NULL, a2x_dock_prepare_peer);
+     int r = __arm2x86_interp_run(text + entryoff, xs, vs);
+     if (r) { fprintf(stderr, "[host] the program did not complete (reason %d above)\n", r); return 7; }
+     if (trace) fprintf(stderr, "[host] main returned %ld\n", (long)xs[0]);
+diff --git a/source/interp/objc_bridge.c b/source/interp/objc_bridge.c
+index 9bfc429223f2c9fd33cd58d1c80a1c3ef34f14da..99261f9f3cae2fddf2d8f5ef4288999efbd0922b 100644
+--- a/source/interp/objc_bridge.c
++++ b/source/interp/objc_bridge.c
+@@ -2102,6 +2102,12 @@ static void a2x_bv_put(unsigned long imp, const char *ty) {
+     const char *t = skip_type(ty);
+     if (!t) return;
+     struct a2x_bv_e e; memset(&e, 0, sizeof e); e.imp = imp;
++    /* DockHelper's popupWithMenu:... receives a FloatRect by value. NSInvocation
++       packs two floats per XMM register. The arm64 entry reads s0..s3, so the
++       raw register copy gave it {left, right, 0, 0}. Keep the HFAREG plan even
++       though no argument is wider than 16 bytes. */
++    int dock_popup = !strcmp(ty, "v84@0:8@16q24{FloatRect=ffff}32B48q52B60B64@68@?76") &&
++                     !strcmp(getprogname(), "DockHelper");
+     int idx = 0, gi = 2, fi = 0, mem = 0;
+     for (;;) {
+         while (*t >= '0' && *t <= '9') t++;
+@@ -2134,9 +2140,13 @@ static void a2x_bv_put(unsigned long imp, const char *ty) {
+         else if (strchr("cislqCISLQB@#:*^", c)) { a->k = A2X_BV_INT; gi++; }
+         else return;
+         if (gi > 8 || fi > 8) return;
++        /* The only remaining arguments in this signature are the container
++           and reply pointers. recover_guest_call copies both to the guest
++           stack from native stack words 2 and 3. Do not overwrite x8/x9. */
++        if (dock_popup && gi == 8) break;
+         t = nx;
+     }
+-    if (!mem) return;
++    if (!mem && !dock_popup) return;
+     if (a2x_bv_n >= A2X_BV_N / 2) {
+         static int said; if (!said) { said = 1; fprintf(stderr, "objc_bridge: by-value table full (%u), later IMPs keep the old entry mapping\n", a2x_bv_n); }
+         return;
+diff --git a/source/nvidia/plugin/NVMTLDevice.m b/source/nvidia/plugin/NVMTLDevice.m
+index bf1d7b944f32136153d27c6bd10061cd63a1c63e..5a6c2fe48bf92adfc540bf6734193df772639372 100644
+--- a/source/nvidia/plugin/NVMTLDevice.m
++++ b/source/nvidia/plugin/NVMTLDevice.m
+@@ -29,6 +29,7 @@
+ #include "nvmtl_avail.h"
+ #include "nvmtl_sample_positions.h"
+ #include "nvmtl_log_failure.h"
++#import "nvmtl_dock_air.h"
+ #include "nvmtl_failed_air.h"
+ #include "nvmtl_env_knobs.h"
+ #include "nvmtl_shared_wc.h"
+@@ -962,6 +963,8 @@ static id nvmtl_refuse_before_init(id obj)
+     (void)CFBridgingRetain(obj);
+     return nil;
+ }
++static void nvmtl_dock_prepare_frame(void);
++
+ - (instancetype)initWithAcceleratorPort:(mach_port_t)port {
+     nvlog("-[NVMTLDevice initWithAcceleratorPort:%u] in %s", port, getprogname());
+     {   /* this driver is built for macOS 27 only (the 1401 line keeps its own 15/26 check): on any other macOS, or
+@@ -993,6 +996,7 @@ static id nvmtl_refuse_before_init(id obj)
+     nvmtl_gl_caps_enable();
+     if (nvmtl_vk_vendor() == 0x1002 || nvmtl_vk_vendor() == 0x8086) nvmtl_nmxvt_register();
+     if (nvmtl_vk_vendor() == 0x10de) {   /* NVDEC/NVENC are NVIDIA engines reached through NVRM */
++        nvmtl_dock_prepare_frame();
+         nvmtl_nvdec_register();
+         nvmtl_nvenc_register();
+         nvmtl_nvdec_hevc_register();
+@@ -2248,6 +2252,14 @@ static void nvmtl_pipeline_key_log(id f, const char *stage, const void *pipe)
+     if (![f isKindOfClass:[NVMTLFunction class]]) return;
+     NVMTLFunction *fn = f; static char kKey;
+     if (objc_getAssociatedObject(fn, &kKey)) return;
++#if NVMTL_RELEASE
++    // nvlog_line drops normal keys in release. Avoid hashing entire AIR
++    // modules solely to format them. Preserve opt-in logs and the syslog
++    // failure filter for the two free-form fields in the message.
++    if (atomic_load_explicit(&nvmtl_dock_air_enabled, memory_order_relaxed) &&
++        !nvmtl_process_env_on() && !nvmtl_log_failure(fn->_fname.UTF8String) &&
++        !nvmtl_log_failure(fn->_specName.UTF8String)) return;
++#endif
+     objc_setAssociatedObject(fn, &kKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+     const uint32_t x = nvmtl_function_spv_fnv(fn);
+     char air[17] = "-";
+@@ -3419,6 +3431,7 @@ static void nvmtl_binding_fields(MTLStructType *st, NSUInteger base, NSUInteger
+ #import "NVMTL4ML.m"
+ #import "NVMTLVendorCompiler.m"
+ #include "nvmtl_vk.c"
++#import "NVMTLDock.m"
+ #include "nvmtl_vk_tile.c"
+ #import "NVMTLTile.m"
+ #import "NVMTLSass.m"
+diff --git a/source/nvidia/plugin/NVMTLDock.m b/source/nvidia/plugin/NVMTLDock.m
+new file mode 100644
+index 0000000000000000000000000000000000000000..fc10478cb961b7574d73cd7e146d453809d31827
+--- /dev/null
++++ b/source/nvidia/plugin/NVMTLDock.m
+@@ -0,0 +1,39 @@
++#import "nvmtl_dock_air.h"
++
++// Included after nvmtl_vk.c. RenderBox first loads its library and creates
++// the descriptor heap on the thread that must finish the first menu frame.
++// Both depend on a working device, but neither needs the menu or its shaders.
++static void nvmtl_dock_prepare_resources(void *context)
++{
++    (void)context;
++    @autoreleasepool {
++        // Join the same dispatch_once as the library loader, including the
++        // full translator cache tag. Never publish a provisional tag.
++        if (!nvmtl_xlate_ready()) return;
++
++        // The dummy image clear in ensure_descriptors_locked submits to
++        // g_queue. Exclude normal submits as well as descriptor creation.
++        // If either is busy, leave initialization to the first consumer.
++        if (pthread_mutex_trylock(&g_desc_lock) != 0) return;
++        if (pthread_mutex_trylock(&nvmtl_submit_mutex) == 0) {
++            if (g_state == 1) (void)ensure_descriptors_locked();
++            pthread_mutex_unlock(&nvmtl_submit_mutex);
++        }
++        pthread_mutex_unlock(&g_desc_lock);
++    }
++}
++
++static void nvmtl_dock_prepare_frame(void)
++{
++    const char *name = getprogname();
++    if (!name || strcmp(name, "DockHelper") != 0) return;
++
++    char path[PROC_PIDPATHINFO_SIZE];
++    if (proc_pidpath(getpid(), path, sizeof path) <= 0 ||
++        strcmp(path, "/System/Library/CoreServices/Dock.app/Contents/XPCServices/"
++                     "DockHelper.xpc/Contents/MacOS/DockHelper") != 0) return;
++
++    atomic_store_explicit(&nvmtl_dock_air_enabled, true, memory_order_relaxed);
++    dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
++                     NULL, nvmtl_dock_prepare_resources);
++}
+diff --git a/source/nvidia/plugin/NVMTLLibraryLoad.m b/source/nvidia/plugin/NVMTLLibraryLoad.m
+index 5c6f4b790a85603cebb679717787dcc046cb7dc1..fccf8a1bbc2e094e025b372e60cc60613763fe07 100644
+--- a/source/nvidia/plugin/NVMTLLibraryLoad.m
++++ b/source/nvidia/plugin/NVMTLLibraryLoad.m
+@@ -574,13 +574,9 @@ static NSString *nvmtl_spvcache_path(NSData *air, NSString *stage) {
+ @implementation NVMTLAirDigest
+ @end
+ static const void *NVMTL_AIRDIGEST_KEY = &NVMTL_AIRDIGEST_KEY;
+-static const void *NVMTL_AIRTEXT_KEY = &NVMTL_AIRTEXT_KEY;
++#import "nvmtl_dock_air.h"
+ // Marks text nvmtl_air_to_text made; it is never edited, so state can be kept on it.
+ static const void *NVMTL_AIRTG_KEY = &NVMTL_AIRTG_KEY;
+-static NSString *nvmtl_air_text_made(NSString *s) {
+-    if (s.length >= 4096) objc_setAssociatedObject(s, NVMTL_AIRTEXT_KEY, @YES, OBJC_ASSOCIATION_RETAIN);
+-    return s;
+-}
+ // newFunctionWithName scanned the whole module twice on every call for these two markers (megabytes of text, each
+ // time a VideoToolbox transfer made its function). The answer is kept on the text once.
+ static const void *NVMTL_AIRFLAGS_KEY = &NVMTL_AIRFLAGS_KEY;
+@@ -590,8 +586,11 @@ uint32_t nvmtl_air_text_flags(NSString *ll) {
+     NSNumber *have = keep ? objc_getAssociatedObject(ll, NVMTL_AIRFLAGS_KEY) : nil;
+     if (have) return have.unsignedIntValue;
+     uint32_t f = NVMTL_AIRF_KNOWN;
+-    if ([ll rangeOfString:@"@air.dyld_lib_table"].location != NSNotFound) f |= NVMTL_AIRF_DYLD_TABLE;
+-    if ([ll rangeOfString:@"!\"air.intersection_function_table\""].location != NSNotFound) f |= NVMTL_AIRF_ISECT_TABLE;
++    unsigned absent = nvmtl_dock_air_exclusions(ll);
++    if (!(absent & NVMTL_DOCK_NO_DYLD) && [ll rangeOfString:@"@air.dyld_lib_table"].location != NSNotFound)
++        f |= NVMTL_AIRF_DYLD_TABLE;
++    if (!(absent & NVMTL_DOCK_NO_TABLE) && [ll rangeOfString:@"!\"air.intersection_function_table\""].location != NSNotFound)
++        f |= NVMTL_AIRF_ISECT_TABLE;
+     if (keep) objc_setAssociatedObject(ll, NVMTL_AIRFLAGS_KEY, @(f), OBJC_ASSOCIATION_RETAIN);
+     return f;
+ }
+@@ -2266,6 +2265,11 @@ static uint32_t nvmtl_gl_uniform_index(id function)
+     NSString *expected = [fn->_stage isEqualToString:@"vertex"] ? @"vs_uniform_buffer"
+         : [fn->_stage isEqualToString:@"fragment"] ? @"fs_uniform_buffer" : nil;
+     if (!expected) return UINT32_MAX;
++    if (nvmtl_dock_air_exclusions(fn->_air) & NVMTL_DOCK_NO_UNIFORM) {
++        @synchronized (fn) {
++            if (!fn->_airNames) return UINT32_MAX;
++        }
++    }
+     NSDictionary *names = nvmtl_air_names(fn);
+     uint32_t found = UINT32_MAX;
+     for (NSString *key in names[@"args"]) {
+@@ -2947,7 +2951,7 @@ static NVMTLFunction *nvmtl_link_dylibs(NVMTLFunction *fn, NSArray *dylibs, NSEr
+ // actually reads the table; the metadata stays as a second form so a module that does carry it still matches.
+ BOOL nvmtl_air_reads_function_table(NSString *air)
+ {
+-    if (!air.length) return NO;
++    if (!air.length || (nvmtl_dock_air_exclusions(air) & NVMTL_DOCK_NO_TABLE)) return NO;
+     static NSArray<NSString *> *forms;
+     static dispatch_once_t once;
+     dispatch_once(&once, ^{
+@@ -3105,7 +3109,8 @@ id<MTLFunction> nvmtl_link_stage(id<MTLFunction> kIn, MTLLinkedFunctions *lfIn,
+     id<MTLFunction> k = kIn;
+     if (![(id)k isKindOfClass:[NVMTLFunction class]]) return k;
+     NVMTLFunction *fn = (NVMTLFunction *)k;
+-    if (fn->_air.length && (dylibs.count || [fn->_air rangeOfString:@"@air.dyld_lib_table"].location != NSNotFound)) {
++    if (fn->_air.length && (dylibs.count || (!(nvmtl_dock_air_exclusions(fn->_air) & NVMTL_DOCK_NO_DYLD)
++        && [fn->_air rangeOfString:@"@air.dyld_lib_table"].location != NSNotFound))) {
+         NSError *de = nil; NVMTLFunction *df = nvmtl_link_dylibs(fn, dylibs, &de);
+         if (!df) { if (err) *err = de; return nil; }
+         fn = df;
+diff --git a/source/nvidia/plugin/nvmtl_dock_air.h b/source/nvidia/plugin/nvmtl_dock_air.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..f9e18b86f2a3b701172c21c155d6c4493d4c5e28
+--- /dev/null
++++ b/source/nvidia/plugin/nvmtl_dock_air.h
+@@ -0,0 +1,53 @@
++#ifndef NVMTL_DOCK_AIR_H
++#define NVMTL_DOCK_AIR_H
++
++#import <Foundation/Foundation.h>
++#import <objc/runtime.h>
++#include <stdatomic.h>
++#include <string.h>
++
++static atomic_bool nvmtl_dock_air_enabled;
++static const void *NVMTL_AIRTEXT_KEY = &NVMTL_AIRTEXT_KEY;
++
++// Only the loader marks large AIR strings that will never be edited.
++static NSString *nvmtl_air_text_made(NSString *s) {
++    if (s.length >= 4096) objc_setAssociatedObject(s, NVMTL_AIRTEXT_KEY, @YES, OBJC_ASSOCIATION_RETAIN);
++    return s;
++}
++
++enum {
++    NVMTL_DOCK_NO_DYLD = 1,
++    NVMTL_DOCK_NO_TABLE = 2,
++    NVMTL_DOCK_NO_UNIFORM = 4
++};
++
++// RenderBox asks several consumers about the same module on the first frame.
++// Cache only exclusions. A possible match still goes through the original
++// parser. Keep the byte ranges bounded even if the text contains a NUL.
++static unsigned nvmtl_dock_air_exclusions(NSString *air)
++{
++    static char key;
++    if (!atomic_load_explicit(&nvmtl_dock_air_enabled, memory_order_relaxed) ||
++        air.length < 4096 || !objc_getAssociatedObject(air, NVMTL_AIRTEXT_KEY)) return 0;
++    NSNumber *cached = objc_getAssociatedObject(air, &key);
++    if (cached) return cached.unsignedIntValue;
++
++    NSData *data = [air dataUsingEncoding:NSUTF8StringEncoding];
++    // For non-ASCII or unencodable text keep Foundation's comparison semantics.
++    NSUInteger n = data.length;
++    if (n != air.length) return 0;
++    const void *p = data.bytes;
++    unsigned absent = 0;
++    if (!memmem(p, n, "@air.dyld_lib_table", sizeof("@air.dyld_lib_table") - 1))
++        absent |= NVMTL_DOCK_NO_DYLD;
++    // Metal 4 also has air.intersect.intersection_function_buffer.
++    if (!memmem(p, n, "_function_table", sizeof("_function_table") - 1) &&
++        !memmem(p, n, "_function_buffer", sizeof("_function_buffer") - 1))
++        absent |= NVMTL_DOCK_NO_TABLE;
++    if (!memmem(p, n, "_uniform_buffer", sizeof("_uniform_buffer") - 1))
++        absent |= NVMTL_DOCK_NO_UNIFORM;
++    objc_setAssociatedObject(air, &key, @(absent), OBJC_ASSOCIATION_RETAIN);
++    return absent;
++}
++
++#endif
+diff --git a/source/nvidia/plugin/nvmtl_vk.c b/source/nvidia/plugin/nvmtl_vk.c
+index 55b30e010d15031d0c6542e7b32d9c663f1fe3ba..626e5f6386e8cfc03565851f28d25bde43f7f627 100644
+--- a/source/nvidia/plugin/nvmtl_vk.c
++++ b/source/nvidia/plugin/nvmtl_vk.c
+@@ -3612,7 +3612,8 @@ static uint32_t nvmtl_bl_hash(const void *p) { uint64_t x = (uint64_t)(uintptr_t
+ static int nvmtl_bl_find_locked(const void *v) { uint32_t h = nvmtl_bl_hash(v); while (g_bl_key[h]) { if (g_bl_key[h] == v) return (int)h; h = (h + 1) & (NVMTL_BL_CAP - 1); } return -1; }
+ uint32_t nvmtl_bl_slot(void *view)
+ {
+-    if (!view || !g_heapSet) return 0;
++    // Metal permits binding textures before a pipeline. On a miss, nvmtl_vk_bindless_put initializes the heap.
++    if (!view) return 0;
+     pthread_mutex_lock(&g_bl_lock);
+     if (!g_bl_key) { g_bl_key = (void **)calloc(NVMTL_BL_CAP, sizeof *g_bl_key); g_bl_val = (uint32_t *)calloc(NVMTL_BL_CAP, sizeof *g_bl_val);
+         if (!g_bl_key || !g_bl_val) { free(g_bl_key); free(g_bl_val); g_bl_key = NULL; g_bl_val = NULL; pthread_mutex_unlock(&g_bl_lock); return 0; } }
+@@ -5160,12 +5161,19 @@ static NSData *nvmtl_address_shader_g0(const void *data, size_t len, uint32_t fl
+ }
+ static NSData *nvmtl_address_shader(const void *data, size_t len) {
+     uint32_t info[4];
+-    NSData *d = nvmtl_address_shader_g(data, len, 0, info);
++    // Render pipelines always use the safe module when a physical access
++    // relies on an alignment promise. align_guard::guard reports the same
++    // accesses in both modes and returns the original bytes if none need
++    // clamping. Request the final module once, without changing compute
++    // variants, the cache key format or the opt-out for the guard.
++    const int direct_safe = atomic_load_explicit(&nvmtl_dock_air_enabled, memory_order_relaxed) &&
++                            nvmtl_xlate_ready() && xlate_lower_ex && nvmtl_align_guard_on();
++    NSData *d = nvmtl_address_shader_g(data, len, direct_safe ? 1u : 0u, info);
+     if (d && (info[0] || info[2])) {
+         const unsigned long long k = atomic_fetch_add(&g_ag_render_safe, 1) + 1;
+         if (!(k & (k - 1))) nvlog("align guard: %llu render module(s) built SAFE - %u access(es) rested on a promised %u-byte alignment (bindings %#x%s)",
+                                   k, info[3], info[1], info[0], info[2] ? ", untraceable" : "");
+-        d = nvmtl_address_shader_g(data, len, 1, NULL);
++        if (!direct_safe) d = nvmtl_address_shader_g(data, len, 1, NULL);
+     }
+     return d;
+ }
+diff --git a/source/nvidia/translator/translator/src/linked_functions.rs b/source/nvidia/translator/translator/src/linked_functions.rs
+index 218f6ec3abe9c700d27ba6f7c5432d249a823dcb..319d5f3643a196d404bc593bff0d9be71165d543 100644
+--- a/source/nvidia/translator/translator/src/linked_functions.rs
++++ b/source/nvidia/translator/translator/src/linked_functions.rs
+@@ -570,6 +570,12 @@ pub fn specialize_visible_function_references(
+         )?;
+         append_dependency_module(&mut output, &rewritten);
+     }
++    // Unresolved stubs still need rewriting above. With no supplied function
++    // in use, the inliner cannot match a call argument. Avoid parsing the
++    // entire module again on RenderBox's first pipeline for each fragment.
++    if used.is_empty() {
++        return Ok(output);
++    }
+     let direct_functions = used
+         .into_iter()
+         .map(llvm_global)
+@@ -637,9 +643,15 @@ fn rewrite_visible_reference_stubs<'a>(
+         {
+             continue;
+         }
+-        let mut line = line.to_string();
+-        for (stub, target) in &replacements {
+-            line = line.replace(stub, target);
++        // Each stub is a global. Copy ordinary instructions directly and
++        // preserve the original replacement order on lines that use globals.
++        let mut line = std::borrow::Cow::Borrowed(line);
++        if line.as_bytes().contains(&b'@') {
++            for (stub, target) in &replacements {
++                if line.contains(stub) {
++                    line = std::borrow::Cow::Owned(line.replace(stub, target));
++                }
++            }
+         }
+         output.push_str(&line);
+         output.push('\n');
+@@ -654,6 +666,9 @@ fn air_visible_function_references(
+     let mut references = Vec::new();
+     let mut stubs = HashMap::<String, String>::default();
+     for line in module.lines() {
++        if !line.as_bytes().contains(&b'"') {
++            continue;
++        }
+         let Some(marker) = line.find(MARKER) else {
+             continue;
+         };
+@@ -2519,6 +2534,31 @@ fn split_top_level(text: &str, delimiter: char) -> Vec<&str> {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn unresolved_references_are_rewritten_even_without_a_direct_callee() {
++        let entry = r#"define void @main() {
++  call void @use(ptr @stub, ptr @stub, ptr @other)
++  ret void
++}
++!air.visible_function_references = !{!0, !1}
++!0 = !{!"air.visible_function_reference", ptr @stub, !"leaf"}
++!1 = !{!"air.visible_function_reference", ptr @other, !"root"}
++"#;
++        let linked = specialize_visible_function_references(entry, &Default::default()).unwrap();
++        assert_eq!(
++            linked,
++            "define void @main() {\n  call void @use(ptr @leaf.MTL_UNRESOLVED_VISIBLE_FN, \
++             ptr @leaf.MTL_UNRESOLVED_VISIBLE_FN, ptr @root.MTL_UNRESOLVED_VISIBLE_FN)\n  ret void\n}\n"
++        );
++    }
++
++    #[test]
++    fn malformed_visible_reference_still_reports_the_missing_stub() {
++        let bad = r#"!0 = !{!"air.visible_function_reference", ptr null, !"leaf"}"#;
++        let error = visible_function_reference_symbols(bad).unwrap_err();
++        assert!(error.contains("no stub global"));
++    }
++
+     #[test]
+     fn direct_visible_references_close_the_authored_dependency_graph() {
+         let entry = r#"define void @main() {
+diff --git a/tests/native/dock_bind.c b/tests/native/dock_bind.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..304637fc1d125dbf8d4e639261dd3500f186d3ed
+--- /dev/null
++++ b/tests/native/dock_bind.c
+@@ -0,0 +1,132 @@
++#include <assert.h>
++#include <dlfcn.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++
++/* Replace only the helper's dlsym call. This gives the test deterministic
++   success, miss/retry, bucket collision, and per-instance cases. */
++void *bindcheck_dlsym(void *handle, const char *name);
++#define dlsym bindcheck_dlsym
++#include "dock_bind.h"
++#undef dlsym
++
++struct resolver_state {
++    unsigned calls;
++    int retry_ready;
++};
++
++static struct resolver_state resolver;
++static int success_value, retry_value, collision_a_value, collision_b_value, instance_value;
++
++void *bindcheck_dlsym(void *handle, const char *name)
++{
++    assert(handle == RTLD_DEFAULT);
++    assert(name != NULL);
++    ++resolver.calls;
++    if (!strcmp(name, "bindcheck_success")) return &success_value;
++    if (!strcmp(name, "bindcheck_retry")) return resolver.retry_ready ? &retry_value : NULL;
++    if (!strcmp(name, "bindcheck_collision_a")) return &collision_a_value;
++    if (!strcmp(name, "bindcheck_collision_b")) return &collision_b_value;
++    if (!strcmp(name, "bindcheck_instance")) return &instance_value;
++    return NULL;
++}
++
++static void check_rf_table(void)
++{
++    _Static_assert(sizeof A64_RF_TABLE / sizeof A64_RF_TABLE[0] == A64_RF_TABLE_N,
++                   "rf-table count must match its array");
++
++    for (unsigned i = 0; i < A64_RF_TABLE_N; ++i) {
++        assert(A64_RF_TABLE[i].sym != NULL);
++        assert(A64_RF_TABLE[i].fn != NULL);
++        if (i) assert(strcmp(A64_RF_TABLE[i - 1].sym, A64_RF_TABLE[i].sym) < 0);
++        assert(a2x_dock_rf_index(A64_RF_TABLE[i].sym) == i);
++    }
++
++    const char before[] = "\x01";
++    const char after[] = "\x7f";
++    assert(strcmp(before, A64_RF_TABLE[0].sym) < 0);
++    assert(strcmp(after, A64_RF_TABLE[A64_RF_TABLE_N - 1].sym) > 0);
++    assert(a2x_dock_rf_index("") == A64_RF_TABLE_N);
++    assert(a2x_dock_rf_index(before) == A64_RF_TABLE_N);
++    assert(a2x_dock_rf_index(after) == A64_RF_TABLE_N);
++
++    /* Every open interval has a deterministic absent name: append a control
++       byte to the left entry. RF names are printable ASCII, so this sorts
++       after left and before right, including when left is a prefix of right. */
++    char gap[1024];
++    for (unsigned i = 1; i < A64_RF_TABLE_N; ++i) {
++        const char *left = A64_RF_TABLE[i - 1].sym;
++        const char *right = A64_RF_TABLE[i].sym;
++        size_t n = strlen(left);
++        assert(n + 2 <= sizeof gap);
++        memcpy(gap, left, n);
++        gap[n] = '\x01';
++        gap[n + 1] = '\0';
++        assert(strcmp(left, gap) < 0);
++        assert(strcmp(gap, right) < 0);
++        assert(a2x_dock_rf_index(gap) == A64_RF_TABLE_N);
++    }
++}
++
++static void check_flat_success_and_retry(void)
++{
++    struct a2x_dock_bind b = {0};
++    resolver = (struct resolver_state){0};
++    assert(a2x_dock_flat(&b, "bindcheck_success") == &success_value);
++    assert(resolver.calls == 1);
++    assert(a2x_dock_flat(&b, "bindcheck_success") == &success_value);
++    assert(resolver.calls == 1); /* successful flat lookups are cached */
++
++    struct a2x_dock_bind retry = {0};
++    resolver = (struct resolver_state){0};
++    assert(a2x_dock_flat(&retry, "bindcheck_retry") == NULL);
++    assert(resolver.calls == 1);
++    resolver.retry_ready = 1;
++    assert(a2x_dock_flat(&retry, "bindcheck_retry") == &retry_value);
++    assert(resolver.calls == 2); /* a miss did not occupy the cache */
++    assert(a2x_dock_flat(&retry, "bindcheck_retry") == &retry_value);
++    assert(resolver.calls == 2);
++}
++
++static void check_collision_and_instance_isolation(void)
++{
++    char names[2][512] = { "bindcheck_collision_a", "bindcheck_collision_b" };
++    assert((uintptr_t)names[0] % 512u == (uintptr_t)names[1] % 512u);
++
++    struct a2x_dock_bind collision = {0};
++    resolver = (struct resolver_state){0};
++    assert(a2x_dock_flat(&collision, names[0]) == &collision_a_value);
++    assert(a2x_dock_flat(&collision, names[1]) == &collision_b_value);
++    assert(resolver.calls == 2);
++    assert(a2x_dock_flat(&collision, names[1]) == &collision_b_value);
++    assert(resolver.calls == 2);
++    assert(a2x_dock_flat(&collision, names[0]) == &collision_a_value);
++    assert(resolver.calls == 3); /* collision evicted, never returned stale data */
++    assert(a2x_dock_flat(&collision, names[0]) == &collision_a_value);
++    assert(resolver.calls == 3);
++    assert(a2x_dock_flat(&collision, names[1]) == &collision_b_value);
++    assert(resolver.calls == 4);
++
++    struct a2x_dock_bind first = {0}, second = {0};
++    resolver = (struct resolver_state){0};
++    static const char instance_name[] = "bindcheck_instance";
++    assert(a2x_dock_flat(&first, instance_name) == &instance_value);
++    assert(resolver.calls == 1);
++    assert(a2x_dock_flat(&second, instance_name) == &instance_value);
++    assert(resolver.calls == 2); /* each bind walk has its own flat cache */
++    assert(a2x_dock_flat(&first, instance_name) == &instance_value);
++    assert(a2x_dock_flat(&second, instance_name) == &instance_value);
++    assert(resolver.calls == 2);
++}
++
++int main(void)
++{
++    check_rf_table();
++    check_flat_success_and_retry();
++    check_collision_and_instance_isolation();
++    printf("PASS dock bind: %u sorted RF names, all hits and interval/boundary misses, flat cache cases\n",
++           A64_RF_TABLE_N);
++    return 0;
++}
+diff --git a/tests/native/dock_dispatch.c b/tests/native/dock_dispatch.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..6c5755d3e815fe6faf325a263aca020eaf3ea627
+--- /dev/null
++++ b/tests/native/dock_dispatch.c
+@@ -0,0 +1,50 @@
++/* Run the real guest scan against the system binary. Vary only the host
++   installation probes. Never launch the guest or write under /usr. */
++#include <assert.h>
++#include "../../source/interp/a2x_flavour.h"
++#include "../../source/interp/a2x_setid.h"
++
++static const char dedicated[] = "/usr/libexec/a2x/hosts/DockHelper-26B123/a2xhost-mac";
++static const char common[] = "/usr/libexec/a2x/hosts/cbf29ce484222325/a2xhost-mac";
++static int installed, trusted, redirected, common_installed;
++
++static int probe_path(const char *path, char out[PATH_MAX]) {
++    assert(!strcmp(path, dedicated));
++    strlcpy(out, redirected ? common : path, PATH_MAX);
++    return trusted;
++}
++
++static int probe_access(const char *path, int mode) {
++    assert(mode == X_OK);
++    if (!strcmp(path, common)) return common_installed ? 0 : -1;
++    assert(!strcmp(path, dedicated));
++    return installed ? 0 : -1;
++}
++
++#define main dispatcher_main
++#define access probe_access
++#define a2x_setid_trusted_path probe_path
++#include "../../source/interp/a2xdispatch.c"
++#undef a2x_setid_trusted_path
++#undef access
++#undef main
++
++static void expect_host(const char *expected) {
++    assert(guest_is_catalyst(A2X_DOCK_HELPER_PATH) == 0);
++    assert(!strcmp(own_host, expected));
++}
++
++int main(void) {
++    expect_host("");
++    installed = 1;
++    expect_host("");
++    trusted = redirected = 1;
++    expect_host("");
++    redirected = 0;
++    expect_host(dedicated);
++    common_installed = 1;
++    expect_host(common);
++    installed = common_installed = 0;
++    expect_host("");
++    puts("PASS optional DockHelper host selection and fallback");
++}
+diff --git a/tests/native/dock_frame.m b/tests/native/dock_frame.m
+new file mode 100644
+index 0000000000000000000000000000000000000000..852e0695c04383994b1b23484495b51b30fab89b
+--- /dev/null
++++ b/tests/native/dock_frame.m
+@@ -0,0 +1,132 @@
++// Build on macOS with clang -fobjc-arc -O2 dock_frame.m -framework Foundation.
++// This test exercises the scheduling and locking rules without touching a GPU
++// or launching the system service.
++#import <Foundation/Foundation.h>
++#include <assert.h>
++#include <dispatch/dispatch.h>
++#include <errno.h>
++#include <libproc.h>
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++static const char *test_name, *path;
++static int submitted, ready, attempts, g_state;
++static pthread_mutex_t g_desc_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_mutex_t nvmtl_submit_mutex = PTHREAD_MUTEX_INITIALIZER;
++
++static int nvmtl_xlate_ready(void) { return ready; }
++static int ensure_descriptors_locked(void)
++{
++    assert(pthread_mutex_trylock(&g_desc_lock) == EBUSY);
++    assert(pthread_mutex_trylock(&nvmtl_submit_mutex) == EBUSY);
++    attempts++;
++    return 0;
++}
++
++static int test_path(pid_t pid, char *out, size_t capacity)
++{
++    assert(pid == getpid());
++    if (!path) return -1;
++    size_t len = strlcpy(out, path, capacity);
++    assert(len < capacity);
++    return (int)len;
++}
++
++static void test_schedule(dispatch_queue_t queue, void *context, dispatch_function_t work)
++{
++    assert(queue && !context);
++    submitted++;
++    work(context);
++}
++
++#define getprogname() test_name
++#define proc_pidpath test_path
++#define dispatch_async_f test_schedule
++#include "../../source/nvidia/plugin/NVMTLDock.m"
++#undef getprogname
++#undef proc_pidpath
++#undef dispatch_async_f
++
++static void unlocked(pthread_mutex_t *lock)
++{
++    assert(pthread_mutex_trylock(lock) == 0);
++    assert(pthread_mutex_unlock(lock) == 0);
++}
++
++static void test_air(NSString *text)
++{
++    const unsigned all = NVMTL_DOCK_NO_TABLE | NVMTL_DOCK_NO_DYLD | NVMTL_DOCK_NO_UNIFORM;
++    assert(nvmtl_dock_air_exclusions(text) == all);
++    assert(!nvmtl_dock_air_exclusions(nil));
++    assert(!nvmtl_dock_air_exclusions(nvmtl_air_text_made(@"small")));
++    assert(!nvmtl_dock_air_exclusions([text mutableCopy]));
++    assert(!nvmtl_dock_air_exclusions(nvmtl_air_text_made([text stringByAppendingString:@"菜单"])));
++
++    NSString *afterNul = [text stringByAppendingFormat:@"%C", (unichar)0];
++    for (NSString *marker in @[@"@air.get_function_pointer_visible_function_table",
++            @"@air.get_size_visible_function_table", @"@air.is_null_visible_function_table",
++            @"@air.get_null_intersection_function_table", @"@air.set_buffer_intersection_function_table",
++            @"@air.set_intersection_function_table", @"!\"air.visible_function_table\"",
++            @"!\"air.intersection_function_table\"", @"air.intersect.intersection_function_buffer"]) {
++        NSString *s = nvmtl_air_text_made([afterNul stringByAppendingString:marker]);
++        assert(nvmtl_dock_air_exclusions(s) == (all & ~NVMTL_DOCK_NO_TABLE));
++    }
++    for (NSString *name in @[@"vs_uniform_buffer", @"fs_uniform_buffer"]) {
++        NSString *s = nvmtl_air_text_made([name stringByAppendingString:text]);
++        assert(nvmtl_dock_air_exclusions(s) == (all & ~NVMTL_DOCK_NO_UNIFORM));
++    }
++    NSString *dyld = nvmtl_air_text_made([afterNul stringByAppendingString:@"@air.dyld_lib_table"]);
++    dispatch_apply(32, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^(size_t i) {
++        (void)i;
++        assert(nvmtl_dock_air_exclusions(dyld) == (all & ~NVMTL_DOCK_NO_DYLD));
++    });
++}
++
++static void run(void)
++{
++    const char *helper = "/System/Library/CoreServices/Dock.app/Contents/XPCServices/"
++                         "DockHelper.xpc/Contents/MacOS/DockHelper";
++    ready = g_state = 1;
++    path = helper;
++    nvmtl_dock_prepare_frame();
++    test_name = "Dock";
++    nvmtl_dock_prepare_frame();
++    test_name = "DockHelper";
++    path = NULL;
++    nvmtl_dock_prepare_frame();
++    path = "/tmp/DockHelper";
++    nvmtl_dock_prepare_frame();
++    assert(submitted == 0 && attempts == 0);
++    NSString *text = nvmtl_air_text_made([@"" stringByPaddingToLength:4096 withString:@"x" startingAtIndex:0]);
++    assert(!nvmtl_dock_air_exclusions(text));
++
++    path = helper;
++    ready = 0;
++    nvmtl_dock_prepare_frame();
++    ready = 1;
++    g_state = -1;
++    nvmtl_dock_prepare_frame();
++    g_state = 1;
++    assert(pthread_mutex_lock(&g_desc_lock) == 0);
++    nvmtl_dock_prepare_frame();
++    assert(pthread_mutex_unlock(&g_desc_lock) == 0);
++    assert(pthread_mutex_lock(&nvmtl_submit_mutex) == 0);
++    nvmtl_dock_prepare_frame();
++    assert(pthread_mutex_unlock(&nvmtl_submit_mutex) == 0);
++    assert(submitted == 4 && attempts == 0);
++    nvmtl_dock_prepare_frame();
++    assert(submitted == 5 && attempts == 1);
++    test_air(text);
++    unlocked(&g_desc_lock);
++    unlocked(&nvmtl_submit_mutex);
++    puts("DockHelper frame preparation passed");
++}
++
++int main(void)
++{
++    @autoreleasepool { run(); }
++    return 0;
++}
+diff --git a/tests/native/dock_helper_libcxx.c b/tests/native/dock_helper_libcxx.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..49ba1a4e83450ed10d5fcd01640123e07b1c531b
+--- /dev/null
++++ b/tests/native/dock_helper_libcxx.c
+@@ -0,0 +1,59 @@
++/* On macOS 27.2 build 26B123, from the repository root
++   cc -Wall -Wextra -Werror tests/native/dock_helper_libcxx.c -o dock_helper_test
++   ./dock_helper_test
++
++   Read the two fat entries without starting the XPC service. */
++#include "../../source/interp/dock_helper.h"
++#include <assert.h>
++#include <libkern/OSByteOrder.h>
++#include <mach-o/fat.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++static const char helper[] = "/System/Library/CoreServices/Dock.app/Contents/"
++                             "XPCServices/DockHelper.xpc/Contents/MacOS/DockHelper";
++
++int main(void) {
++    FILE *f = fopen(helper, "rb");
++    assert(f);
++    assert(!fseek(f, 0, SEEK_END));
++    long len = ftell(f);
++    assert(len > 0);
++    rewind(f);
++    uint8_t *file = malloc(len);
++    assert(file && fread(file, 1, len, f) == (size_t)len);
++    assert(a2x_dock_helper_file_26b123(helper, file, len));
++    assert(!a2x_dock_helper_file_26b123("/tmp/DockHelper", file, len));
++    assert(!a2x_dock_helper_file_26b123(NULL, file, len));
++    assert(!a2x_dock_helper_file_26b123(helper, NULL, len));
++    assert(!a2x_dock_helper_file_26b123(helper, file, len - 1));
++    file[len - 1] ^= 1;
++    assert(!a2x_dock_helper_file_26b123(helper, file, len));
++    free(file);
++    rewind(f);
++    struct fat_header h;
++    struct fat_arch a[2];
++    assert(fread(&h, sizeof h, 1, f) == 1);
++    assert(OSSwapBigToHostInt32(h.magic) == FAT_MAGIC);
++    assert(OSSwapBigToHostInt32(h.nfat_arch) == 2);
++    assert(fread(a, sizeof *a, 2, f) == 2);
++    for (int i = 0; i < 2; i++) {
++        size_t n = OSSwapBigToHostInt32(a[i].size);
++        assert(n == 158336);
++        uint8_t *bytes = malloc(n);
++        assert(bytes && fseek(f, OSSwapBigToHostInt32(a[i].offset), SEEK_SET) == 0);
++        assert(fread(bytes, 1, n, f) == n);
++        assert(a2x_dock_helper_26b123(helper, 1, bytes, n));
++        assert(!a2x_dock_helper_26b123(helper, 2, bytes, n));
++        assert(!a2x_dock_helper_26b123(NULL, 1, bytes, n));
++        assert(!a2x_dock_helper_26b123("/Applications/DockHelper", 1, bytes, n));
++        assert(!a2x_dock_helper_26b123(helper, 1, bytes, n - 1));
++        assert(!a2x_dock_helper_26b123(helper, 1, NULL, n));
++        bytes[n - 1] ^= 1;
++        assert(!a2x_dock_helper_26b123(helper, 1, bytes, n));
++        free(bytes);
++    }
++    fclose(f);
++    puts("PASS DockHelper startup eligibility for both slices and all fallback cases");
++    return 0;
++}
+diff --git a/tests/native/dock_install.sh b/tests/native/dock_install.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..103e53809343cfd83bed7075d171a871fc5f4877
+--- /dev/null
++++ b/tests/native/dock_install.sh
+@@ -0,0 +1,34 @@
++#!/bin/bash
++# Exercise only the kit's DockHelper staging function, with a disposable
++# signing fixture and a recording stand-in for the installer's add().
++set -euo pipefail
++NM_WORK=$1
++HERE="$NM_WORK/kit"
++mkdir -p "$HERE/a2x"
++cp "$NM_WORK/dispatch" "$HERE/a2x/a2xhost-mac.unsigned"
++sed -n '/^install_dock_host() {/,/^}/p' ../../kit/system/install-system.sh >"$NM_WORK/stage"
++source "$NM_WORK/stage"
++die() { echo "$*" >&2; exit 1; }
++r() {
++    case "$1" in
++        /System/Library/CoreServices/Dock.app/Contents/XPCServices/DockHelper.xpc/Contents/MacOS/DockHelper)
++            echo "$guest_file" ;;
++        *) echo "$NM_WORK$1" ;;
++    esac
++}
++add() {
++    [[ "$1" == 755 && "$3" == /usr/libexec/a2x/hosts/DockHelper-26B123/a2xhost-mac ]] || die "bad destination"
++    cp "$2" "$NM_WORK/staged"
++}
++guest_file="$NM_WORK/absent"
++install_dock_host
++[[ ! -e "$NM_WORK/staged" ]]
++guest_file="$NM_WORK/dispatch"
++install_dock_host
++[[ ! -e "$NM_WORK/staged" ]]
++guest_file=/System/Library/CoreServices/Dock.app/Contents/XPCServices/DockHelper.xpc/Contents/MacOS/DockHelper
++install_dock_host
++/usr/bin/codesign --verify --strict "$NM_WORK/staged"
++/usr/bin/codesign -d --entitlements - --xml "$NM_WORK/staged" >"$NM_WORK/entitlements"
++[[ ! -s "$NM_WORK/entitlements" ]]
++echo "PASS DockHelper staging, exact match and empty entitlements"
+diff --git a/tests/native/dock_lowering.m b/tests/native/dock_lowering.m
+new file mode 100644
+index 0000000000000000000000000000000000000000..9cbe62976fd30ef6a04d5517d1a1c3a7e86049fb
+--- /dev/null
++++ b/tests/native/dock_lowering.m
+@@ -0,0 +1,74 @@
++// Optional Intel NVMTL regression. Run with the RenderBox library from
++// 26B123 and the plugin's own translator. No menu or system service needed.
++// Set NVMTL_DOCK_TRANSLATOR to the path of libnvmtl_translate.dylib
++// when running test_dock.sh to include these checks.
++#import <Foundation/Foundation.h>
++#import <Metal/Metal.h>
++#include <assert.h>
++#include <dlfcn.h>
++#include <objc/runtime.h>
++
++typedef int (*lower_fn)(const uint8_t *, size_t, uint32_t, uint8_t **, size_t *,
++                        uint32_t *, char *, size_t);
++typedef void (*release_fn)(uint8_t *, size_t);
++
++static NSData *lower(lower_fn convert, release_fn dispose, NSData *module,
++                     uint32_t flags, uint32_t report[4]) {
++    uint8_t *out = NULL;
++    size_t size = 0;
++    char error[512] = {0};
++    int rc = convert(module.bytes, module.length, flags, &out, &size, report, error, sizeof error);
++    if (rc) return nil;
++    assert(out && size);
++    NSData *result = [NSData dataWithBytes:out length:size];
++    dispose(out, size);
++    return result;
++}
++
++int main(int argc, char **argv) {
++    @autoreleasepool {
++        assert(argc == 2);
++        void *translator = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
++        assert(translator);
++        lower_fn convert = dlsym(translator, "nvmtl_lower_buffer_addresses_ex");
++        release_fn dispose = dlsym(translator, "nvmtl_translate_free");
++        assert(convert && dispose);
++        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
++        NSURL *url = [NSURL fileURLWithPath:@"/System/Library/PrivateFrameworks/"
++                      "RenderBox.framework/Resources/default.metallib"];
++        id<MTLLibrary> library = [device newLibraryWithURL:url error:NULL];
++        Class cls = NSClassFromString(@"NVMTLFunction");
++        assert(library && cls);
++        Ivar spv = class_getInstanceVariable(cls, "_spirv");
++        assert(spv);
++        unsigned guarded = 0, unchanged = 0, refused = 0;
++        for (NSString *name in library.functionNames) @autoreleasepool {
++            id<MTLFunction> f = [library newFunctionWithName:name];
++            if (!f || (f.functionType != MTLFunctionTypeVertex &&
++                       f.functionType != MTLFunctionTypeFragment)) continue;
++            assert([f isKindOfClass:cls]);
++            NSData *module = object_getIvar(f, spv);
++            if (!module.length) continue; // Still needs specialization or linking.
++            for (unsigned table = 0; table <= 2; table += 2) {
++                uint32_t normal[4] = {0}, safe[4] = {0};
++                NSData *first = lower(convert, dispose, module, table, normal);
++                NSData *direct = lower(convert, dispose, module, table | 1, safe);
++                assert((first == nil) == (direct == nil));
++                if (!first) { refused++; continue; }
++                assert(!memcmp(normal, safe, sizeof normal));
++                if (normal[0] || normal[2]) {
++                    // The old render path discarded first and requested the safe variant.
++                    guarded++;
++                } else {
++                    assert([first isEqualToData:direct]);
++                    unchanged++;
++                }
++            }
++        }
++        assert(guarded && unchanged);
++        printf("PASS RenderBox lowering: %u guarded, %u unchanged, %u refused in both modes\n",
++               guarded, unchanged, refused);
++        dlclose(translator);
++    }
++    return 0;
++}
+diff --git a/tests/native/dock_metal.m b/tests/native/dock_metal.m
+new file mode 100644
+index 0000000000000000000000000000000000000000..1d445d06ba5f542163190e5cec6a7d276eb272e0
+--- /dev/null
++++ b/tests/native/dock_metal.m
+@@ -0,0 +1,45 @@
++// Cold enumeration, both finished before the consumer and racing it.
++// Each invocation runs in a fresh process. No Dock, window or event injection.
++#import <Foundation/Foundation.h>
++#import <Metal/Metal.h>
++#include <assert.h>
++#include <objc/runtime.h>
++#include "../../source/interp/dock_metal.h"
++
++int main(int argc, char **argv) {
++    @autoreleasepool {
++        assert(argc == 2);
++        BOOL race = strcmp(argv[1], "race") == 0;
++        assert(race || strcmp(argv[1], "first") == 0);
++        dispatch_group_t group = dispatch_group_create();
++        dispatch_group_async_f(group, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
++                               NULL, a2x_dock_prepare_metal);
++        dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC);
++        if (!race) assert(dispatch_group_wait(group, deadline) == 0);
++        Class prepared = objc_lookUpClass("NVMTLDevice");
++        NSArray<id<MTLDevice>> *devices = MTLCopyAllDevices();
++        assert(dispatch_group_wait(group, deadline) == 0);
++        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
++        if (!device) {
++            puts("SKIP Metal unavailable");
++            return 0;
++        }
++        if (!race && objc_lookUpClass("NVMTLDevice")) assert(prepared);
++        assert([devices containsObject:device] && [MTLCopyAllDevices() containsObject:device]);
++
++        id<MTLBuffer> buffer = [device newBufferWithLength:4096 options:MTLResourceStorageModeShared];
++        id<MTLCommandQueue> queue = [device newCommandQueue];
++        id<MTLCommandBuffer> command = [queue commandBuffer];
++        id<MTLBlitCommandEncoder> encoder = [command blitCommandEncoder];
++        assert(buffer.contents && encoder);
++        [encoder fillBuffer:buffer range:NSMakeRange(0, buffer.length) value:0x5a];
++        [encoder endEncoding];
++        [command commit];
++        [command waitUntilCompleted];
++        assert(command.status == MTLCommandBufferStatusCompleted);
++        const uint8_t *bytes = buffer.contents;
++        for (NSUInteger i = 0; i < buffer.length; ++i) assert(bytes[i] == 0x5a);
++        printf("PASS DockHelper Metal %s, %s\n", argv[1], device.name.UTF8String);
++    }
++    return 0;
++}
+diff --git a/tests/native/dock_peer.m b/tests/native/dock_peer.m
+new file mode 100644
+index 0000000000000000000000000000000000000000..8f0acad8069a8d665f5daa98875da437cd414ecd
+--- /dev/null
++++ b/tests/native/dock_peer.m
+@@ -0,0 +1,88 @@
++// Compare the caller's launchd service stubs in fresh processes. No UI or Dock.
++#import <AppKit/AppKit.h>
++#include <assert.h>
++#include <objc/runtime.h>
++#include "../../source/interp/dock_peer.h"
++
++extern void xpc_init_services(void);
++
++static void check_render_server(void) {
++    mach_port_t (*get_port)(const char *) = dlsym(RTLD_DEFAULT, "CARenderServerGetServerPort");
++    assert(get_port);
++    mach_port_t port = get_port(NULL);
++    assert(MACH_PORT_VALID(port));
++    mach_port_urefs_t before, after;
++    assert(mach_port_get_refs(mach_task_self(), port, MACH_PORT_RIGHT_SEND, &before) == KERN_SUCCESS);
++    for (int i = 0; i < 8; ++i) assert(a2x_dock_prepare_render_server());
++    dispatch_apply(16, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
++        (void)i;
++        assert(a2x_dock_prepare_render_server());
++    });
++    assert(mach_port_get_refs(mach_task_self(), port, MACH_PORT_RIGHT_SEND, &after) == KERN_SUCCESS);
++    assert(before == after);
++    assert(mach_port_deallocate(mach_task_self(), port) == KERN_SUCCESS);
++}
++
++static void main_registration(void) {
++    void *image = dlopen("/System/Library/PrivateFrameworks/WritingToolsUI.framework/"
++                         "Versions/A/WritingToolsUI", RTLD_LAZY | RTLD_LOCAL);
++    assert(image);
++    xpc_init_services();
++    dlclose(image);
++}
++
++int main(int argc, char **argv) {
++    @autoreleasepool {
++        assert(argc == 2);
++        __block id worker_service = nil;
++        __block void *worker_client = NULL;
++        void *main_client = NULL;
++        if (!strcmp(argv[1], "normal")) {
++            a2x_dock_prepare_metal(NULL);
++            main_registration();
++        } else {
++            BOOL race = !strcmp(argv[1], "race");
++            assert(race || !strcmp(argv[1], "early"));
++            dispatch_group_t group = dispatch_group_create();
++            dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
++                @autoreleasepool {
++                    a2x_dock_prepare_peer(NULL);
++                    worker_client = a2x_dock_analytics_client();
++                    worker_service = a2x_dock_menu_service();
++                }
++            });
++            if (race) {
++                assert(a2x_dock_prepare_launch_services());
++                assert(a2x_dock_prepare_render_server());
++                main_client = a2x_dock_analytics_client();
++                main_registration();
++                assert(a2x_dock_menu_service());
++            }
++            assert(!dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC)));
++            assert(worker_service && worker_client);
++            if (race) assert(main_client == worker_client);
++        }
++        // The session page remains owned by LaunchServices. Callers may
++        // acquire and release it again while a worker does the same.
++        dispatch_apply(8, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
++            (void)i;
++            assert(a2x_dock_prepare_launch_services());
++        });
++        check_render_server();
++        assert(a2x_dock_prepare_menu_font());
++        NSFont *font = [NSFont systemFontOfSize:0];
++        assert(font && font.pointSize > 0);
++        main_client = a2x_dock_analytics_client();
++        assert(main_client && (!worker_client || worker_client == main_client));
++        Class cls = NSClassFromString(@"BKSTouchDeliveryObservationService");
++        id service = ((id (*)(id, SEL))objc_msgSend)(cls, sel_registerName("sharedInstance"));
++        assert(service && (!worker_service || worker_service == service));
++        assert(objc_lookUpClass("WTWritingToolsViewController"));
++        assert(objc_lookUpClass("LNProcessInstanceRegistryClient"));
++        assert(objc_lookUpClass("_AppIntentsAppKitBridgeLoader"));
++
++        char command[80];
++        snprintf(command, sizeof command, "/bin/launchctl print pid/%d", getpid());
++        return system(command) != 0;
++    }
++}
+diff --git a/tests/native/dock_rect.h b/tests/native/dock_rect.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..708365d7b33fe1e932fb2b08a3d50e270e910eeb
+--- /dev/null
++++ b/tests/native/dock_rect.h
+@@ -0,0 +1,6 @@
++typedef struct FloatRect {
++    float left, top, right, bottom;
++} FloatRect;
++
++void recordMenuRect(FloatRect rect, long direction, int dark, long orientation,
++                    int keyboard, int touch, void *menu, void *container);
+diff --git a/tests/native/dock_rect.m b/tests/native/dock_rect.m
+new file mode 100644
+index 0000000000000000000000000000000000000000..09f1f551f4429db81f7ef4a39e9c36f82cc32240
+--- /dev/null
++++ b/tests/native/dock_rect.m
+@@ -0,0 +1,65 @@
++// From tests/native, build in an empty directory for each architecture.
++//   out=$(mktemp -d)
++//   clang -arch arm64 -fobjc-arc -c dock_rect.m -o "$out/driver.o"
++//   swiftc -target arm64-apple-macosx27.2 -O -parse-as-library -import-objc-header dock_rect.h dock_rect.swift "$out/driver.o" -o "$out/DockHelper"
++// Run the arm64 test with a2xhost-mac and the x86_64 control directly.
++// The test executable's basename selects the same argument decoding as the service.
++#import <Foundation/Foundation.h>
++#import <objc/runtime.h>
++#include "dock_rect.h"
++
++extern void *makeMenuProbe(void);
++static FloatRect expected;
++static NSData *menu, *container;
++static int calls, matches, replies;
++
++void recordMenuRect(FloatRect rect, long direction, int dark, long orientation,
++                    int keyboard, int touch, void *data, void *token) {
++    ++calls;
++    if (memcmp(&rect, &expected, sizeof rect) == 0 &&
++        direction == 13 && dark && orientation == 17 && !keyboard && touch &&
++        data == (__bridge void *)menu && token == (__bridge void *)container) {
++        ++matches;
++    } else {
++        fprintf(stderr, "call %d received %.9g %.9g %.9g %.9g\n",
++                calls, rect.left, rect.top, rect.right, rect.bottom);
++    }
++}
++
++int main(void) {
++    @autoreleasepool {
++        id probe = CFBridgingRelease(makeMenuProbe());
++        SEL sel = sel_registerName("popupWithMenu:direction:rect:dark:orientation:fromKeyboard:"
++                                   "touchInitiated:accessibilityContainer:withReply:");
++        NSMethodSignature *signature = [probe methodSignatureForSelector:sel];
++        if (signature.numberOfArguments != 11) return 2;
++        NSInvocation *invocation = [NSInvocation invocationWithMethodSignature:signature];
++        invocation.selector = sel;
++        menu = [@"menu" dataUsingEncoding:NSUTF8StringEncoding];
++        container = [@"container" dataUsingEncoding:NSUTF8StringEncoding];
++        long direction = 13, orientation = 17;
++        _Bool yes = 1, no = 0;
++        void (^reply)(NSData *) = ^(NSData *data) { if (data == menu) ++replies; };
++        [invocation setArgument:&menu atIndex:2];
++        [invocation setArgument:&direction atIndex:3];
++        [invocation setArgument:&yes atIndex:5];
++        [invocation setArgument:&orientation atIndex:6];
++        [invocation setArgument:&no atIndex:7];
++        [invocation setArgument:&yes atIndex:8];
++        [invocation setArgument:&container atIndex:9];
++        [invocation setArgument:&reply atIndex:10];
++        const FloatRect inputs[] = {
++            {1092.25f, 985.5f, 1150.75f, 1064.125f},
++            {-350.5f, 403.25f, -286.5f, 467.25f},
++            {2236, -85, 2300, -21},
++        };
++        int count = (int)(sizeof inputs / sizeof inputs[0]);
++        for (int i = 0; i < count; ++i) {
++            expected = inputs[i];
++            [invocation setArgument:&expected atIndex:4];
++            [invocation invokeWithTarget:probe];
++        }
++        printf("calls=%d matches=%d replies=%d\n", calls, matches, replies);
++        return calls == count && matches == count && replies == count ? 0 : 1;
++    }
++}
+diff --git a/tests/native/dock_rect.swift b/tests/native/dock_rect.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..8187a407eb9d7d44d8494e4754efe78cae90b312
+--- /dev/null
++++ b/tests/native/dock_rect.swift
+@@ -0,0 +1,21 @@
++import Foundation
++
++// A Swift class realized in place receives the native NSInvocation directly.
++@objc(MenuGeometryProbe)
++final class MenuGeometryProbe: NSObject {
++    @objc(popupWithMenu:direction:rect:dark:orientation:fromKeyboard:touchInitiated:accessibilityContainer:withReply:)
++    dynamic func popup(_ menu: NSData, direction: Int, rect: FloatRect, dark: Bool,
++                       orientation: Int, keyboard: Bool, touch: Bool, container: NSData,
++                       reply: @escaping (NSData) -> Void) {
++        recordMenuRect(rect, direction, dark ? 1 : 0, orientation,
++                       keyboard ? 1 : 0, touch ? 1 : 0,
++                       Unmanaged.passUnretained(menu).toOpaque(),
++                       Unmanaged.passUnretained(container).toOpaque())
++        reply(menu)
++    }
++}
++
++@_cdecl("makeMenuProbe")
++public func makeMenuProbe() -> UnsafeMutableRawPointer {
++    Unmanaged.passRetained(MenuGeometryProbe()).toOpaque()
++}
+diff --git a/tests/native/dock_tables.c b/tests/native/dock_tables.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..eefa721f742dcc174622d89d40c536d565d3b4be
+--- /dev/null
++++ b/tests/native/dock_tables.c
+@@ -0,0 +1,76 @@
++/* On x86_64 macOS, from source/interp:
++   clang -O2 -DA2X_SLOTS=1 -include a2x_flavour.h -Wl,-dead_strip ../../tests/native/dock_tables.c a64_all.c a64slot.c -o dock_tables
++   ./dock_tables */
++#include "../../source/interp/a64slot.h"
++#include "../../source/interp/dock_tables.h"
++#include <assert.h>
++#include <sys/mman.h>
++#include <unistd.h>
++
++unsigned char *a2x_pg_sealed;
++unsigned long a2x_alias_delta;
++static unsigned long table;
++static int32_t offsets[] = { 24, -16, INT32_MIN };
++static unsigned reads;
++
++static const void *view(unsigned long a) {
++    reads++;
++    if (a - table < sizeof offsets) return (char *)offsets + (a - table);
++    return (const void *)a;
++}
++
++static const uint32_t code[] = {
++    0xb8b07a30,  /* ldrsw x16, [x17, x16, lsl #2] */
++    0xd4200000,  /* brk #0 */
++};
++
++static void load(int slots, uintptr_t base, unsigned index, int32_t expected) {
++    a64 s = {0};
++    s.pc = (uintptr_t)code;
++    s.x[17] = base;
++    s.x[16] = index;
++    if (slots) {
++        assert(slot_run(&s) == SLOT_EXIT);
++        assert(s.pc == (uintptr_t)(code + 1));
++    } else {
++        assert(a64_step(&s, code[0]) == A64_NEXT);
++    }
++    assert(s.x[16] == (uint64_t)(int64_t)expected);
++    assert(s.x[17] == base);
++}
++
++int main(void) {
++    assert(a2x_dock_tables("/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"));
++    assert(a2x_dock_tables("/System/Library/CoreServices/Dock.app/Contents/XPCServices/"
++                           "DockHelper.xpc/Contents/MacOS/DockHelper"));
++    assert(!a2x_dock_tables("/Applications/Dock.app/Contents/MacOS/Dock"));
++    assert(!a2x_dock_tables("/tmp/DockHelper"));
++    assert(!a2x_dock_tables("/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock2"));
++    int32_t word = -42;
++    assert(!a64_table_view);
++    load(0, (uintptr_t)&word, 0, word);
++    table = (uintptr_t)mmap(NULL, getpagesize(), PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
++    assert(table != (uintptr_t)MAP_FAILED);
++    a64_table_view = view;
++    slot_opt = OPT_INPLACE | OPT_RSP | OPT_NOZX;
++    assert(slot_image_add((uintptr_t)code, sizeof code) == 0);
++    for (int slots = 0; slots < 2; slots++) {
++        for (int i = 0; i < 3; i++) load(slots, table, i, offsets[i]);
++        /* A previously sealed page can be opened, and the mapping can change. */
++        uintptr_t saved = table;
++        assert(!mprotect((void *)saved, getpagesize(), PROT_READ | PROT_WRITE));
++        table = 0;
++        memcpy((void *)saved, &word, sizeof word);
++        load(slots, saved, 0, word);
++        table = saved;
++        assert(!mprotect((void *)saved, getpagesize(), PROT_NONE));
++        load(slots, table, 0, offsets[0]);
++        _Alignas(4) char bytes[8];
++        memcpy(bytes + 1, &word, sizeof word);
++        unsigned before = reads;
++        load(slots, (uintptr_t)bytes + 1, 0, word);
++        assert(reads == before);
++    }
++    assert(!munmap((void *)table, getpagesize()));
++    puts("Dock table paths, signed offsets, page changes and unaligned reads passed");
++}
+diff --git a/tests/native/dock_xpc.c b/tests/native/dock_xpc.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..e7789cb6a8b279d2f58cc41b8e4869d7f14db9ce
+--- /dev/null
++++ b/tests/native/dock_xpc.c
+@@ -0,0 +1,34 @@
++/* macOS 27.2, run outside an app bundle:
++   cc -Wall -Werror tests/native/dock_xpc.c -o dock_xpc && ./dock_xpc
++   Read this test process's actual service stubs without starting a second Dock. */
++#include "../../source/interp/dock_xpc.h"
++
++extern void xpc_init_services(void);
++
++static int has_helper(void)
++{
++    char command[80], line[1024];
++    snprintf(command, sizeof command, "/bin/launchctl print pid/%d", getpid());
++    FILE *fp = popen(command, "r");
++    if (!fp) return -1;
++    int found = 0;
++    while (fgets(line, sizeof line, fp)) {
++        if (!strcmp(line + strspn(line, " \t"), "com.apple.dock.helper\n"))
++            found = 1;
++    }
++    int failed = ferror(fp);
++    return pclose(fp) || failed ? -1 : found;
++}
++
++int main(void)
++{
++    xpc_init_services();
++    if (has_helper() != 0) return 1;
++    a2x_dock_xpc_services("/Applications/Dock.app/Contents/MacOS/Dock");
++    a2x_dock_xpc_services("/System/Library/CoreServices/Dock.app/Contents/XPCServices/DockHelper.xpc/Contents/MacOS/DockHelper");
++    if (has_helper() != 0) return 2;
++    a2x_dock_xpc_services("/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock");
++    if (has_helper() != 1) return 3;
++    puts("DockHelper registered only for the system Dock");
++    return 0;
++}
+diff --git a/tests/native/test_dock.sh b/tests/native/test_dock.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..7f3b63893fff8f80e2ae00bc2e57580e458d900b
+--- /dev/null
++++ b/tests/native/test_dock.sh
+@@ -0,0 +1,85 @@
++#!/bin/bash
++# Run on Intel macOS 27.2 (26B123) with a built macOS host as the argument.
++# A standalone probe named DockHelper exercises the actual Swift/ObjC ABI.
++# This never starts or stops the system Dock or its service.
++set -eo pipefail
++if [[ $# != 1 || ! -x "$1" || ! -f "$1" ]]; then
++    echo "usage: $0 /path/to/a2xhost-mac" >&2
++    exit 2
++fi
++host=$1
++[[ $host = /* ]] || host="$PWD/$host"
++if [[ $(sw_vers -buildVersion) != 26B123 ]]; then
++    echo "The two positive DockHelper slice checks require macOS build 26B123." >&2
++    exit 2
++fi
++sdk=${HOST_SDK:-$(xcrun --sdk macosx --show-sdk-path)}
++cc_flags=(-O2 -isysroot "$sdk" -mmacosx-version-min=27.2)
++if [[ -n "$HOST_LD_DIR" ]]; then
++    ld_flags=(--ld-path="$HOST_LD_DIR/ld")
++    swift_ld=(-Xclang-linker "${ld_flags[@]}")
++fi
++# Optional on machines whose default Metal device is provided by NVMTL.
++translator=$NVMTL_DOCK_TRANSLATOR
++if [[ -n "$translator" && "$translator" != /* ]]; then translator="$PWD/$translator"; fi
++cd "$(dirname "$0")"
++tmp=$(mktemp -d "${TMPDIR:-/tmp}/dock-test.XXXXXXXX")
++trap 'rm -rf "$tmp"' EXIT
++
++for arch in x86_64 arm64; do
++    out=$tmp/$arch
++    mkdir "$out"
++    clang -arch "$arch" "${cc_flags[@]}" -Wall -Werror -fobjc-arc -c dock_rect.m -o "$out/driver.o"
++    swiftc -sdk "$sdk" -target "$arch-apple-macosx27.2" -O -parse-as-library \
++        -import-objc-header dock_rect.h dock_rect.swift "$out/driver.o" "${swift_ld[@]}" -o "$out/DockHelper"
++    clang -arch "$arch" "${cc_flags[@]}" "${ld_flags[@]}" -Wall -Werror dock_xpc.c -o "$out/dock_xpc"
++done
++"$tmp/x86_64/DockHelper"
++"$tmp/x86_64/dock_xpc"
++"$host" "$tmp/arm64/DockHelper"
++"$host" "$tmp/arm64/dock_xpc"
++
++clang -arch x86_64 "${cc_flags[@]}" "${ld_flags[@]}" -Wall -Wextra -Werror dock_helper_libcxx.c -o "$tmp/libcxx"
++"$tmp/libcxx"
++clang -arch x86_64 "${cc_flags[@]}" "${ld_flags[@]}" -Wall -Wextra -Werror dock_dispatch.c -o "$tmp/dispatch"
++"$tmp/dispatch"
++
++# Supply inert definitions for the generated bridge declarations.
++interp=../../source/interp
++awk '/^extern void / { sub(/^extern /,""); sub(/;$/, " {}"); print }' "$interp/rf_table.h" >"$tmp/stubs.c"
++clang -arch x86_64 "${cc_flags[@]}" "${ld_flags[@]}" -Wall -Wextra -Werror \
++    -I "$interp" dock_bind.c "$tmp/stubs.c" -o "$tmp/bind"
++"$tmp/bind"
++bash dock_install.sh "$tmp"
++
++clang -arch x86_64 "${cc_flags[@]}" "${ld_flags[@]}" -DA2X_SLOTS=1 -include "$interp/a2x_flavour.h" \
++    -Wl,-dead_strip dock_tables.c "$interp/a64_all.c" "$interp/a64slot.c" -o "$tmp/tables"
++"$tmp/tables"
++
++clang -arch x86_64 "${cc_flags[@]}" "${ld_flags[@]}" -Wall -Wextra -Werror -fobjc-arc \
++    dock_metal.m -framework Foundation -framework Metal -o "$tmp/metal"
++"$tmp/metal" first
++"$tmp/metal" race
++
++clang -arch x86_64 "${cc_flags[@]}" "${ld_flags[@]}" -Wall -Wextra -Werror -fobjc-arc \
++    dock_peer.m -framework AppKit -framework Metal -o "$tmp/peer"
++for mode in normal early race; do
++    "$tmp/peer" "$mode" | awk '/service stubs = \{/ { stubs = 1; next }
++        stubs && /}/ { stubs = 0 }
++        stubs { print $1 }' | LC_ALL=C sort >"$tmp/$mode.stubs"
++done
++grep -Fxq com.apple.SetStoreUpdateService "$tmp/normal.stubs"
++grep -Fxq com.apple.WritingTools.xpc.WritingToolsViewService "$tmp/normal.stubs"
++cmp "$tmp/normal.stubs" "$tmp/early.stubs"
++cmp "$tmp/normal.stubs" "$tmp/race.stubs"
++echo "PASS DockHelper XPC service lists match for early and concurrent registration"
++
++clang -arch x86_64 "${cc_flags[@]}" "${ld_flags[@]}" -Wall -Wextra -Werror -fobjc-arc \
++    dock_frame.m -framework Foundation -o "$tmp/frame"
++"$tmp/frame"
++
++if [[ -n "$translator" ]]; then
++    clang -arch x86_64 "${cc_flags[@]}" "${ld_flags[@]}" -Wall -Wextra -Werror -fobjc-arc \
++        dock_lowering.m -framework Metal -framework Foundation -o "$tmp/lowering"
++    "$tmp/lowering" "$translator"
++fi

@@ -1,0 +1,510 @@
+diff --git a/source/nvidia/plugin/NVMTLDevice.m b/source/nvidia/plugin/NVMTLDevice.m
+index bf1d7b944f32136153d27c6bd10061cd63a1c63e..0d0bff088819645d0f6da3d766ec234e903ca602 100644
+--- a/source/nvidia/plugin/NVMTLDevice.m
++++ b/source/nvidia/plugin/NVMTLDevice.m
+@@ -1546,6 +1546,7 @@ static int nvmtl_ic_put(nvk_buffer *b)
+     if (r) memset(b, 0, sizeof *b);
+     return r != 0;
+ }
++#include "nvmtl_capture.h"
+ static int nvmtl_surface_image_create(NVMTLTexture *t, IOSurfaceRef surf, NSUInteger plane, uint32_t w, uint32_t h,
+                                       uint32_t vkf, uint32_t bpp, int a8, int stex)
+ {
+@@ -1644,7 +1645,18 @@ static char nvmtl_surface_cache_key;
+             return alias;
+         }
+     }
+-    if (nvmtl_surface_image_create(t, surf, plane, (uint32_t)w, (uint32_t)h, vkf, bpp, a8, wantStex)) {
++    // A fresh, single-plane capture destination has no reusable family VRAM. A failed
++    // private allocation must leave the normal sharing and private fallback paths intact.
++    if (surf && !plane && !t->_fbo && bpp == 4 && !a8 && t->_fmt == MTLPixelFormatBGRA8Unorm &&
++        d.usage == (MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget) && nvmtl_capture_route() &&
++        d.textureType == MTLTextureType2D && d.sampleCount == 1 && d.mipmapLevelCount == 1 &&
++        d.arrayLength == 1 && d.depth == 1 && nvmtl_vk_surface_share_on() &&
++        nvmtl_capture_surface(surf, w, h, nvmtl_vk_host_import_align(), nvmtl_capture_protection()) &&
++        !nvmtl_vk_image_create_typed((uint32_t)w, (uint32_t)h, vkf, bpp, a8, 1,
++                                     nvmtl_vk_format_is_storage(vkf), 2u, 1u, &t->_i)) {
++        t->_capture = YES;
++        g_surf_private++;
++    } else if (nvmtl_surface_image_create(t, surf, plane, (uint32_t)w, (uint32_t)h, vkf, bpp, a8, wantStex)) {
+         nvlog("newTextureWithDescriptor:iosurface:plane: image create FAILED (%zux%zu)", w, h); return nil; }
+     t->_q = nvmtl_device_queue();
+     t->_surf = surf; if (surf) { CFRetain(surf); t->_surfOwned = YES; t->_clientWritten = nvmtl_busy_foreign(surf, plane) != 0; }
+diff --git a/source/nvidia/plugin/NVMTLEventSync.m b/source/nvidia/plugin/NVMTLEventSync.m
+index bfbdde14dcb76bead52fc3472f7cf135acee23c5..326935b30fbc2124baee8655dce6b39ccc7b421d 100644
+--- a/source/nvidia/plugin/NVMTLEventSync.m
++++ b/source/nvidia/plugin/NVMTLEventSync.m
+@@ -474,6 +474,9 @@ static int nvmtl_skip_empty_on(void) {
+     if (after < 0) after = nvmtl_schedule_after_mode(getenv("NVMTL_SCHEDULE_AFTER_SURFACE_WRITES"), getprogname());
+     NVMTLTexture *drawable = _present ? (_present->_parent ?: _present) : nil;
+     for (NVMTLTexture *s in part->surfaces) {
++        // A capture consumer can start reading as soon as the command buffer is scheduled.
++        // A private destination must be published (including its seed) before that notification.
++        if (s->_capture) _scheduleAfterPublish = YES;
+         if (s == drawable || !after) continue;
+         NVMTLTexture *r = s->_parent ? s->_parent : s;
+         if (after == 1 || (r->_surf && !r->_vramOn && (after != 3 || IOSurfaceGetPlaneCount(r->_surf) > 1))) _scheduleAfterPublish = YES;
+diff --git a/source/nvidia/plugin/NVMTLObjects.h b/source/nvidia/plugin/NVMTLObjects.h
+index 5441f111c701abeb2e96669d2e317c1c38d0a14a..6a44f3a1cbb810a71694766cc7a100b55f71c98d 100644
+--- a/source/nvidia/plugin/NVMTLObjects.h
++++ b/source/nvidia/plugin/NVMTLObjects.h
+@@ -53,7 +53,7 @@ static inline void *nvmtl_buf_cpu(NVMTLBuffer *b) { nvmtl_buf_settle(b); if (b->
+   uint32_t _viewType, _viewSlices, _relativeLevel, _relativeSlice;
+   uint32_t _baseSlice, _baseLevel;
+   uint32_t _surfSeed, _surfGen; BOOL _surfSynced, _surfOwned;
+-  nvk_buffer _vramBuf; BOOL _vramOn;
++  nvk_buffer _vramBuf; BOOL _vramOn; BOOL _capture;
+   nvk_buffer _hostPages;   // this surface's pages imported for the host copies (nvmtl_host_pages), kept while they hold
+   BOOL _stex;
+   uint64_t _resid;
+diff --git a/source/nvidia/plugin/NVMTLObjects.m b/source/nvidia/plugin/NVMTLObjects.m
+index 7d01fbcb39ec7ba3ae510eba132d6a41a3cdd40b..7e15aadd4dee19322415c4b481e86875507d6720 100644
+--- a/source/nvidia/plugin/NVMTLObjects.m
++++ b/source/nvidia/plugin/NVMTLObjects.m
+@@ -1804,9 +1804,14 @@ static uint64_t nvmtl_host_pages_cookie(IOSurfaceRef s)
+     int rc = -1;
+     if (base && row && nvmtl_surfin_import()) {
+         const size_t off = (size_t)((uint8_t *)base - (uint8_t *)IOSurfaceGetBaseAddress(r->_surf));
+-        nvmtl_vk_host_pages_key((uint32_t)IOSurfaceGetID(r->_surf), nvmtl_host_pages_cookie(r->_surf));
+-        rc = nvmtl_vk_image_write_host(r->_q, &r->_i, base, row, IOSurfaceGetAllocSize(r->_surf) - off, &r->_hostPages);
+-        nvmtl_vk_host_pages_key(0, 0);
++        if (r->_capture) {
++            if (!off)
++                rc = nvmtl_vk_capture_copy(r->_q, &r->_i, base, row, IOSurfaceGetAllocSize(r->_surf), &r->_hostPages, 0);
++        } else {
++            nvmtl_vk_host_pages_key((uint32_t)IOSurfaceGetID(r->_surf), nvmtl_host_pages_cookie(r->_surf));
++            rc = nvmtl_vk_image_write_host(r->_q, &r->_i, base, row, IOSurfaceGetAllocSize(r->_surf) - off, &r->_hostPages);
++            nvmtl_vk_host_pages_key(0, 0);
++        }
+     }
+     if (rc) rc = (base && row) ? nvmtl_vk_image_write(r->_q, &r->_i, base, row) : -1;
+     if (!rc && r->_i.bpp == 4) { char tag[24]; snprintf(tag, sizeof tag, "in%u-", (unsigned)IOSurfaceGetID(r->_surf)); nvmtl_frame_dump(tag, base, row, r->_i.w, r->_i.h); }
+@@ -1873,9 +1878,14 @@ static void nvmtl_surface_remark_later(NVMTLTexture *r, uint32_t seed) {
+     int rc = -1;
+     if (base && row && nvmtl_surfout_import()) {
+         const size_t off = (size_t)((uint8_t *)base - (uint8_t *)IOSurfaceGetBaseAddress(r->_surf));
+-        nvmtl_vk_host_pages_key((uint32_t)IOSurfaceGetID(r->_surf), nvmtl_host_pages_cookie(r->_surf));
+-        rc = nvmtl_vk_image_read_host(r->_q, &r->_i, base, row, IOSurfaceGetAllocSize(r->_surf) - off, &r->_hostPages);
+-        nvmtl_vk_host_pages_key(0, 0);
++        if (r->_capture) {
++            if (!off)
++                rc = nvmtl_vk_capture_copy(r->_q, &r->_i, base, row, IOSurfaceGetAllocSize(r->_surf), &r->_hostPages, 1);
++        } else {
++            nvmtl_vk_host_pages_key((uint32_t)IOSurfaceGetID(r->_surf), nvmtl_host_pages_cookie(r->_surf));
++            rc = nvmtl_vk_image_read_host(r->_q, &r->_i, base, row, IOSurfaceGetAllocSize(r->_surf) - off, &r->_hostPages);
++            nvmtl_vk_host_pages_key(0, 0);
++        }
+     }
+     if (rc) rc = (base && row) ? nvmtl_vk_image_read(r->_q, &r->_i, base, row) : -1;
+     if (!rc && r->_i.bpp == 4) { char tag[24]; snprintf(tag, sizeof tag, "out%u-", (unsigned)IOSurfaceGetID(r->_surf)); nvmtl_frame_dump(tag, base, row, r->_i.w, r->_i.h); }
+diff --git a/source/nvidia/plugin/nvmtl_capture.h b/source/nvidia/plugin/nvmtl_capture.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..e8644b5b7beec524c3f7f8d36c31cfd9a311d776
+--- /dev/null
++++ b/source/nvidia/plugin/nvmtl_capture.h
+@@ -0,0 +1,33 @@
++/* Transient, unprotected window capture. Keep a private tiled image, never a
++ * VkImage bound to a host import. The driver imports pages only for buffer copies. */
++#ifndef NVMTL_CAPTURE_H
++#define NVMTL_CAPTURE_H
++#include "nvmtl_capture_route.h"
++#include "nvmtl_capture_rows.h"
++
++typedef uint64_t (*nvmtl_capture_protection_t)(IOSurfaceRef);
++
++static int nvmtl_capture_surface(IOSurfaceRef surf, size_t w, size_t h, size_t alignment,
++                                  nvmtl_capture_protection_t protection)
++{
++    if (!surf || !protection || protection(surf) || IOSurfaceGetPlaneCount(surf) ||
++        w != IOSurfaceGetWidth(surf) || h != IOSurfaceGetHeight(surf) ||
++        IOSurfaceGetBytesPerElement(surf) != 4 || IOSurfaceGetPixelFormat(surf) != 0x42475241u)
++        return 0;
++    struct nvmtl_capture_rows rows;
++    return nvmtl_capture_plan(IOSurfaceGetAllocSize(surf), IOSurfaceGetBytesPerRow(surf),
++                              w, h, alignment, &rows);
++}
++
++static nvmtl_capture_protection_t nvmtl_capture_protection(void)
++{
++    // SkyLight forwards the surface protection options to the Metal descriptor.
++    // Keep the original path when this OS does not export the query.
++    static nvmtl_capture_protection_t protection;
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{
++        protection = (nvmtl_capture_protection_t)dlsym(RTLD_DEFAULT, "IOSurfaceGetProtectionOptions");
++    });
++    return protection;
++}
++#endif
+diff --git a/source/nvidia/plugin/nvmtl_capture_route.h b/source/nvidia/plugin/nvmtl_capture_route.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..338ed2f8634315cb9374d2ff9f804cb1fe88fa80
+--- /dev/null
++++ b/source/nvidia/plugin/nvmtl_capture_route.h
+@@ -0,0 +1,86 @@
++/* macOS 27.2 (26B123), Intel SkyLight. The transient window capture surface can be wrapped
++ * twice, first for Populate, then as the source of CopySurface.
++ * Other OS images, display destinations and incomplete stacks use the ordinary path. */
++#ifndef NVMTL_CAPTURE_ROUTE_H
++#define NVMTL_CAPTURE_ROUTE_H
++#include <stdint.h>
++#include <stddef.h>
++#include <stdlib.h>
++#include <string.h>
++#include <dlfcn.h>
++#include <execinfo.h>
++#include <dispatch/dispatch.h>
++#include <mach-o/loader.h>
++#include <mach-o/dyld.h>
++static const uint8_t nvmtl_sky_26B123[16] = {
++    0x21, 0xac, 0xab, 0xfa, 0xb6, 0xcc, 0x3e, 0xc9, 0xa3, 0xcf, 0x6d, 0x4d, 0x6b, 0x63, 0x7f, 0x5a
++};
++
++static int nvmtl_capture_match(const uint8_t *uuid, uintptr_t base, void *const *pcs, size_t count)
++{
++    if (!uuid || memcmp(uuid, nvmtl_sky_26B123, 16) || !base || !pcs || count < 3) return 0;
++    for (size_t i = 0; i <= count - 3; ++i) {
++        if ((uintptr_t)pcs[i] - base != 0x9a1bd) continue;     // MetalIOSurfaceBacking::PrepareForUse + 0x175
++        if ((uintptr_t)pcs[i+1] - base != 0x9847d) continue;   // MetalBacking::CreateCompositeDestination + 0x5b
++        if ((uintptr_t)pcs[i+2] - base == 0x3ab078) return 1;  // CaptureSurfaceMetal::Populate(window array) + 0xac
++    }
++    // After Populate publishes the transient surface, the first QueueEntryMetal
++    // in the window capture copy reopens it. Reuse our bounded host copy path.
++    // The second QueueEntryMetal (+0x9b) wraps the reusable output pool and
++    // must keep ordinary shared VRAM. Unrelated compositor copies stay there too.
++    if (count >= 6) {
++        for (size_t i = 0; i <= count - 6; ++i) {
++            if ((uintptr_t)pcs[i]   - base != 0x1e6435) continue; // EnsureMetalResourcesForContext + 0x759
++            if ((uintptr_t)pcs[i+1] - base != 0x1e64de) continue; // QueueEntryMetal(IOSurface) + 0x7a
++            if ((uintptr_t)pcs[i+2] - base != 0x257e9f) continue; // CopySurface + 0x6d, source
++            if ((uintptr_t)pcs[i+3] - base != 0x3d9b16) continue; // create_iosurface_for_window_list + 0x1c3c
++            if ((uintptr_t)pcs[i+4] - base != 0x3dfdbc) continue; // WSCaptureCreateIOSurfaceMachPortForWindowList + 0x254
++            if ((uintptr_t)pcs[i+5] - base == 0x3de8ca) return 1; // capture_stream_update + 0x1095
++        }
++    }
++    return 0;
++}
++
++static const uint8_t *nvmtl_capture_uuid(const struct mach_header_64 *m)
++{
++    if (!m || m->magic != MH_MAGIC_64 || m->cputype != CPU_TYPE_X86_64) return NULL;
++    const uint8_t *pos = (const void *)(m + 1);
++    size_t left = m->sizeofcmds;
++    for (uint32_t j = 0; j < m->ncmds && left >= sizeof(struct load_command); ++j) {
++        const struct load_command *l = (const void *)pos;
++        if (l->cmdsize < sizeof(*l) || l->cmdsize > left) return NULL;
++        if (l->cmd == LC_UUID && l->cmdsize >= sizeof(struct uuid_command))
++            return ((const struct uuid_command *)l)->uuid;
++        left -= l->cmdsize;
++        pos += l->cmdsize;
++    }
++    return NULL;
++}
++
++static const struct mach_header_64 *nvmtl_capture_skylight(void)
++{
++    for (uint32_t i = 0, n = _dyld_image_count(); i < n; ++i) {
++        const char *p = _dyld_get_image_name(i);
++        if (p && !strcmp(p, "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight"))
++            return (const void *)_dyld_get_image_header(i);
++    }
++    return NULL;
++}
++
++static int nvmtl_capture_route(void) {
++    static uintptr_t base;
++    static const uint8_t *uuid;
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{
++        const char *name = getprogname();
++        if (!name || strcmp(name, "WindowServer")) return;
++        const struct mach_header_64 *m = nvmtl_capture_skylight();
++        uuid = nvmtl_capture_uuid(m);
++        if (uuid && !memcmp(uuid, nvmtl_sky_26B123, 16)) base = (uintptr_t)m;
++    });
++    if (!base) return 0;
++    void *pcs[10];
++    const int n = backtrace(pcs, 10);
++    return n >= 3 && nvmtl_capture_match(uuid, base, pcs, (size_t)n);
++}
++#endif
+diff --git a/source/nvidia/plugin/nvmtl_capture_rows.h b/source/nvidia/plugin/nvmtl_capture_rows.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..838e94214022bfda72a70f06d1cf98d2a402d13a
+--- /dev/null
++++ b/source/nvidia/plugin/nvmtl_capture_rows.h
+@@ -0,0 +1,25 @@
++/* Plan a whole-page host import without extending the IOSurface allocation. */
++#ifndef NVMTL_CAPTURE_ROWS_H
++#define NVMTL_CAPTURE_ROWS_H
++#include <stdint.h>
++#include <stddef.h>
++#define NVMTL_CAPTURE_MAX (32u << 20)
++struct nvmtl_capture_rows {
++    size_t import_bytes, tail_bytes;
++    uint32_t rows;
++};
++static inline int nvmtl_capture_plan(size_t bytes, size_t pitch, size_t w, size_t h,
++                                     size_t align, struct nvmtl_capture_rows *p)
++{
++    if (!p || !align || (align & (align - 1)) || !w || !h || w > NVMTL_CAPTURE_MAX / 4 ||
++        pitch < 4 * w || pitch % 64 || bytes > NVMTL_CAPTURE_MAX || h > bytes / pitch)
++        return 0;
++    const size_t span = bytes & ~(align - 1);
++    const size_t rows = span / pitch < h ? span / pitch : h;
++    if (!rows || pitch * (h - rows) > 65536) return 0;
++    p->rows = (uint32_t)rows;
++    p->import_bytes = span;
++    p->tail_bytes = pitch * (h - rows);
++    return 1;
++}
++#endif
+diff --git a/source/nvidia/plugin/nvmtl_vk.c b/source/nvidia/plugin/nvmtl_vk.c
+index 55b30e010d15031d0c6542e7b32d9c663f1fe3ba..2da40887fcde0d5e26b95cec6cffacaa8696e1e7 100644
+--- a/source/nvidia/plugin/nvmtl_vk.c
++++ b/source/nvidia/plugin/nvmtl_vk.c
+@@ -9341,6 +9341,55 @@ int nvmtl_vk_image_read_host(nvk_queue *q, nvk_image *img, void *base, size_t ro
+     return rc;
+ }
+ 
++#include "nvmtl_capture_rows.h"
++// Keep the IOSurface lock across both copies and their single fence. A short last page
++// cannot be imported. Stage just the remaining rows in the thread's own transfer buffer.
++// Only the visible texels are copied, including when the row pitch includes padding.
++int nvmtl_vk_capture_copy(nvk_queue *q, nvk_image *img, void *base, size_t row, size_t bytes,
++                          nvk_buffer *cache, int readback)
++{
++    struct nvmtl_capture_rows p;
++    if (!img || !base || img->fmt != VK_FORMAT_B8G8R8A8_UNORM || img->bpp != 4 ||
++        img->samples > 1 || img->mips != 1 || img->layers != 1 || g_copy_aspect_override ||
++        g_copy_bpp_override || !nvmtl_capture_plan(bytes, row, img->w, img->h, g_host_align, &p) ||
++        (uintptr_t)base % g_host_align) return -1;
++    nvmtl_vk_image_upload_barrier(img);
++    nvk_buffer tail = {0};
++    if (p.tail_bytes && (nvmtl_vk_stage(q, p.tail_bytes, &tail) || !tail.map)) return -1;
++    nvk_buffer tmp, *hp = nvmtl_host_pages(cache, base, p.import_bytes, &tmp);
++    if (!hp) return -1;
++    const uint32_t rows = img->h - p.rows;
++    uint8_t *src = (uint8_t *)base + row * p.rows;
++    if (!readback) {
++        for (uint32_t y = 0; y < rows; ++y)
++            memcpy((uint8_t *)tail.map + row * y, src + row * y, (size_t)img->w * 4);
++    }
++    nvk_cmdbuf c;
++    int rc = -1;
++    if (!nvmtl_vk_cmd_begin(q, &c) && !c.dead) {
++        if (readback) {
++            rc = nvmtl_vk_cmd_copy_image_to_buffer_layer(&c, img, 0, 0, img->w, p.rows, hp, 0, (uint32_t)row, 0);
++            if (!rc && rows)
++                rc = nvmtl_vk_cmd_copy_image_to_buffer_layer(&c, img, 0, p.rows, img->w, rows, &tail, 0, (uint32_t)row, 0);
++            VkMemoryBarrier toHost = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL,
++                                       VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT };
++            pvkCmdPipelineBarrier(c.cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
++                                  0, 1, &toHost, 0, NULL, 0, NULL);
++        } else {
++            rc = nvmtl_vk_cmd_copy_buffer_to_image_layer(&c, hp, 0, (uint32_t)row, img, 0, 0, img->w, p.rows, 0);
++            if (!rc && rows)
++                rc = nvmtl_vk_cmd_copy_buffer_to_image_layer(&c, &tail, 0, (uint32_t)row, img, 0, p.rows, img->w, rows, 0);
++        }
++        if (nvmtl_vk_submit_wait_at(&c, readback ? "window capture publish" : "window capture load")) rc = -1;
++    }
++    nvmtl_host_pages_done(cache, hp);
++    if (!rc && readback) {
++        for (uint32_t y = 0; y < rows; ++y)
++            memcpy(src + row * y, (uint8_t *)tail.map + row * y, (size_t)img->w * 4);
++    }
++    return rc;
++}
++
+ static int nvmtl_copy_has_image(const char *what, const nvk_image *img)
+ {
+     if (img && img->img) return 1;
+diff --git a/source/nvidia/plugin/nvmtl_vk.h b/source/nvidia/plugin/nvmtl_vk.h
+index f314605451180cd0435e39637b4617b268456e7b..63d17e0484c85fcdb7faa99e98e1d44e2309fc77 100644
+--- a/source/nvidia/plugin/nvmtl_vk.h
++++ b/source/nvidia/plugin/nvmtl_vk.h
+@@ -336,6 +336,7 @@ extern __thread uint64_t nvmtl_pre_submit_seq;   /* managed_seq of the command b
+ int  nvmtl_vk_image_read(nvk_queue *q, nvk_image *img, void *dst, size_t row_bytes);
+ int  nvmtl_vk_image_write(nvk_queue *q, nvk_image *img, const void *src, size_t row_bytes);
+ int  nvmtl_vk_image_write_host(nvk_queue *q, nvk_image *img, void *base, size_t row_bytes, size_t bytes, nvk_buffer *cache);
++int  nvmtl_vk_capture_copy(nvk_queue *q, nvk_image *img, void *base, size_t row, size_t bytes, nvk_buffer *cache, int readback);
+ int  nvmtl_vk_image_read_host(nvk_queue *q, nvk_image *img, void *base, size_t row_bytes, size_t bytes, nvk_buffer *cache);
+ void nvmtl_vk_host_pages_drop(nvk_buffer *cache);
+ /* The surface and cookie the next host-page copy on this thread belongs to (cookie 0 = none): lets wrappers of one surface share an import (NVMTL_HOST_PAGES_SHARE=1). */
+diff --git a/source/nvidia/tools/test_capture_bounds.c b/source/nvidia/tools/test_capture_bounds.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..97f6a18d64a705cbc0a314e63579348b0a040f2f
+--- /dev/null
++++ b/source/nvidia/tools/test_capture_bounds.c
+@@ -0,0 +1,44 @@
++// Pure host-import planning. Does not open a device.
++#include "nvmtl_capture_rows.h"
++#include <assert.h>
++#include <stdio.h>
++int main(void) {
++    struct nvmtl_capture_rows p;
++    size_t n = 0, split = 0, full = 0, rejected = 0;
++    for (size_t alignment = 4096; alignment <= 65536; alignment *= 2) {
++        for (size_t w = 1; w <= 4097; w += 7) {
++            const size_t pitch = (4 * w + 63u) & ~(size_t)63u;
++            for (size_t h = 1; h <= 2410; h += 9) {
++                const size_t bytes = pitch * h;
++                n++;
++                if (!nvmtl_capture_plan(bytes, pitch, w, h, alignment, &p)) {
++                    assert(bytes > NVMTL_CAPTURE_MAX || bytes < alignment ||
++                           (bytes & ~(alignment - 1)) < pitch ||
++                           (h - (bytes & ~(alignment - 1)) / pitch) * pitch > 65536);
++                    rejected++;
++                    continue;
++                }
++                assert(p.rows > 0 && p.rows <= h && p.import_bytes % alignment == 0);
++                assert(p.import_bytes <= bytes && pitch*p.rows <= p.import_bytes);
++                assert((p.rows-1)*pitch + 4*w <= p.import_bytes);
++                assert(p.tail_bytes <= 65536 && p.tail_bytes + p.rows*pitch == bytes);
++                assert(!nvmtl_capture_plan(bytes-1,pitch,w,h,alignment,&p));
++                if (p.tail_bytes) split++; else full++;
++            }
++        }
++    }
++    assert(!nvmtl_capture_plan(4096,64,16,64,4096,NULL));
++    assert(!nvmtl_capture_plan(4096,64,16,64,0,&p));
++    assert(!nvmtl_capture_plan(4096,64,16,64,48,&p));
++    assert(!nvmtl_capture_plan(4096,64,17,64,4096,&p));
++    assert(!nvmtl_capture_plan(4096,0,16,64,4096,&p));
++    assert(!nvmtl_capture_plan(4096,65,16,32,4096,&p));
++    assert(!nvmtl_capture_plan(4096,64,0,32,4096,&p));
++    assert(!nvmtl_capture_plan(4096,64,16,0,4096,&p));
++    assert(!nvmtl_capture_plan(SIZE_MAX,64,16,64,4096,&p));
++    assert(!nvmtl_capture_plan(4096,64,SIZE_MAX,64,4096,&p));
++    assert(!nvmtl_capture_plan(4096,64,16,SIZE_MAX,4096,&p));
++    assert(nvmtl_capture_plan(24832000,12800,3186,1940,4096,&p));
++    assert(p.rows==1939 && p.import_bytes==24829952 && p.tail_bytes==12800);
++    printf("PASS bounds cases=%zu full=%zu split=%zu rejected=%zu\n",n,full,split,rejected);
++}
+diff --git a/source/nvidia/tools/test_capture_route.m b/source/nvidia/tools/test_capture_route.m
+new file mode 100644
+index 0000000000000000000000000000000000000000..1dab2169f3282405a712cd516754140501777fb3
+--- /dev/null
++++ b/source/nvidia/tools/test_capture_route.m
+@@ -0,0 +1,77 @@
++// Run as an ordinary process. Inspect only our own x86_64 mapping of SkyLight.
++// Replay the three caller PCs derived from symbol starts in this specific build.
++#import <Foundation/Foundation.h>
++#import <IOSurface/IOSurface.h>
++#include <stdio.h>
++#include <assert.h>
++#include <uuid/uuid.h>
++#include "nvmtl_capture.h"
++static uint64_t protected_fixture(IOSurfaceRef s) { (void)s; return 1; }
++int main(int argc, char **argv) { @autoreleasepool {
++    if (argc != 4) return 2;
++    void *handle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LOCAL | RTLD_LAZY);
++    if (!handle) return 3;
++    const struct mach_header_64 *m = nvmtl_capture_skylight();
++    const uint8_t *id16 = nvmtl_capture_uuid(m);
++    assert(m && id16);
++    uuid_string_t value;
++    uuid_unparse_upper(id16,value);
++    printf("SkyLight %s\n",value);
++    uintptr_t b = (uintptr_t)m;
++    void *pcs[10] = {0};
++    for (int i=0;i<3;i++) pcs[4+i]=(void *)(b+strtoull(argv[i+1],NULL,16));
++    assert(nvmtl_capture_match(id16,b,pcs,7));
++    assert(!nvmtl_capture_route());
++    assert(!nvmtl_capture_match(NULL,b,pcs,7));
++    assert(!nvmtl_capture_match(id16,b,NULL,7));
++    assert(!nvmtl_capture_match(id16,b,pcs,6));
++    uint8_t bad[16];
++    memcpy(bad,id16,16);
++    for(int i=0;i<16;i++){bad[i]^=1;assert(!nvmtl_capture_match(bad,b,pcs,7));bad[i]^=1;}
++    for(int i=4;i<7;i++){
++        void *actual=pcs[i];pcs[i]=(void *)((uintptr_t)actual+1);
++        assert(!nvmtl_capture_match(id16,b,pcs,7));pcs[i]=actual;
++    }
++    pcs[6]=(void *)(b+0x3aafa0); // another Populate overload
++    assert(!nvmtl_capture_match(id16,b,pcs,7));
++    // Copy source and destination have the same descriptor. Require the six
++    // adjacent call sites, excluding the second constructor in CopySurface.
++    const uintptr_t copy[6]={0x1e6435,0x1e64de,0x257e9f,0x3d9b16,0x3dfdbc,0x3de8ca};
++    for (int first=0;first<=4;first++) {
++        memset(pcs,0,sizeof pcs);
++        for (int j=0;j<6;j++) pcs[first+j]=(void *)(b+copy[j]);
++        assert(nvmtl_capture_match(id16,b,pcs,first+6));
++        assert(nvmtl_capture_match(id16,b,pcs,10));
++        for(int end=0;end<first+6;end++) assert(!nvmtl_capture_match(id16,b,pcs,end));
++        assert(!nvmtl_capture_match(id16,b+1,pcs,10));
++        assert(!nvmtl_capture_match(id16,0,pcs,10));
++        for(int j=0;j<6;j++){
++            void *save=pcs[first+j];
++            pcs[first+j]=(void *)((uintptr_t)save+1);
++            assert(!nvmtl_capture_match(id16,b,pcs,10));
++            pcs[first+j]=save;
++        }
++        for(int j=0;j<16;j++){
++            bad[j]^=1;
++            assert(!nvmtl_capture_match(bad,b,pcs,10));
++            bad[j]^=1;
++        }
++        pcs[first+2]=(void *)(b+0x257ecd); // output pool, CopySurface + 0x9b
++        assert(!nvmtl_capture_match(id16,b,pcs,10));
++    }
++    nvmtl_capture_protection_t query=nvmtl_capture_protection();
++    assert(query);
++    IOSurfaceRef surf=IOSurfaceCreate((__bridge CFDictionaryRef)@{
++       (id)kIOSurfaceWidth:@600,(id)kIOSurfaceHeight:@268,(id)kIOSurfaceBytesPerElement:@4,
++       (id)kIOSurfaceBytesPerRow:@2432,(id)kIOSurfacePixelFormat:@(0x42475241)});
++    assert(surf);
++    assert(nvmtl_capture_surface(surf,600,268,4096,query));
++    assert(!nvmtl_capture_surface(surf,601,268,4096,query));
++    assert(!nvmtl_capture_surface(surf,600,267,4096,query));
++    assert(!nvmtl_capture_surface(surf,600,268,4096,NULL));
++    assert(!nvmtl_capture_surface(surf,600,268,4096,protected_fixture));
++    assert(!nvmtl_capture_surface(surf,600,268,0,query));
++    CFRelease(surf);
++    printf("PASS recorded caller sequence, UUID variants, wrong PC/length, ordinary process, synthetic protection and size exclusions\n");
++    return 0;
++}}
+diff --git a/source/nvidia/tools/test_surface_publication.py b/source/nvidia/tools/test_surface_publication.py
+index 18e1ea5fab51fca2ac07c423e2a38c70ee285734..138bace60dc22936ac7234c41d063522aee445f8 100644
+--- a/source/nvidia/tools/test_surface_publication.py
++++ b/source/nvidia/tools/test_surface_publication.py
+@@ -49,6 +49,12 @@ static size_t IOSurfaceGetAllocSize(IOSurfaceRef s) { return sizeof s->cpu; }
+ // the imported-pages upload is unavailable here, so every upload takes the CPU copy this test checks
+ // the host-page fast paths (#399) report "not available", so the copies below take the plain path this test checks
+ static int nvmtl_vk_image_write_host(void *q, Image *img, void *base, size_t row, size_t bytes, void *cache) { return -1; }
++static unsigned captureReads, captureWrites;
++// Exercise an import refusal. The real GPU transfer is covered separately.
++static int nvmtl_vk_capture_copy(void *q, Image *img, void *base, size_t row, size_t bytes, void *cache, int readback) {
++    if (readback) captureReads++; else captureWrites++;
++    return -1;
++}
+ static int nvmtl_vk_image_read_host(void *q, Image *img, void *base, size_t row, size_t bytes, void *cache) { return -1; }
+ static uint32_t nvmtl_vram_gen(IOSurfaceRef s, NSUInteger p) { return 1; }
+ static int nvmtl_vram_tag_current(IOSurfaceRef s, NSUInteger p, unsigned seed) { return gpu_seed == seed; }
+@@ -87,7 +93,7 @@ static int nvmtl_vk_image_read(void *q, Image *i, void *base, size_t row) {
+ @class NVMTLTexture;
+ static int nvmtl_mirror_sync(NVMTLTexture *r) { (void)r; return 1; }
+ @interface NVMTLTexture : NSObject {
+-@public NVMTLTexture *_parent; IOSurfaceRef _surf; BOOL _vramOn, _surfSynced, _clientWritten; void *_hostPages;
++@public NVMTLTexture *_parent; IOSurfaceRef _surf; BOOL _vramOn, _surfSynced, _clientWritten, _capture; void *_hostPages;
+     uint32_t _surfSeed, _surfGen; NSUInteger _plane; Image _i; void *_q;
+     IOSurfaceRef _y422Surf;   // NULL: not a 4:2:2 texture
+     id _mirBuf;               // nil: not a view of a buffer
+@@ -163,6 +169,17 @@ int main(int argc, char **argv) { @autoreleasepool {
+     assert(busyWaits==1 && c->_clientWritten);
+     busyForeign=0; cs.seed++; [c nvmtlSurfaceIn];
+     assert(busyWaits==2);
++    assert(captureReads == 0 && captureWrites == 0);
++    Surface capture={.seed=11,.cpu={2,3,4,5}};
++    NVMTLTexture *ct=[NVMTLTexture new]; ct->_surf=&capture; ct->_capture=YES;
++    ct->_i=(Image){.w=1,.h=1,.bpp=4};
++    [ct nvmtlSurfaceIn];
++    assert(captureWrites==1 && !memcmp(ct->_i.gpu,capture.cpu,4));
++    ct->_i.gpu[0]=9;
++    dispatch_semaphore_signal(release_read);
++    assert([ct nvmtlSurfaceOut]);
++    assert(captureReads==1 && capture.cpu[0]==9);
++    puts("PASS: private capture fallback after refused upload and readback");
+     puts("PASS: overlapping publication preserves GPU pixels; later CPU edits import; a publication after the commit's "
+          "VRAM mark never waits for the accelerator lock and retries a busy re-mark off its thread; another process's "
+          "write is waited for before import");

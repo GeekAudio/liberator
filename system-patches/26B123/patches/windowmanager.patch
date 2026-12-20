@@ -1,0 +1,1607 @@
+diff --git a/source/interp/a64_rt.c b/source/interp/a64_rt.c
+index d6e97744c8453ad779d4037147b80c4d23979339..dda7fecdda743b151f4d9cbd78994b0544c302c7 100644
+--- a/source/interp/a64_rt.c
++++ b/source/interp/a64_rt.c
+@@ -30,6 +30,34 @@ static inline uint32_t a64_fetch(unsigned long pc) {
+     if (a2x_pg_sealed && f - 0x100000000UL < 0x260000000UL && a2x_pg_sealed[(f - 0x100000000UL) >> 12] == 1) f += a2x_alias_delta;   /* host.c A2X_GUEST_LEN */
+     uint32_t w; memcpy(&w, (const void *)(uintptr_t)f, 4); return w;
+ }
++#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
++extern unsigned long a2x_wm_stub_lo, a2x_wm_stub_len, a2x_wm_got_lo, a2x_wm_got_len;
++extern int a2x_wm_runtime_layout(void);
++
++/* Match the four instructions of an arm64e import stub in the main
++   image. The binding is reloaded each time. No guest target is cached.
++   The generic decoder treats BRAA as a register jump (strip is identity).
++   Hand its result back to the usual guest/native dispatch. */
++static inline int a2x_wm_stub(a64 *s) {
++    unsigned long pc = s->pc, rel = pc - a2x_wm_stub_lo;
++    if (rel >= a2x_wm_stub_len || (rel & 15) || a2x_wm_got_len < 8
++        || !a2x_wm_runtime_layout()) return 0;
++    uint32_t adrp = a64_fetch(pc);
++    uint32_t add = a64_fetch(pc + 4);
++    if ((adrp & 0x9f00001fu) != 0x90000011u || (add & 0xffc003ffu) != 0x91000231u
++        || a64_fetch(pc + 8) != 0xf9400230u || a64_fetch(pc + 12) != 0xd71f0a11u) return 0;
++    unsigned long imm = ((adrp >> 5) & 0x7ffffu) * 4ul + ((adrp >> 29) & 3u);
++    unsigned long page = (pc & ~4095ul) + (((imm ^ 0x100000ul) - 0x100000ul) << 12);
++    unsigned long cell = page + ((add >> 10) & 4095u);
++    if ((cell & 7) || cell - a2x_wm_got_lo > a2x_wm_got_len - 8) return 0;
++    s->x[17] = cell;
++    s->pc = pc + 8;
++    s->x[16] = __atomic_load_n((const unsigned long *)(uintptr_t)cell, __ATOMIC_RELAXED);
++    s->pc = s->x[16];
++    return 1;
++}
++#endif
++
+ extern __thread unsigned long __arm_sp;
+ extern __thread unsigned long __arm_xr[96];
+ extern unsigned long __arm_tsd_off;
+@@ -310,6 +338,77 @@ static int door_swift(const char *nm) {
+         || !strncmp(b, "swift_taskGroup_wait_next", 25);
+ }
+ 
++#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
++#include <dlfcn.h>
++/* The 26B123 Swift Hasher routines use a fixed register ABI. Confirm
++   the exact export as well as the recorded binding. Unknown overloads,
++   replacement functions and other OS builds keep the generic adapter. */
++enum { WM_HASH_INIT = 64, WM_HASH_COMBINE = 65, WM_HASH_FINAL = 66 };
++static unsigned wm_hasher_op(const char *name, unsigned long target) {
++    if (!name || !target || !a2x_wm_runtime_layout()) return 0;
++    if (*name == '_') ++name;
++    unsigned op;
++    if (!strcmp(name, "$ss6HasherV5_seedABSi_tcfC")) op = WM_HASH_INIT;
++    else if (!strcmp(name, "$ss6HasherV8_combineyySuF")) op = WM_HASH_COMBINE;
++    else if (!strcmp(name, "$ss6HasherV9_finalizeSiyF")) op = WM_HASH_FINAL;
++    else return 0;
++    if ((unsigned long)dlsym(RTLD_DEFAULT, name) != target) return 0;
++    Dl_info info;
++    if (!dladdr((const void *)target, &info) || !info.dli_fname
++        || info.dli_saddr != (void *)target) return 0;
++    const char *slash = strrchr(info.dli_fname, '/');
++    return slash && !strcmp(slash + 1, "libswiftCore.dylib") ? op : 0;
++}
++typedef void __attribute__((swiftcall)) (*wm_hash_init_fn)(
++    void * __attribute__((swift_indirect_result)), unsigned long);
++typedef void __attribute__((swiftcall)) (*wm_hash_combine_fn)(
++    unsigned long, void * __attribute__((swift_context)));
++typedef unsigned long __attribute__((swiftcall)) (*wm_hash_final_fn)(
++    void * __attribute__((swift_context)));
++
++/* Plain byte copies have no callback, variadic argument, or hidden
++   context. Call the bound implementation, keeping memmove overlap semantics. */
++enum { WM_BYTE_COPY = 80 };
++static unsigned wm_copy_op(const char *name, unsigned long target) {
++    if (!name || !target || !a2x_wm_runtime_layout()) return 0;
++    if (*name == '_') ++name;
++    if (strcmp(name, "memmove") && strcmp(name, "memcpy")) return 0;
++    if ((unsigned long)dlsym(RTLD_DEFAULT, name) != target) return 0;
++    Dl_info info;
++    if (!dladdr((const void *)target, &info) || !info.dli_fname) return 0;
++    const char *slash = strrchr(info.dli_fname, '/');
++    return slash && !strcmp(slash + 1, "libsystem_platform.dylib") ? WM_BYTE_COPY : 0;
++}
++/* These six libswiftCore entry points take a single object in x0.
++   A callback address, stack argument or Swift context is not part
++   of their ABI. Require both a recorded name and the native binding. */
++enum { WM_RETAIN = 16, WM_RELEASE = 32 };
++static unsigned wm_reference_op(const char *name, unsigned long target) {
++    if (!name || !target || !a2x_wm_runtime_layout()) return 0;
++    if (name[0] == '_') ++name;
++    if (strncmp(name, "swift_", 6)) return 0;
++    unsigned op;
++    if (!strcmp(name, "swift_retain") || !strcmp(name, "swift_bridgeObjectRetain")
++        || !strcmp(name, "swift_unknownObjectRetain")) op = WM_RETAIN;
++    else if (!strcmp(name, "swift_release") || !strcmp(name, "swift_bridgeObjectRelease")
++        || !strcmp(name, "swift_unknownObjectRelease")) op = WM_RELEASE;
++    else return 0;
++    if ((unsigned long)dlsym(RTLD_DEFAULT, name) != target) return 0;
++    Dl_info info;
++    if (!dladdr((const void *)target, &info) || !info.dli_fname) return 0;
++    const char *slash = strrchr(info.dli_fname, '/');
++    return slash && !strcmp(slash + 1, "libswiftCore.dylib") ? op : 0;
++}
++static unsigned long wm_reference_call(unsigned long tgt, unsigned long obj, unsigned long op,
++                                       unsigned long unused1, unsigned long unused2) {
++    (void)unused1; (void)unused2;
++    if (op == WM_RETAIN)
++        return (unsigned long)((void *(*)(void *))tgt)((void *)obj);
++    ((void (*)(void *))tgt)((void *)obj);
++    return 0;
++}
++#endif
++
+ static void door_fill(unsigned long tgt, unsigned gen, struct a64_door *d) {
+     const char *nm = a64_native_name(tgt);
+     d->tgt = tgt; d->gen = gen; d->nm = nm;
+@@ -327,6 +426,14 @@ static void door_fill(unsigned long tgt, unsigned gen, struct a64_door *d) {
+     /* a C variadic no name rule covers: its nfixed comes from its own prologue (vtail.h, B34) */
+     d->sret = (nm && !d->rf && !d->swift && a64_native_is_sret(nm)) ? 1 : 0;
+     d->vnf = (nm && !d->sret && !d->rf && !d->swift && !d->chk && !(d->flags & 7)) ? (signed char)a2x_c_vtail_nfixed((const void *)tgt) : -1;
++#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
++    if (gen && !d->rf && !d->swift && !d->chk && !d->sret && !d->sigok && !d->flags && d->vnf < 0) {
++        d->flags = wm_reference_op(nm, tgt);
++        if (!d->flags) d->flags = wm_copy_op(nm, tgt);
++    }
++    if (gen && d->swift && !d->rf && !d->sigok && !d->chk && !d->flags)
++        d->flags = wm_hasher_op(nm, tgt);
++#endif
+ }
+ 
+ static void door_get(unsigned long tgt, struct a64_door *out) {
+@@ -430,17 +537,18 @@ static void a64_guest_trap_die(unsigned long pc, unsigned insn, unsigned long lr
+     _exit(128 + sg);                       /* not reached: the default action ends the process */
+ }
+ 
+-int __arm2x86_interp_run(unsigned long target, unsigned long *xs, unsigned char *vs) {
++typedef int (*a2x_entry_fn)(unsigned long, unsigned long *, unsigned char *);
++static inline int a2x_run_on_guest_entry(a2x_entry_fn entry, unsigned long target, unsigned long *xs, unsigned char *vs) {
+     unsigned long here = (unsigned long)__builtin_frame_address(0);
+     if (!a2x_th_lo) {
+         pthread_t me = pthread_self();
+         a2x_th_lo = (unsigned long)pthread_get_stackaddr_np(me) - (unsigned long)pthread_get_stacksize_np(me);
+     }
+     if (here < a2x_th_lo || here - a2x_th_lo >= A2X_BS_MARGIN || (a2x_bs_lo && here >= a2x_bs_lo && here < a2x_bs_hi))
+-        return a2x_interp_run_here(target, xs, vs);
++        return entry(target, xs, vs);
+     if (!a2x_bs_lo) {
+         void *m = mmap(0, A2X_BS_LEN, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+-        if (m == MAP_FAILED) return a2x_interp_run_here(target, xs, vs);
++        if (m == MAP_FAILED) return entry(target, xs, vs);
+         (void)mprotect(m, 0x4000, PROT_NONE);
+         pthread_once(&a2x_bs_once, a2x_bs_key_make);
+         (void)pthread_setspecific(a2x_bs_key, m);
+@@ -455,9 +563,27 @@ int __arm2x86_interp_run(unsigned long target, unsigned long *xs, unsigned char
+         }
+ #endif
+     }
+-    return a2x_call_on_stack(a2x_interp_run_here, target, xs, vs, (a2x_bs_hi - 64) & ~15ul);
++    return a2x_call_on_stack(entry, target, xs, vs, (a2x_bs_hi - 64) & ~15ul);
+ }
++int __arm2x86_interp_run(unsigned long target, unsigned long *xs, unsigned char *vs) {
++    return a2x_run_on_guest_entry(a2x_interp_run_here, target, xs, vs);
++}
++
++static int a2x_run_frame(unsigned long target, unsigned long *xs, unsigned char *vs, int callback);
+ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned char *vs) {
++    return a2x_run_frame(target, xs, vs, 0);
++}
++#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
++/* Only the callback pool has this ABI. Native exception recovery and
++   every public interpreter entry continue to exchange the complete file. */
++static int a2x_callback_here(unsigned long target, unsigned long *xs, unsigned char *vs) {
++    return a2x_run_frame(target, xs, vs, 1);
++}
++int a2x_interp_callback(unsigned long target, unsigned long *xs, unsigned char *vs) {
++    return a2x_run_on_guest_entry(a2x_callback_here, target, xs, vs);
++}
++#endif
++static int a2x_run_frame(unsigned long target, unsigned long *xs, unsigned char *vs, int callback) {
+     /* Native callbacks can re-enter while an enclosing bridge is still
+        preparing a call. Keep its argument state separate from this entry. */
+     extern __thread unsigned char __arm2x86_rf[208];
+@@ -468,9 +594,17 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
+     memcpy(enclosing_rfall, __arm2x86_rfall, sizeof enclosing_rfall);
+     a64 s;
+     memset(&s, 0, sizeof s);
+-    memcpy(s.x, xs, 31 * sizeof(unsigned long));
++    if (callback) {
++        /* This entry has x0..8, Swift context registers, and the low
++           double in each of v0..7. All other input bytes remain zero. */
++        memcpy(s.x, xs, 9 * sizeof *xs);
++        memcpy(s.x + 20, xs + 20, 3 * sizeof *xs);
++        for (int i = 0; i < 8; ++i) memcpy(s.v[i], vs + i * 16, 8);
++    } else {
++        memcpy(s.x, xs, sizeof s.x);
++        memcpy(s.v, vs, sizeof s.v);
++    }
+     s.sp = xs[31];
+-    memcpy(s.v, vs, sizeof s.v);
+     s.pc = target;
+     s.x[30] = A64_RET_SENTINEL;
+     /* a crash report must never name a frame that has returned: restore the enclosing run's state on exit */
+@@ -633,6 +767,17 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
+             continue;
+         case A64_JUMP:
+         case A64_CALL:
++#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
++            if (ct && slots && s.pc - a2x_wm_stub_lo < a2x_wm_stub_len
++                && maxsteps - steps >= 4) {
++                unsigned long entry = s.pc;
++                if (a2x_wm_stub(&s)) {
++                    steps += 4;
++                    ipc = entry + 12;
++                    ev = A64_JUMP;
++                }
++            }
++#endif
+             /* A typed closure called by guest code already has AAPCS64 arguments. */
+             if (!in_arm_text(s.pc)) {
+                 extern unsigned long __arm2x86_objc_imp_target(unsigned long);
+@@ -651,8 +796,10 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
+                 a64_cur_pc = ipc; a64_cur_insn = 0;   /* the call site; the report reads its word back (host.c) */
+                 repub = 1;
+                 unsigned long xs2[32];
++#if !A2X_SLOTS || !defined(A2X_SWIFT_CELLS)
+                 memcpy(xs2, s.x, 31 * sizeof(unsigned long));
+                 xs2[31] = s.sp;
++#endif
+                 unsigned long tgt = s.pc;
+                 /* A VARIADIC CALLEE NEEDS ITS ARGUMENTS MOVED, not just handed over: arm64 put them on
+                       the stack and x86 reads them from registers (vararg.c). The host names the symbol at
+@@ -739,6 +886,69 @@ static int a2x_interp_run_here(unsigned long target, unsigned long *xs, unsigned
+                     ncalls++;
+                     continue;
+                 }
++#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
++                if (dd.flags == WM_BYTE_COPY) {
++                    __arm_sp = s.sp;
++                    s.x[0] = (unsigned long)((void *(*)(void *, const void *, size_t))tgt)(
++                        (void *)s.x[0], (const void *)s.x[1], s.x[2]);
++                    ncalls++;
++                    a64_mark_argregs(&a64_s6, &a64_s7, &s);
++                    s.pc = s.x[30];
++                    if (s.pc == A64_RET_SENTINEL) goto done;
++                    continue;
++                }
++                if (dd.flags >= WM_HASH_INIT && dd.flags <= WM_HASH_FINAL) {
++                    /* These entries are nonthrowing. x8 is the indirect
++                       result, x20 is mutable self, and only finalize
++                       returns a scalar. Use the real Swift implementation. */
++                    __arm_sp = s.sp;
++                    if (dd.flags == WM_HASH_INIT)
++                        ((wm_hash_init_fn)tgt)((void *)s.x[8], s.x[0]);
++                    else if (dd.flags == WM_HASH_COMBINE)
++                        ((wm_hash_combine_fn)tgt)(s.x[0], (void *)s.x[20]);
++                    else
++                        s.x[0] = ((wm_hash_final_fn)tgt)((void *)s.x[20]);
++                    ncalls++;
++                    a64_mark_argregs(&a64_s6, &a64_s7, &s);
++                    s.pc = s.x[30];
++                    if (s.pc == A64_RET_SENTINEL) goto done;
++                    continue;
++                }
++                /* Preserve the native call's stack and exception context.
++                   Release can synchronously run arbitrary guest destructors. */
++                if (dd.flags & (WM_RETAIN | WM_RELEASE)) {
++                    extern __thread unsigned long a2x_native_lr;
++                    __arm_sp = s.sp;
++                    unsigned long result = 0;
++                    a2x_eh_push(&s);
++                    a2x_native_lr = s.x[30];
++                    int threw = __arm2x86_eh_guard((void *)wm_reference_call, &result, tgt,
++                                                   s.x[0], dd.flags, 0, 0);
++                    a2x_eh_pop(&s);
++                    ncalls++;
++                    if (threw) {
++                        if (!a2x_eh_land(&s, (void *)result)) a2x_eh_fatal((void *)result);
++                        continue;
++                    }
++                    if (dd.flags == WM_RETAIN) s.x[0] = result;
++                    a64_mark_argregs(&a64_s6, &a64_s7, &s);
++                    s.pc = s.x[30];
++                    if (s.pc == A64_RET_SENTINEL) goto done;
++                    continue;
++                }
++                /* The register-file and stack-probe paths above never use xs2.
++                   For calls without a signature fixup the C adapter only
++                   consumes x0..x7 and possibly x8 for an indirect result.
++                   Swift also reads x20..x22. Keep the complete input for
++                   signature, variadic and other special adapters. */
++                if (dd.sigok || (dd.flags & 7) || dd.vnf >= 0) {
++                    memcpy(xs2, s.x, 31 * sizeof(unsigned long));
++                    xs2[31] = s.sp;
++                } else {
++                    memcpy(xs2, s.x, 9 * sizeof(unsigned long));
++                    if (dd.swift) memcpy(xs2 + 20, s.x + 20, 3 * sizeof(unsigned long));
++                }
++#endif
+                 /* a va_list argument becomes an x86 va_list over the same slots, for every door below */
+                 struct a64_x86va { unsigned g, f; void *o, *r; } va_x86;
+                 extern int a64_valist_fixup(const char *, unsigned long *, struct a64_x86va *);
+@@ -937,9 +1147,16 @@ done:
+     memcpy(__arm2x86_rfall, enclosing_rfall, sizeof enclosing_rfall);
+     a64_cur_state = prev_state; a64_cur_pc = prev_pc; a64_cur_insn = prev_insn;
+     if (rc == RT_OK) {
+-        memcpy(xs, s.x, 31 * sizeof(unsigned long));
+-        xs[31] = s.sp;
+-        memcpy(vs, s.v, sizeof s.v);
++        if (callback) {
++            /* x0 plus v0..3 cover scalar and HFA results. Other indirect
++               results were written through x8. The caller restores SP. */
++            xs[0] = s.x[0];
++            memcpy(vs, s.v, 4 * sizeof s.v[0]);
++        } else {
++            memcpy(xs, s.x, sizeof s.x);
++            xs[31] = s.sp;
++            memcpy(vs, s.v, sizeof s.v);
++        }
+         /* SUCCESS USED TO BE SILENT, and that made the first A/B of this rung unfalsifiable: a run that
+               never engaged the interpreter and a run that engaged it and got the right answer looked
+               exactly alike. Under the trace, every completed entry says so and how many instructions it
+diff --git a/source/interp/a64slot.c b/source/interp/a64slot.c
+index 85a7847d88d06aee134f53632687f903ac54933a..b78fbc504ec94578341d8d525a8cddce7b8d3130 100644
+--- a/source/interp/a64slot.c
++++ b/source/interp/a64slot.c
+@@ -260,6 +260,46 @@ static const img_t *img_find(uint64_t a) {
+     return 0;
+ }
+ 
++#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
++extern int a2x_wm_runtime_layout(void);
++
++/* The compiler can emit a signed jump table inline in __text. Its load is
++   a data access, while the following ADR computes the branch origin. Do
++   not cache a destination, modify a page or assume that execution entered
++   at the compare. Also check x16 and x17 when the instruction runs. */
++static int slot_table_shape(const img_t *m, uint64_t a, uint32_t word) {
++    if (word != 0xb8b07a30u || !m || !a2x_wm_runtime_layout()
++        || m->tlen < 32 || a - 16 - m->tb > m->tlen - 32
++        || (a & 4095) < 16 || (a & 4095) > 4080) return 0;
++    return (slot_word(a - 16) & 0xffc003ffu) == 0xf100021fu /* cmp x16, #limit */
++        && slot_word(a - 12) == 0x9a9f9210u                 /* csel x16, x16, xzr, ls */
++        && (slot_word(a - 8) & 0x9f00001fu) == 0x90000011u /* adrp x17, table */
++        && (slot_word(a - 4) & 0xffc003ffu) == 0x91000231u /* add x17, x17, #lo12 */
++        && slot_word(a + 4) == 0x10000011u                 /* adr x17, . */
++        && slot_word(a + 8) == 0x8b100230u                 /* add x16, x17, x16 */
++        && slot_word(a + 12) == 0xd61f0200u;               /* br x16 */
++}
++
++static int slot_table_read(a64 *s, uint64_t a, uint32_t word) {
++    if (word != 0xb8b07a30u || !a2x_pg_sealed || !a2x_alias_delta) return 0;
++    const img_t *m = img_find(a);
++    if (!slot_table_shape(m, a, word)) return 0;
++    uint32_t adrp = slot_word(a - 8);
++    uint64_t imm = ((adrp >> 5) & 0x7ffffu) * 4u + ((adrp >> 29) & 3u);
++    uint64_t page = ((a - 8) & ~4095ull) + ((uint64_t)sx(imm, 21) << 12);
++    uint64_t base = page + ((slot_word(a - 4) >> 10) & 4095u);
++    uint64_t last = (slot_word(a - 16) >> 10) & 4095u;
++    if ((base & 3) || base != rz(s, 17) || rz(s, 16) > last
++        || m->tlen < (last + 1) * 4 || base - m->tb > m->tlen - (last + 1) * 4) return 0;
++    uint64_t address = base + 4 * rz(s, 16);
++    uint64_t offset = address - 0x100000000ull;
++    if (offset >= 0x260000000ull
++        || __atomic_load_n(&a2x_pg_sealed[offset >> 12], __ATOMIC_ACQUIRE) != 1) return 0;
++    wz(s, 16, sx(slot_word(address), 32), 1);
++    return 1;
++}
++#endif
++
+ /* C side of a helper slot: run one instruction through the interpreter. 0 = carry on with the next slot;
+    SLOT_EXIT = leave with s->pc at the next unexecuted instruction; SLOT_EVENT|ev = it executed a control
+    transfer (only reachable if the classifier sent a branch here). */
+@@ -292,7 +332,12 @@ static uint64_t slot_helper_c(a64 *s, uint64_t A) {
+     unsigned gen = __atomic_load_n(&a64_code_gen, __ATOMIC_ACQUIRE);
+     img2arm(s);
+     s->pc = A;
+-    int ev = a64_step(s, insn);
++    int ev;
++#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
++    if (slot_table_read(s, A, insn)) ev = A64_NEXT;
++    else
++#endif
++        ev = a64_step(s, insn);
+     arm2img(s);
+     st.helper++;
+     if (ev == A64_NEXT) {
+@@ -1027,6 +1072,9 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
+     int id = a64_spec(i, &d), sf = d.sf;
+     *fall = 1;
+     ZXD = 0;
++#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
++    if (slot_table_shape(m, A, i)) return K_HELPER;
++#endif
+     if (OPT & OPT_INPLACE) { int r = emit_inplace(e, m, A, id, &d, i); if (r >= 0) return r; }
+     switch (id) {
+     case A64X_ADR: {
+diff --git a/source/interp/cb_host.c b/source/interp/cb_host.c
+index 56c6de5b4eaffe0e30dfa7060c28efe4aaee6066..3eb657b59b7b3fc5e15bf829994aecbaa843d432 100644
+--- a/source/interp/cb_host.c
++++ b/source/interp/cb_host.c
+@@ -115,9 +115,14 @@ struct cb_ret __arm2x86_cb_door(unsigned long a0, unsigned long a1, unsigned lon
+                                 unsigned long target, unsigned long x8, unsigned long asyncctx,
+                                 unsigned long swiftself, unsigned long swifterr) {
+     unsigned long xs[32];
++#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
++    /* a2x_interp_callback reads only the arguments explicitly set below. */
++    _Alignas(16) unsigned char vs[8 * 16];
++#else
+     memset(xs, 0, sizeof xs);
+     _Alignas(16) unsigned char vs[32 * 16];
+     memset(vs, 0, sizeof vs);
++#endif
+ 
+     /* x86-64 passes the 7th and 8th integer arguments on the stack while arm64 expects them in x6/x7. They used to
+           be dropped (zeros), and Spotlight's mds asserted on every start: its query callback takes (..., count, oids)
+@@ -182,7 +187,12 @@ struct cb_ret __arm2x86_cb_door(unsigned long a0, unsigned long a1, unsigned lon
+         xs[8] = a0;
+     }
+     unsigned long a2x_sp0 = __arm_sp;
++#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
++    extern int a2x_interp_callback(unsigned long, unsigned long *, unsigned char *);
++    int rc = a2x_interp_callback(target, xs, vs);
++#else
+     int rc = __arm2x86_interp_run(target, xs, vs);
++#endif
+     __arm_sp = a2x_sp0;
+     if (rc) {
+         fprintf(stderr, "[host] a callback into guest code at 0x%lx did not complete (reason %d above)\n",
+diff --git a/source/interp/host.c b/source/interp/host.c
+index dcddeb69033b3ff7cf8ac27dd426b6f63b38ee1d..e761f4796c0a4d8730228019ae8773dd022eec87 100644
+--- a/source/interp/host.c
++++ b/source/interp/host.c
+@@ -130,6 +130,9 @@ __attribute__((section("__ARMRSV,__rsv,zerofill"), used)) static char a2x_rsv[A2
+ #define A2X_ALIAS_BASE 0x1000000000UL   /* was 0x200000000, inside the larger reservation */
+ #define A2X_PG_SHIFT   12
+ unsigned char *a2x_pg_sealed;
++#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
++unsigned long a2x_wm_stub_lo, a2x_wm_stub_len, a2x_wm_got_lo, a2x_wm_got_len;
++#endif
+ unsigned long a2x_alias_delta;
+ /* 1 = this sealed page's original was RELEASED at seal time (it reads as zeros); its only bytes are
+       in the alias, which shares the original's physical pages. The first unseal copies them back. */
+@@ -151,15 +154,31 @@ __thread unsigned long a2x_native_lr;
+ /* 32 = the width of the hand-over's stack window (native_door.ll); chosen by us, one call met so far has 22 */
+ #define A2X_STK_ARGS 32
+ struct a2x_stk_layout { unsigned long lr; int plain, n; unsigned short offs[A2X_STK_ARGS]; unsigned char sizes[A2X_STK_ARGS]; unsigned tail; };
++#if defined(A2X_SWIFT_CELLS)
++#define A2X_STK_BUCKETS (1u << 14)
++struct a2x_stk_entry {
++    unsigned long key;
++    unsigned generation;
++    struct a2x_stk_layout layout;
++};
++static struct a2x_stk_entry a2x_stk_pool[A2X_STK_BUCKETS];
++extern unsigned a64_code_gen;
++#else
+ #define A2X_STK_SITES 1024
+ static struct a2x_stk_layout *a2x_stk_site[A2X_STK_SITES];
++#endif
+ 
+ /* Reads the stores to the stack that precede the call at lr - 4 and works out how the caller laid its stack
+    arguments out. Walks back at most 128 instructions and stops at an earlier call, a return, a jump, or a change
+    of the stack pointer, since offsets before any of those mean something else. */
++#if defined(A2X_SWIFT_CELLS)
++static struct a2x_stk_layout *a2x_stk_scan_into(unsigned long lr, struct a2x_stk_layout *L) {
++    memset(L, 0, sizeof *L);
++#else
+ static struct a2x_stk_layout *a2x_stk_scan(unsigned long lr) {
+     struct a2x_stk_layout *L = calloc(1, sizeof *L);
+     if (!L) return 0;
++#endif
+     L->lr = lr; L->plain = 1;
+     if (lr < 8 || (lr & 3) || lr - 4 < __arm_text_base || lr - __arm_text_base > __arm_text_size) return L;
+     uint32_t call; memcpy(&call, a2x_code_view(lr - 4), 4);
+@@ -209,6 +228,43 @@ static struct a2x_stk_layout *a2x_stk_scan(unsigned long lr) {
+     return L;
+ }
+ 
++#if defined(A2X_SWIFT_CELLS)
++/* Both the C and Swift bridges use the same layout. The dedicated host
++   publishes an immutable layout once per address and code generation.
++   A reentrant caller must never wait for a writer, even on this thread.
++   Keys 0 and 1 mean unused and reserved, respectively. */
++static inline struct a2x_stk_layout *a2x_stk_lookup(unsigned long lr, struct a2x_stk_layout *scratch) {
++    if (lr < 8 || (lr & 3) || lr - 4 < __arm_text_base || lr - __arm_text_base > __arm_text_size) return 0;
++    unsigned gen = __atomic_load_n(&a64_code_gen, __ATOMIC_ACQUIRE);
++    unsigned h = (unsigned)(((lr >> 2) * 0x9E3779B97F4A7C15UL) >> 50);
++    /* An exact tag for plain layouts avoids touching the much larger
++       offset/size records on every call. A stale slot is just a miss. */
++    static unsigned long plain[8192];
++    unsigned long offset = lr - A2X_GUEST_BASE;
++    unsigned long tag = offset < A2X_GUEST_LEN
++        ? ((unsigned long)gen << 32) | ((offset >> 2) + 1) : 0;
++    unsigned j = h & 8191;
++    if (tag && __atomic_load_n(&plain[j], __ATOMIC_RELAXED) == tag) return 0;
++    for (unsigned i = 0; i < 12; ++i) {
++        struct a2x_stk_entry *e = &a2x_stk_pool[(h+i) & (A2X_STK_BUCKETS-1)];
++        unsigned long key = __atomic_load_n(&e->key, __ATOMIC_ACQUIRE);
++        if (key == lr && e->generation == gen) {
++            if (tag && e->layout.plain) __atomic_store_n(&plain[j], tag, __ATOMIC_RELAXED);
++            return &e->layout;
++        }
++        if (key) continue;
++        if (!__atomic_compare_exchange_n(&e->key, &key, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) continue;
++        e->generation = gen;
++        a2x_stk_scan_into(lr, &e->layout);
++        __atomic_store_n(&e->key, lr, __ATOMIC_RELEASE);
++        if (tag && e->layout.plain) __atomic_store_n(&plain[j], tag, __ATOMIC_RELAXED);
++        return &e->layout;
++    }
++    /* A full probe sequence uses automatic storage for this invocation. */
++    return a2x_stk_scan_into(lr, scratch);
++}
++#endif
++
+ /* the callee's stack arguments: AAPCS64 puts the 9th argument onward on the arm stack, and SysV expects
+       them on ours, so the door copies a bounded window across. 16 words covers every signature we have met;
+       a function wanting more would read our frame, which is why the count is fixed and documented. */
+@@ -216,12 +272,17 @@ void __arm2x86_stack_args_n(unsigned long asp, unsigned long *out, int W) {
+     if (!asp) { memset(out, 0, (size_t)W * sizeof *out); return; }
+     unsigned long lr = a2x_native_lr;
+     if (lr) {
++#if defined(A2X_SWIFT_CELLS)
++        struct a2x_stk_layout scratch;
++        struct a2x_stk_layout *L = a2x_stk_lookup(lr, &scratch);
++#else
+         unsigned h = (unsigned)((lr >> 2) * 0x9E3779B97F4A7C15UL >> 54) & (A2X_STK_SITES - 1);
+         struct a2x_stk_layout *L = __atomic_load_n(&a2x_stk_site[h], __ATOMIC_ACQUIRE);
+         if (!L || L->lr != lr) {
+             L = a2x_stk_scan(lr);                      /* an earlier record for another call site in this slot is left to leak: it may be in use */
+             if (L) __atomic_store_n(&a2x_stk_site[h], L, __ATOMIC_RELEASE);
+         }
++#endif
+         if (L && !L->plain) {
+             int n = 0;
+             for (; n < L->n && n < W; n++) {
+@@ -241,12 +302,17 @@ void __arm2x86_stack_args(unsigned long asp, unsigned long *out) { __arm2x86_sta
+    0 (out untouched) when its layout already is one 8-byte place per argument or is not known. */
+ int a2x_stk_relay(unsigned long lr, unsigned long asp, unsigned long *out, int W) {
+     if (!asp || !lr) return 0;
++#if defined(A2X_SWIFT_CELLS)
++    struct a2x_stk_layout scratch;
++    struct a2x_stk_layout *L = a2x_stk_lookup(lr, &scratch);
++#else
+     unsigned h = (unsigned)((lr >> 2) * 0x9E3779B97F4A7C15UL >> 54) & (A2X_STK_SITES - 1);
+     struct a2x_stk_layout *L = __atomic_load_n(&a2x_stk_site[h], __ATOMIC_ACQUIRE);
+     if (!L || L->lr != lr) {
+         L = a2x_stk_scan(lr);
+         if (L) __atomic_store_n(&a2x_stk_site[h], L, __ATOMIC_RELEASE);
+     }
++#endif
+     if (!L || L->plain) return 0;
+     int n = 0;
+     for (; n < L->n && n < W; n++) {
+@@ -298,10 +364,34 @@ struct fsnap { unsigned n; unsigned long a[]; };
+ static struct fsnap *volatile g_fsnap;
+ static int g_fs_late;                                  /* 1 while a late load collects starts into g_fnew */
+ static unsigned long *g_fnew; static unsigned g_nfnew;
++#if defined(A2X_SWIFT_CELLS)
++/* One bit per aligned instruction in the first 16 MiB. This is an index
++   into the sorted startup list only. Later snapshots, unaligned addresses
++   and ranges without a list retain their original lookup rules. */
++#define A2X_START_SPAN (1UL << 24)
++static unsigned char a2x_start_bits[A2X_START_SPAN / 32];
++static unsigned long a2x_start_base;
++static void a2x_index_starts(void) {
++    unsigned long base = __arm_text_base;
++    if (!base || (base & 3)) return;
++    for (unsigned i = 0; i < g_nfstart; ++i) {
++        unsigned long off = g_fstart[i] - base;
++        if (off < A2X_START_SPAN && !(off & 3))
++            a2x_start_bits[off >> 5] |= 1u << ((off >> 2) & 7);
++    }
++    __atomic_store_n(&a2x_start_base, base, __ATOMIC_RELEASE);
++}
++#endif
+ static int is_function_start(unsigned long a) {
+     for (unsigned i = 0, nn = __atomic_load_n(&g_nnofs, __ATOMIC_ACQUIRE); i < nn; i++)
+         if (a >= g_nofs[i].lo && a < g_nofs[i].hi) return !(a & 3);
+     struct fsnap *s = __atomic_load_n(&g_fsnap, __ATOMIC_ACQUIRE);
++#if defined(A2X_SWIFT_CELLS)
++    unsigned long base = __atomic_load_n(&a2x_start_base, __ATOMIC_ACQUIRE);
++    unsigned long off = a - base;
++    if (!s && base && off < A2X_START_SPAN && !(off & 3))
++        return (a2x_start_bits[off >> 5] >> ((off >> 2) & 7)) & 1;
++#endif
+     const unsigned long *v = s ? s->a : g_fstart;
+     unsigned n = s ? s->n : g_nfstart;
+     unsigned lo = 0, hi = n;
+@@ -1258,6 +1348,21 @@ static int load_guest(const char *path, uint64_t slide, int trace, uint64_t *ent
+                 const struct section64 *sc = (const struct section64 *)((const uint8_t *)sg + sizeof *sg);
+                 for (uint32_t t = 0; t < sg->nsects; t++, sc++) {
+                     uint64_t a_ = sc->addr + slide, n_ = sc->size / 8;
++#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
++                    if (im == &g_img[0] && sc->size && sc->addr >= sg->vmaddr
++                        && sc->size <= sg->vmsize && sc->addr - sg->vmaddr <= sg->vmsize - sc->size
++                        && a_ >= A2X_GUEST_BASE && sc->size <= A2X_GUEST_LEN
++                        && a_ - A2X_GUEST_BASE <= A2X_GUEST_LEN - sc->size) {
++                        if (!strncmp(sg->segname, "__TEXT", 16) && !strncmp(sc->sectname, "__auth_stubs", 16)
++                            && !(a_ & 3) && sc->r2 == 16 && !(sc->size & 15)) {
++                            a2x_wm_stub_lo = a_; a2x_wm_stub_len = sc->size;
++                        }
++                        if (!strncmp(sc->sectname, "__auth_got", 16) && !(a_ & 7) && !(sc->size & 7)
++                            && (sg->initprot & 1) && !(sg->initprot & 4)) {
++                            a2x_wm_got_lo = a_; a2x_wm_got_len = sc->size;
++                        }
++                    }
++#endif
+                     if (!strncmp(sg->segname, "__TEXT", 6) && (sc->flags & 0x80000400u) && im->ncode < A2X_NCODE && sc->size) {
+                         im->code_a[im->ncode] = a_; im->code_e[im->ncode] = a_ + sc->size; im->ncode++;
+                     }
+@@ -1739,7 +1844,7 @@ extern unsigned long __arm2x86_cb_near(unsigned long fn, unsigned long want_base
+ #define A2X_NEAR_LEN      (4096UL * 32UL)
+ static pthread_mutex_t g_relcell_mu = PTHREAD_MUTEX_INITIALIZER;
+ static unsigned long g_relcell_site[A2X_RELCELL_SITES];
+-static signed char g_relcell_ok[A2X_RELCELL_SITES];
++static signed char g_relcell_kind[A2X_RELCELL_SITES];
+ static unsigned g_relcell_nsite, g_relcell_n;
+ static int g_relcell_state;                     /* 0 = not checked, 1 = usable, -1 = off */
+ 
+@@ -1747,10 +1852,18 @@ static int g_relcell_state;                     /* 0 = not checked, 1 = usable,
+       Control Center 1.6 s per start once the site table was full, more than the faults it removed. Only return
+       sites inside libswiftCore's __TEXT (found once) are looked up, and a full table means "no". */
+ static unsigned long g_swc_lo, g_swc_hi;
+-static int a2x_relcell_site_ok(unsigned long ret) {
++#include "swift_cells.h"
++#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
++int a2x_wm_runtime_layout(void) { return g_swift_layout_known; }
++#endif
++static int a2x_swift_site(unsigned long ret) {
+     if (!g_swc_lo) {
+         g_swc_lo = 1;
+         void *f = dlsym(RTLD_DEFAULT, "swift_retain");
++        if (g_swift_layout_known) {
++            g_swift_hashable = (unsigned long)dlsym(RTLD_DEFAULT, "$sSHMp");
++            g_swift_equatable = (unsigned long)dlsym(RTLD_DEFAULT, "$sSQMp");
++        }
+         Dl_info fi;
+         if (f && dladdr(f, &fi) && fi.dli_fbase) {
+             const struct mach_header_64 *mh = (const struct mach_header_64 *)fi.dli_fbase;
+@@ -1766,19 +1879,23 @@ static int a2x_relcell_site_ok(unsigned long ret) {
+         }
+     }
+     if (ret < g_swc_lo || ret >= g_swc_hi) return 0;
+-    for (unsigned i = 0; i < g_relcell_nsite; i++) if (g_relcell_site[i] == ret) return g_relcell_ok[i];
+-    if (g_relcell_nsite >= A2X_RELCELL_SITES) return 0;
++    for (unsigned i = 0; i < g_relcell_nsite; i++) if (g_relcell_site[i] == ret) return g_relcell_kind[i];
++    if (g_relcell_nsite >= A2X_RELCELL_SITES) return CELL_NONE;
+     Dl_info di;
+-    int ok = dladdr((const void *)(uintptr_t)ret, &di) && di.dli_sname && di.dli_fname
+-             && strstr(di.dli_fname, "libswiftCore") && strstr(di.dli_sname, "PayloadEnumFN");
+-    if (g_relcell_nsite < A2X_RELCELL_SITES) {
+-        g_relcell_site[g_relcell_nsite] = ret; g_relcell_ok[g_relcell_nsite] = (signed char)ok; g_relcell_nsite++;
+-    }
+-    return ok;
++    int kind = CELL_NONE;
++    if (dladdr((const void *)(uintptr_t)ret, &di) && di.dli_sname && di.dli_fname
++        && (unsigned long)di.dli_fbase == g_swc_lo && strstr(di.dli_fname, "libswiftCore"))
++        kind = a2x_swift_cell_kind(&di, ret);
++    g_relcell_site[g_relcell_nsite] = ret;
++    g_relcell_kind[g_relcell_nsite++] = (signed char)kind;
++    return kind;
+ }
+ 
+-static void a2x_relcell_redirect(const _STRUCT_X86_THREAD_STATE64 *ss, unsigned long tgt, unsigned long ret) {
+-    if (g_relcell_state < 0) return;
++/* A recognized typed site consumes the attempt even when its slot fails
++   validation. Leave that call on the fault path and skip generic decoding. */
++static int a2x_swift_redirect(const _STRUCT_X86_THREAD_STATE64 *ss, unsigned long tgt, unsigned long ret) {
++    if (g_relcell_state < 0 && !g_swift_layout_known) return 0;
++    int handled = 0;
+     pthread_mutex_lock(&g_relcell_mu);
+     if (g_relcell_state == 0) {
+         /* the pool goes into the reservation between the executable and the first library (0x140000000);
+@@ -1787,7 +1904,17 @@ static void a2x_relcell_redirect(const _STRUCT_X86_THREAD_STATE64 *ss, unsigned
+         for (unsigned i = 0; i < g_nimg; i++)
+             if (g_img[i].vmlo < A2X_NEAR_AT + A2X_NEAR_LEN && g_img[i].vmend > A2X_NEAR_AT) g_relcell_state = -1;
+     }
+-    if (g_relcell_state < 0 || g_relcell_n >= A2X_RELCELL_MAX || !a2x_relcell_site_ok(ret)) goto out;
++    int kind = a2x_swift_site(ret);
++    /* Keep the original static-image handling. Only the dynamic runtime
++       metadata path needs a different validator. */
++    if (kind == CELL_DESTROY && (ss->__rax < 16 ||
++        (ss->__rax - 16 >= A2X_GUEST_BASE && ss->__rax - 16 < A2X_GUEST_BASE + A2X_GUEST_LEN))) goto out;
++    if (kind > CELL_RELATIVE) {
++        a2x_swift_cell_redirect(kind, ss, tgt);
++        handled = 1;
++        goto out;
++    }
++    if (g_relcell_state < 0 || g_relcell_n >= A2X_RELCELL_MAX || kind != CELL_RELATIVE) goto out;
+     {
+         unsigned long r[14] = { ss->__rax, ss->__rbx, ss->__rcx, ss->__rdx, ss->__rsi, ss->__rdi, ss->__r8, ss->__r9,
+                                 ss->__r10, ss->__r11, ss->__r12, ss->__r13, ss->__r14, ss->__r15 };
+@@ -1821,6 +1948,7 @@ static void a2x_relcell_redirect(const _STRUCT_X86_THREAD_STATE64 *ss, unsigned
+     }
+ out:
+     pthread_mutex_unlock(&g_relcell_mu);
++    return handled;
+ }
+ /* Native code that loads an ABSOLUTE 64-bit guest function pointer from guest data (witness tables, value-witness
+    tables, metadata) and runs `call *%rax` / `call *off(%reg)` faults into recover_guest_call on every call
+@@ -1952,11 +2080,10 @@ static int recover_guest_call(void *uc_, unsigned long tgt) {
+ #if !A2X_SHIP
+     if (!getenv("A2X_CELLS_OFF"))
+ #endif
+-    a2x_relcell_redirect(ss, tgt, ret);     /* registers are still the native caller's here */
+-#if !A2X_SHIP
+-    if (!getenv("A2X_CELLS_OFF"))
+-#endif
+-    a2x_abscell_redirect(ss, tgt, ret);
++    {
++        if (!a2x_swift_redirect(ss, tgt, ret))
++            a2x_abscell_redirect(ss, tgt, ret);
++    }
+ 
+     unsigned long xs[32];
+     memset(xs, 0, sizeof xs);
+@@ -5568,6 +5695,7 @@ int main(int argc, char **argv, char **envp) {
+     a2x_setid_guard(argc, argv);
+     a2x_early_bootstrap();
+     a2x_one_exec(&argc, &argv);
++    a2x_swift_layout_init();
+     /* The early-start library set this process up for a guest the kernel started here directly. It moved the
+        process-wide argument vector on to the guest's own; main's copy still starts with the host, and a guest that
+        checks its arguments (the Catalyst scene server) stops with "unexpected argument" when it is handed them. */
+@@ -5783,6 +5911,9 @@ int main(int argc, char **argv, char **envp) {
+           Install ours again once the dlopens are done and again as the guest starts. */
+     install_fault_handler();
+     qsort(g_fstart, g_nfstart, sizeof g_fstart[0], fstart_cmp);
++#if defined(A2X_SWIFT_CELLS)
++    a2x_index_starts();
++#endif
+     /* MEASURED: Maps' executable has 80,734 function starts. At the old cap of 65,536 it lost
+           15,198 of them with no message, and every native->guest call into one of those was an
+           unrecoverable fault reported against the callee rather than against the cap. */
+diff --git a/source/interp/mkhost-mac3.sh b/source/interp/mkhost-mac3.sh
+index 34f89d8a022170e325283def4c6e31ff90256ed4..1bab7bcfb860d68a03ecb24f061712d2b142859a 100755
+--- a/source/interp/mkhost-mac3.sh
++++ b/source/interp/mkhost-mac3.sh
+@@ -16,6 +16,14 @@ SDK=${HOST_SDK:-$(xcrun --show-sdk-path)}
+ # ld reads the SDK's arm64e.x1 stubs; ld-1267 refuses them) and HOST_MINOS=27.2. Unset = the old build.
+ MINF=${HOST_MINOS:+-mmacosx-version-min=$HOST_MINOS}
+ LDF=${HOST_LD_DIR:+-B$HOST_LD_DIR -fuse-ld=$HOST_LD_DIR/ld}
++# Only the dedicated WindowManager build opts in to the Swift callback paths.
++APPF=
++SWIFT_ASM_FLAGS=
++case "${A2X_APP_PROFILE:-}" in
++    "") ;;
++    WindowManager) APPF=-DA2X_SWIFT_CELLS=1; SWIFT_ASM_FLAGS=-Wa,-defsym,A2X_WM_BULK=1 ;;
++    *) echo "Unknown A2X_APP_PROFILE" >&2; exit 2 ;;
++esac
+ python3 "$D/mksigtable.py" "$D/sig_table.h" || exit 2
+ "$X/llc" -filetype=obj -mtriple=x86_64-apple-macosx15.0 "$D/native_door.ll" -o "$D/native_door.o" || exit 2
+ "$X/llc" -filetype=obj -mtriple=x86_64-apple-macosx15.0 "$D/eh_guard.ll" -o "$D/eh_guard.o" || exit 2
+@@ -29,8 +37,8 @@ python3 "$D/mksigtable.py" "$D/sig_table.h" || exit 2
+ python3 "$D/mkrftable.py" || { echo "mkhost: mkrftable.py failed — REFUSING to build against a stale rf_table.h" >&2; exit 2; }
+ python3 "$D/mkcbslots.py" || { echo "mkhost: mkcbslots.py failed — REFUSING to build against a stale cb_slots.s" >&2; exit 2; }
+ "$X/clang" -arch x86_64 -c "$D/cb_slots.s" -o "$D/cb_slots.o" || exit 2
+-"$X/clang" -arch x86_64 -c "$D/swift_door.s" -o "$D/swift_door.o" || exit 2
+-"$X/clang" -arch x86_64 -isysroot "$SDK" $MINF $LDF -O2 -w -DA2X_SLOTS=1 -include "$D/a2x_flavour.h" ${A2X_BUILD_ID:+-DA2X_BUILD_ID="\"$A2X_BUILD_ID\""} ${A2X_SHIP:+-DA2X_SHIP=1 -ffile-prefix-map="$D"=. -Wl,-x} \
++"$X/clang" -arch x86_64 -c $SWIFT_ASM_FLAGS "$D/swift_door.s" -o "$D/swift_door.o" || exit 2
++"$X/clang" -arch x86_64 -isysroot "$SDK" $MINF $LDF $APPF -O2 -w -DA2X_SLOTS=1 -include "$D/a2x_flavour.h" ${A2X_BUILD_ID:+-DA2X_BUILD_ID="\"$A2X_BUILD_ID\""} ${A2X_SHIP:+-DA2X_SHIP=1 -ffile-prefix-map="$D"=. -Wl,-x} \
+   -Wl,-headerpad,0x2000 -Wl,-no_pie -Wl,-image_base,0x400000000 -Wl,-stack_size,0x3C00000 \
+   -Wl,-segaddr,__ARMRSV,0x100000000 \
+   -Wl,-sectcreate,__TEXT,__info_plist,"$D/infoplist_reserve.bin" \
+diff --git a/source/interp/objc_bridge.c b/source/interp/objc_bridge.c
+index 9bfc429223f2c9fd33cd58d1c80a1c3ef34f14da..b798985da9923a38d1ed916b83cef09e072a243e 100644
+--- a/source/interp/objc_bridge.c
++++ b/source/interp/objc_bridge.c
+@@ -2811,6 +2811,37 @@ static struct armcls *gCls; static unsigned long gNCls;
+       next. See __arm2x86_objc_register: waiting inside a single call cannot work, because the superclass may
+       live in an image that is registered later. */
+ static unsigned long *gOwed; static unsigned long gNOwed;
++#if defined(A2X_SWIFT_CELLS)
++/* Run the CALayer copy initializer through the same typed IMP used for
++   Objective-C classes. Swift classes keep in-place metadata, whose raw
++   guest IMP would otherwise execute under the fault handler. An exception
++   from an override must unwind back to QuartzCore's native action lookup.
++   Only bridge a matching guest override owned by this translated class. */
++static void a2x_bridge_layer_copy(Class cls) {
++    if (!cls || !is_arm((unsigned long)cls) || class_isMetaClass(cls)) return;
++    Class layer = objc_lookUpClass("CALayer");
++    if (!layer) return;
++    Class sup = class_getSuperclass(cls);
++    while (sup && sup != layer) sup = class_getSuperclass(sup);
++    if (!sup) return;
++    SEL copy = sel_registerName("initWithLayer:");
++    unsigned int count = 0;
++    Method *methods = class_copyMethodList(cls, &count);
++    for (unsigned int i = 0; i < count; ++i) {
++        Method method = methods[i];
++        if (method_getName(method) != copy) continue;
++        unsigned long armimp = (unsigned long)method_getImplementation(method);
++        const char *types = method_getTypeEncoding(method);
++        if (is_arm(armimp) && types && !strcmp(types, "@24@0:8@16")) {
++            IMP entry = make_imp(armimp, types, sel_getName(copy));
++            class_replaceMethod(cls, copy, entry, types);
++        }
++        break;
++    }
++    free(methods);
++}
++#endif
++
+ /* REALIZE A SWIFT CLASS LATE, NOT AT REGISTRATION — THE ORDER IS THE WHOLE BUG.
+       `_swift_updateClassMetadataImpl` finds a class's ivars with libobjc's own fast-data trick:
+           movabsq $0x7FFFFFFFFFF8, %rcx ; andq 32(%rax), %rcx   ; rcx = self->bits & FAST_DATA_MASK
+@@ -2847,6 +2878,9 @@ static void a2x_realize_now(struct armcls *e) {
+         }
+     }
+     rfs(e->n, 0);
++#if defined(A2X_SWIFT_CELLS)
++    a2x_bridge_layer_copy(e->n);
++#endif
+     busy = 0;
+ }
+ /* A CATEGORY ON A SWIFT CLASS THE IMAGE NEVER LISTED IS PARKED, NOT DROPPED. Such a class (Reminders'
+diff --git a/source/interp/swift_cells.h b/source/interp/swift_cells.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..23f0cabeab1a4c6f348e53f480ccac925d2ab97a
+--- /dev/null
++++ b/source/interp/swift_cells.h
+@@ -0,0 +1,211 @@
++/* A resolved Swift layout stores an absolute function pointer, often in
++   a dynamically instantiated record. These pointers do not pass through
++   the normal argument bridge. Only recognize the x86_64 Swift call sites
++   whose register use and value-witness signatures were checked on 26B123. */
++#include <sys/sysctl.h>
++
++enum a2x_cell_kind {
++    CELL_NONE, CELL_RELATIVE, CELL_SINGLE, CELL_MULTI, CELL_MULTI_REG,
++    CELL_GET_R15, CELL_GET_R12, CELL_STORE_R12, CELL_HASH_RESIZE, CELL_HASH_FIND, CELL_EQUAL_FIND,
++    CELL_DESTROY, CELL_KEYPATH_COPY, CELL_ITERATOR_NEXT
++};
++static int g_swift_layout_known;
++static unsigned g_swift_cell_n;
++static unsigned long g_swift_hashable, g_swift_equatable;
++
++static void a2x_swift_layout_init(void) {
++#if defined(__x86_64__) && defined(A2X_SWIFT_CELLS)
++    char version[32];
++    size_t size = sizeof version;
++    g_swift_layout_known = sysctlbyname("kern.osversion", version, &size, NULL, 0) == 0
++        && size == sizeof("26B123") && !memcmp(version, "26B123", size);
++#endif
++}
++
++/* Called with the return PC already attributed to libswiftCore. Require
++   both the enclosing function and the exact call form. The return offset
++   is relative to that function, independent of the shared cache slide. */
++static int a2x_swift_cell_kind(const Dl_info *di, unsigned long ret) {
++    const char *s = di->dli_sname;
++    const unsigned char *pc = (const unsigned char *)ret;
++    unsigned long delta = ret - (unsigned long)di->dli_saddr;
++    if (g_swift_layout_known && di->dli_saddr && delta >= 5) {
++#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
++        if (delta == 12 && !strcmp(s, "$ss21_ClosureBasedIteratorV4nextxSgyF")
++            && ret >= g_swc_lo + 12 && ret < g_swc_hi && g_swc_hi - ret >= 8
++            && !memcmp(pc - 12, "\x55\x48\x89\xe5\x41\x55\x50\x49\x89\xf5\xff\xd7"
++                                "\x48\x83\xc4\x08\x41\x5d\x5d\xc3", 20)) return CELL_ITERATOR_NEXT;
++#endif
++        /* This swift_release_dealloc implementation loads metadata from the
++           object, copies the object to swiftself, and calls metadata[-2]. */
++        if (!strcmp(s, "_swift_release_dealloc") && delta == 0x10
++            && !memcmp(pc - 9, "\x48\x8b\x07\x49\x89\xfd\xff\x50\xf0", 9)) return CELL_DESTROY;
++        /* The key-path projection helper tail-calls initializeWithCopy.
++           Several unrelated helpers return to the same PC. Check the
++           helper's loads and tail jump here, then prove the exact slot. */
++        if (!strcmp(s, "swift_getAtKeyPath") && delta == 0xf
++            && ret < g_swc_hi && g_swc_hi - ret >= 0x28c
++            && !memcmp(pc - 8, "\x49\x89\xf5\xe8\x11\0\0\0", 8)
++            && !memcmp(pc + 0x2b, "\x49\x8b\x75\0\x48\x8b\x96\x88\0\0\0\x48\x8b\x5a\xf8", 15)
++            && !memcmp(pc + 0x26d, "\x48\x8b\x43\x10", 4)
++            && !memcmp(pc + 0x28a, "\xff\xe0", 2)) return CELL_KEYPATH_COPY;
++        if (strstr(s, "singlePayloadEnumFNResolved") && (delta == 0x2b || delta == 0x39)
++            && !memcmp(pc-2, "\xff\x10", 2)) return CELL_SINGLE;
++        if (strstr(s, "multiPayloadEnumFNResolved")) {
++            if (delta == 0x46 && !memcmp(pc-2, "\xff\x10", 2)) return CELL_MULTI;
++            if (delta == 0x51 && !memcmp(pc-2, "\xff\xd1", 2)) return CELL_MULTI_REG;
++        }
++        if (!strcmp(s, "$sSNsSxRzSZ6StrideRpzrlE5IndexOwxxTm") && delta == 0x21
++            && !memcmp(pc-4, "\x41\xff\x57\x30", 4)) return CELL_GET_R15;
++        if (!strcmp(s, "$sSNsSxRzSZ6StrideRpzrlE5IndexOwcpTm")) {
++            if (delta == 0x29 && !memcmp(pc-5, "\x41\xff\x54\x24\x30", 5)) return CELL_GET_R12;
++            if (delta == 0x6f && !memcmp(pc-5, "\x41\xff\x54\x24\x38", 5)) return CELL_STORE_R12;
++        }
++        if (!strcmp(s, "$ss17_NativeDictionaryV20_copyOrMoveAndResize8capacity12moveElementsySi_SbtF")
++            && delta == 0x226 && !memcmp(pc-5, "\x41\xff\x54\x24\x20", 5)) return CELL_HASH_RESIZE;
++        if (!strcmp(s, "$ss22__RawDictionaryStorageC4findys10_HashTableV6BucketV6bucket_Sb5foundtxSHRzlF")
++            && delta == 0x1e && !memcmp(pc-3, "\xff\x52\x20", 3)) return CELL_HASH_FIND;
++        if (!strcmp(s, "$ss22__RawDictionaryStorageC4find_9hashValues10_HashTableV6BucketV6bucket_Sb5foundtx_SitSHRzlF")
++            && delta == 0xaa && !memcmp(pc-3, "\xff\x51\x08", 3)) return CELL_EQUAL_FIND;
++    }
++    return strstr(s, "PayloadEnumFN") ? CELL_RELATIVE : CELL_NONE;
++}
++
++static int stop_rd(unsigned long, unsigned long *);
++
++/* Resolve the witness table's protocol descriptor. A conformance is
++   four-byte aligned and its first word can reference the descriptor
++   directly or via a pointer in the image's import table. */
++static int a2x_swift_protocol(unsigned long table, unsigned long expected) {
++    unsigned long conformance;
++    if (!expected || !stop_rd(table, &conformance) || !conformance || (conformance & 3)) return 0;
++    int32_t relative;
++    mach_vm_size_t size = 0;
++    if (mach_vm_read_overwrite(mach_task_self(), conformance, sizeof relative,
++                               (mach_vm_address_t)&relative, &size) != KERN_SUCCESS
++        || size != sizeof relative || !relative) return 0;
++    unsigned long ref = conformance + (long)(relative & ~1);
++    if ((relative & 1) && !stop_rd(ref, &ref)) return 0;
++    return ref == expected;
++}
++
++#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
++/* A closure-based iterator stores (code, context) in a private box.
++   The next() witness tail calls a nonthrowing indirect-result closure.
++   Only convert its code field, and only if both native frames and the
++   complete path from the box to the closure can be established. */
++static unsigned long a2x_iterator_slot(const _STRUCT_X86_THREAD_STATE64 *ss, unsigned long tgt) {
++    unsigned long fp = ss->__rbp, ret, cell, box, type, offset, context;
++    if (!ss->__rax || ss->__rdi != tgt || ss->__rsi != ss->__r13
++        || fp < 24 || fp > ~0UL - 32 || fp - ss->__rsp != 24
++        || !stop_rd(fp + 8, &ret) || ret < g_swc_lo + 26 || ret >= g_swc_hi
++        || g_swc_hi - ret < 8) return 0;
++    /* _IteratorBox.next saves the box in its frame, then obtains the
++       iterator using its metadata field offset. The witness tail call
++       preserves that pointer in r13, which the inner frame saves. */
++    static const unsigned char box_next[] = {
++        0x55,0x48,0x89,0xe5,0x41,0x55,0x50,0x49,0x8b,0x4d,0x00,0x4c,0x03,0x69,0x78,
++        0x48,0x8b,0x79,0x68,0x48,0x8b,0x71,0x70,0xff,0x56,0x10,0x48,0x83,0xc4,0x08,
++        0x41,0x5d,0x5d,0xc3
++    };
++    if (memcmp((const void *)(ret - 26), box_next, sizeof box_next)
++        || !stop_rd(fp, &type) || type != fp + 32
++        || !stop_rd(fp + 24, &box) || !box || (box & 7)
++        || !stop_rd(fp - 8, &cell) || cell < box || cell - box != 16
++        || cell > ~0UL - 8 || (cell & 7)
++        || !stop_rd(box, &type) || !type || type > ~0UL - 0x78
++        || !stop_rd(type + 0x78, &offset) || offset != cell - box
++        || !stop_rd(cell + 8, &context) || context != ss->__r13) return 0;
++    return cell;
++}
++#endif
++
++/* The fault path has already checked the exact guest function entry.
++   For resolved enum tags, rax and the layout reader must name the same
++   slot, with the expected tag kind in the preceding layout word.
++   For value witnesses, validate the table against the type metadata
++   argument before selecting getEnumTagSinglePayload (6) or
++   storeEnumTagSinglePayload (7). */
++static unsigned long a2x_swift_slot(int kind, const _STRUCT_X86_THREAD_STATE64 *ss, unsigned long tgt) {
++    unsigned long word;
++#if A2X_SLOTS && defined(A2X_SWIFT_CELLS)
++    if (kind == CELL_ITERATOR_NEXT) return a2x_iterator_slot(ss, tgt);
++#endif
++    if (kind == CELL_KEYPATH_COPY) {
++        unsigned long key, type = ss->__rdx, witnesses;
++        if (ss->__rax != tgt || !ss->__rdi || !ss->__rsi || type < 8 || (type & 7)
++            || !stop_rd(ss->__r13, &key) || !key || key > ~0UL - 0x88
++            || !stop_rd(key + 0x88, &word) || word != type
++            || !stop_rd(type - 8, &witnesses) || !witnesses || witnesses > ~0UL - 16
++            || !stop_rd(witnesses + 16, &word) || word != tgt) return 0;
++        return witnesses + 16;
++    }
++    if (kind == CELL_DESTROY) {
++        unsigned long object = ss->__rdi, metadata = ss->__rax;
++        if (metadata < 16 || (metadata & 7) || !object || object != ss->__r13
++            || !stop_rd(object, &word) || word != metadata) return 0;
++        return metadata - 16;
++    }
++    if (kind == CELL_SINGLE || kind == CELL_MULTI || kind == CELL_MULTI_REG) {
++        unsigned long cell = ss->__rax;
++        if (kind == CELL_MULTI_REG && ss->__rcx != tgt) return 0;
++        if (cell < 8 || (cell & 7) || !stop_rd(ss->__rsi, &word) || word != cell
++            || !stop_rd(cell - 8, &word) || (word >> 56) != (kind == CELL_SINGLE ? 18 : 21)) return 0;
++        return cell;
++    }
++    /* Dictionary resizing passes the Hashable table in rdx and r12.
++       The key's type is in rsi. The seed is the first argument and
++       swiftself holds the key. Preserve the full Swift calling convention. */
++    if (kind == CELL_HASH_RESIZE || kind == CELL_HASH_FIND) {
++        unsigned long table = ss->__rdx;
++        if (kind == CELL_HASH_RESIZE && ss->__r12 != table) return 0;
++        if (!table || table > ~0UL - 32 || !a2x_swift_protocol(table, g_swift_hashable)) return 0;
++        return table + 32;
++    }
++    if (kind == CELL_EQUAL_FIND) {
++        unsigned long table = ss->__rcx;
++        if (!table || table > ~0UL - 8 || !ss->__rax || ss->__rax > ~0UL - 8
++            || !stop_rd(ss->__rax + 8, &word) || word != table
++            || !a2x_swift_protocol(table, g_swift_equatable)) return 0;
++        return table + 8;
++    }
++    unsigned long table = kind == CELL_GET_R15 ? ss->__r15 : ss->__r12;
++    unsigned long meta = kind == CELL_STORE_R12 ? ss->__rcx : ss->__rdx;
++    if (!table || (table & 7) || table > ~0UL - 56 || meta < 8
++        || !stop_rd(meta - 8, &word) || word != table) return 0;
++    switch (kind) {
++        case CELL_GET_R15: case CELL_GET_R12: return table + 48;
++        case CELL_STORE_R12: return table + 56;
++        default: return 0;
++    }
++}
++
++/* Only a private, already writable data slot in the translated process.
++   Never change page permissions. Another thread may already have installed
++   the canonical callback while this thread was entering the interpreter. */
++static void a2x_swift_cell_redirect(int kind, const _STRUCT_X86_THREAD_STATE64 *ss, unsigned long tgt) {
++    /* Iterator storage is owned by one short-lived box. It reuses the
++       existing canonical callback and consumes no metadata cache entry. */
++    if (kind != CELL_ITERATOR_NEXT && g_swift_cell_n >= 8192) return;
++    unsigned long cell = a2x_swift_slot(kind, ss, tgt);
++    if (!cell || (cell & 7) || cell > ~0UL - 8) return;
++    if (cell >= A2X_GUEST_BASE && cell < A2X_GUEST_BASE + A2X_GUEST_LEN
++        && (!guest_mapped(cell, 8) || !a2x_pg_sealed
++            || a2x_pg_sealed[(cell - A2X_GUEST_BASE) >> A2X_PG_SHIFT])) return;
++    mach_vm_address_t start = cell;
++    mach_vm_size_t size = 0;
++    mach_port_t object = MACH_PORT_NULL;
++    vm_region_basic_info_data_64_t info;
++    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
++    kern_return_t kr = mach_vm_region(mach_task_self(), &start, &size, VM_REGION_BASIC_INFO_64,
++                                     (vm_region_info_t)&info, &count, &object);
++    if (MACH_PORT_VALID(object)) mach_port_deallocate(mach_task_self(), object);
++    if (kr != KERN_SUCCESS || start > cell || size < 8 || cell - start > size - 8
++        || info.shared || info.protection != (VM_PROT_READ | VM_PROT_WRITE)) return;
++    unsigned long *slot = (unsigned long *)cell;
++    if (__atomic_load_n(slot, __ATOMIC_ACQUIRE) != tgt) return;
++    unsigned long cb = __arm2x86_cb(tgt);
++    if (cb && cb != tgt && __atomic_compare_exchange_n(slot, &tgt, cb, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
++        if (kind != CELL_ITERATOR_NEXT) g_swift_cell_n++;
++    }
++}
+diff --git a/source/interp/swift_door.s b/source/interp/swift_door.s
+index 7ae701d3284c7b6032f03a68cc5d678f9a7bfdfa..da038be5caa8de40c7e4ea159383433fde2f6d0b 100644
+--- a/source/interp/swift_door.s
++++ b/source/interp/swift_door.s
+@@ -92,6 +92,40 @@ ___arm2x86_swift_door:
+   movq  $16, %r10
+   // the guest's own stack words follow, in order, filling the rest of the 512-byte area
+ L_sd_copy:
++  .ifdef A2X_WM_BULK
++  // x6 and x7 may have filled 0, 8 or 16 bytes. Copy exactly the
++  // remaining bytes, including a possible last word, without rounding up.
++  leaq  (%rsp,%r10), %rdx
++  movl  $512, %eax
++  subq  %r10, %rax
++  xorl  %r11d, %r11d
++L_wm_copy64:
++  movdqu   0(%r9,%r11), %xmm0
++  movdqu  16(%r9,%r11), %xmm1
++  movdqu  32(%r9,%r11), %xmm2
++  movdqu  48(%r9,%r11), %xmm3
++  movdqu  %xmm0,  0(%rdx,%r11)
++  movdqu  %xmm1, 16(%rdx,%r11)
++  movdqu  %xmm2, 32(%rdx,%r11)
++  movdqu  %xmm3, 48(%rdx,%r11)
++  addq  $64, %r11
++  subq  $64, %rax
++  cmpq  $64, %rax
++  jae   L_wm_copy64
++  testq %rax, %rax
++  jz    L_sd_done
++  // Remaining length is 48 or 56. xmm0..3 are loaded from vs below.
++  movdqu   0(%r9,%r11), %xmm0
++  movdqu  16(%r9,%r11), %xmm1
++  movdqu  32(%r9,%r11), %xmm2
++  movdqu  %xmm0,  0(%rdx,%r11)
++  movdqu  %xmm1, 16(%rdx,%r11)
++  movdqu  %xmm2, 32(%rdx,%r11)
++  cmpq  $56, %rax
++  jne   L_sd_done
++  movq  48(%r9,%r11), %rax
++  movq  %rax, 48(%rdx,%r11)
++  .else
+   xorq  %r11, %r11
+ L_sd_loop:
+   movq  %r10, %rdx
+@@ -102,6 +136,7 @@ L_sd_loop:
+   movq  %rax, (%rsp,%rdx,1)
+   incq  %r11
+   jmp   L_sd_loop
++  .endif
+ L_sd_done:
+ 
+   movdqu    0(%r15), %xmm0
+diff --git a/tests/native/layer_copy.m b/tests/native/layer_copy.m
+new file mode 100644
+index 0000000000000000000000000000000000000000..0f639c006e4dfa7db0d7e17a36d7981515755669
+--- /dev/null
++++ b/tests/native/layer_copy.m
+@@ -0,0 +1,53 @@
++// macOS 27.2 with Metal, from tests/native. Build for both x86_64 and arm64.
++//   clang -arch arm64 -fobjc-arc -c layer_copy.m -o /tmp/layer_copy.o
++//   swiftc -target arm64-apple-macosx27.2 -O -parse-as-library layer_copy.swift /tmp/layer_copy.o -framework Metal -framework QuartzCore -o /tmp/layer_copy
++// Run the x86_64 binary directly and the arm64 binary through a2xhost-mac.
++#import <Foundation/Foundation.h>
++#import <Metal/Metal.h>
++#import <QuartzCore/QuartzCore.h>
++
++extern void *makeModel(void);
++extern int32_t copyCount(void);
++
++int main(void) {
++    @autoreleasepool {
++        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
++        MTLTextureDescriptor *desc = [MTLTextureDescriptor
++            texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:64 height:64 mipmapped:NO];
++        desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
++        id<MTLTexture> texture = [device newTextureWithDescriptor:desc];
++        if (!texture) return 2;
++        CARenderer *renderer = [CARenderer rendererWithMTLTexture:texture options:nil];
++        if (!renderer) return 3;
++
++        CGRect bounds = CGRectMake(0, 0, 64, 64);
++        CALayer *parent = [CALayer layer];
++        parent.frame = bounds;
++        CALayer *model = CFBridgingRelease(makeModel());
++        model.frame = bounds;
++        model.mask.frame = bounds;
++        [parent addSublayer:model];
++        renderer.bounds = bounds;
++        renderer.layer = parent;
++        [CATransaction flush];
++        [renderer beginFrameAtTime:CACurrentMediaTime() timeStamp:NULL];
++        [renderer addUpdateRect:bounds];
++        [renderer render];
++        [renderer endFrame];
++        CFRunLoopRunInMode(kCFRunLoopDefaultMode, .025, false);
++
++        model.frame = bounds;
++        if (copyCount() != 0) return 4;
++        // Implicit action lookup catches the exception raised by setMask:
++        // on the copy. A raw guest IMP used to lose that native handler.
++        for (int i = 0; i < 200; ++i) {
++            @autoreleasepool {
++                model.frame = CGRectOffset(bounds, 5, 0);
++                model.frame = bounds;
++                if (!CGRectEqualToRect(model.frame, bounds) || !model.mask) return 5;
++            }
++        }
++        printf("copies=%d position=%.1f\n", copyCount(), model.position.x);
++        return copyCount() == 400 ? 0 : 6;
++    }
++}
+diff --git a/tests/native/layer_copy.swift b/tests/native/layer_copy.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..7cdd75e42d1fd7ffcc653d5430929474950753f8
+--- /dev/null
++++ b/tests/native/layer_copy.swift
+@@ -0,0 +1,32 @@
++import QuartzCore
++
++// A Swift override must remain callable by native QuartzCore when it creates
++// the presentation layer for an implicit animation.
++@objc(LayerCopyProbe)
++final class LayerCopyProbe: CALayer, @unchecked Sendable {
++    private static var copies: Int32 = 0
++    private let overlayMask = CALayer()
++
++    override init() {
++        super.init()
++        mask = overlayMask
++    }
++
++    override init(layer: Any) {
++        super.init(layer: layer)
++        Self.copies += 1
++        mask = overlayMask
++    }
++
++    required init?(coder: NSCoder) { return nil }
++
++    static func count() -> Int32 { copies }
++}
++
++@_cdecl("makeModel")
++public func makeModel() -> UnsafeMutableRawPointer {
++    return Unmanaged.passRetained(LayerCopyProbe()).toOpaque()
++}
++
++@_cdecl("copyCount")
++public func copyCount() -> Int32 { LayerCopyProbe.count() }
+diff --git a/tests/native/swift_cells.c b/tests/native/swift_cells.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..c54d4ec2e3d004fa39a7d98a0bad565daf422fcc
+--- /dev/null
++++ b/tests/native/swift_cells.c
+@@ -0,0 +1,61 @@
++// x86_64 macOS 27.2 (26B123). Build for both x86_64 and arm64.
++// clang -O2 -arch arm64 swift_cells.c -L"$(xcrun --show-sdk-path)/usr/lib/swift" -lswiftCore -o /tmp/swift_cells
++// Run arm64 through a host built with A2X_APP_PROFILE=WindowManager.
++// Run x86_64 directly. A generic host is the high-fault control.
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/resource.h>
++#include <time.h>
++
++extern void *swift_cvw_initWithCopy(void *, const void *, const void *);
++extern void swift_cvw_destroy(void *, const void *);
++
++static volatile unsigned calls;
++__attribute__((used, noinline)) static uint32_t enum_tag(const uint64_t *value) {
++    ++calls;
++    return *value & 1;
++}
++
++// Resolved single- and multi-payload layout strings. The input alternates tags.
++static const uint64_t single[] = {0, 0, UINT64_C(18) << 56, 0, 8, 8, 8, 0};
++static const uint64_t multi[]  = {0, 0, UINT64_C(21) << 56, 0, 2, 16, 8, 0, 8, 8, 8, 0};
++
++static int exercise(const char *name, const uint64_t *layout, size_t size) {
++    uint64_t *description = malloc(size);
++    if (!description) return 1;
++    memcpy(description, layout, size);
++    description[3] = (uintptr_t)enum_tag;
++    uintptr_t records[4] = {(uintptr_t)description, 0, 0, 0};
++    void *metadata = &records[2];
++    uint64_t in = 1, out = 0;
++    swift_cvw_initWithCopy(&out, &in, metadata);
++    swift_cvw_destroy(&out, metadata);
++    calls = 0;
++    struct rusage a, b;
++    getrusage(RUSAGE_SELF, &a);
++    uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC);
++    int ok = 1;
++    for (int i = 0; i < 2000; ++i) {
++        in = i + 1;
++        out = 0;
++        swift_cvw_initWithCopy(&out, &in, metadata);
++        ok &= out == in;
++        swift_cvw_destroy(&out, metadata);
++    }
++    uint64_t ns = clock_gettime_nsec_np(CLOCK_MONOTONIC) - start;
++    getrusage(RUSAGE_SELF, &b);
++    free(description);
++    long faults = b.ru_minflt - a.ru_minflt;
++    printf("%s calls=%u faults=%ld ms=%.3f\n", name, calls, faults, ns / 1e6);
++    if (!ok || calls != 4000) return 2;
++    // Allow first-use faults. Repeated signal delivery costs one per tag.
++    return faults < 1000 ? 0 : 3;
++}
++
++int main(void) {
++    int a = exercise("single", single, sizeof single);
++    int b = exercise("multi", multi, sizeof multi);
++    return a ? a : b;
++}
+diff --git a/tests/native/swift_dictionary.swift b/tests/native/swift_dictionary.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..524bc0289d249a8a1c697f117292dd513b0520c6
+--- /dev/null
++++ b/tests/native/swift_dictionary.swift
+@@ -0,0 +1,59 @@
++// swiftc -O -target arm64-apple-macosx27.2 -parse-as-library swift_dictionary.swift -o /tmp/dictionary
++// SWIFT_DETERMINISTIC_HASHING=1 ./a2xhost-mac /tmp/dictionary
++// Compare with the same test built for x86_64. Adjacent keys collide intentionally.
++import Darwin
++
++private var hashes = 0
++private var comparisons = 0
++
++private struct Key: Hashable {
++    let index: Int
++    let group: Int
++
++    @inline(never) static func == (lhs: Key, rhs: Key) -> Bool {
++        comparisons += 1
++        return lhs.index == rhs.index && lhs.group == rhs.group
++    }
++
++    @inline(never) func hash(into hasher: inout Hasher) {
++        hashes += 1
++        hasher.combine(group)
++    }
++}
++
++@inline(never) @_optimize(none)
++private func resize<T: Hashable>(_ keys: [T]) -> Int {
++    var table: [T:Int] = [:]
++    for (index, key) in keys.enumerated() { table[key] = index }
++    table.reserveCapacity(2 * keys.count)
++    let other = table
++    table.reserveCapacity(4 * keys.count)
++    var sum = 0
++    for (index, key) in keys.enumerated() {
++        guard let first = table.removeValue(forKey: key), let second = other[key],
++              first == index, second == first else { return -1 }
++        sum += first
++    }
++    return table.isEmpty && other.count == keys.count ? sum : -1
++}
++
++@main struct Check {
++    static func main() {
++        let count = 256
++        let keys = (0..<count).map { Key(index: $0, group: $0 / 2) }
++        guard resize(Array(keys.prefix(8))) == 28 else { exit(1) }
++        hashes = 0
++        comparisons = 0
++        var old = rusage()
++        var new = rusage()
++        getrusage(RUSAGE_SELF, &old)
++        let start = clock_gettime_nsec_np(CLOCK_MONOTONIC)
++        let total = resize(keys)
++        let duration = clock_gettime_nsec_np(CLOCK_MONOTONIC) - start
++        getrusage(RUSAGE_SELF, &new)
++        print("sum",total,"hashes",hashes,"equals",comparisons,"faults",new.ru_minflt-old.ru_minflt,"ns",duration)
++        guard total == count*(count-1)/2, hashes >= count * 2, comparisons >= 2 * count else { exit(2) }
++        // The unbridged control faults on almost every hash and equality call.
++        guard new.ru_minflt - old.ru_minflt < 1000 else { exit(3) }
++    }
++}
+diff --git a/tests/native/swift_iterator.swift b/tests/native/swift_iterator.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..b236b020b61ba5e41b182e992dc7fdb01c74b418
+--- /dev/null
++++ b/tests/native/swift_iterator.swift
+@@ -0,0 +1,54 @@
++// swiftc -target arm64-apple-macosx27.2 -O swift_iterator.swift -o /tmp/iterator
++// Run through the WindowManager host. Also compare with a native x86_64 build.
++import Darwin
++
++final class State {
++    static var live = 0
++    let count: Int
++    init(_ count: Int) { self.count = count; State.live += 1 }
++    deinit { State.live -= 1 }
++}
++
++struct Item {
++    let a, b, c, d: Int
++    let state: State
++}
++
++@inline(never) func sequence(_ n: Int) -> AnySequence<Item> {
++    let state = State(n)
++    return AnySequence {
++        var i = 0
++        return AnyIterator<Item> {
++            defer { i += 1 }
++            guard i < state.count else { return nil }
++            return Item(a: i, b: i + 4, c: i + 5, d: i + 6, state: state)
++        }
++    }
++}
++
++// Exercise both early exit and exhaustion. Each iterator owns a fresh context.
++@inline(never) func probe<S: Sequence>(_ input: S, _ target: Int) -> Int where S.Element == Item {
++    var sum = 0
++    let found = input.contains { item in
++        sum += item.a + item.b + item.c + item.d + item.state.count
++        return item.a == target
++    }
++    return found ? sum : -sum
++}
++
++@inline(never) func loop(_ count: Int) -> Int {
++    var total = 0
++    for i in 0..<count { total += probe(sequence(13), i % 14) }
++    return total
++}
++
++guard loop(100) == 23384 else { exit(1) }
++var before = rusage(), after = rusage()
++getrusage(RUSAGE_SELF, &before)
++let total = loop(2800)
++getrusage(RUSAGE_SELF, &after)
++let faults = after.ru_minflt - before.ru_minflt
++print("sum", total, "live", State.live, "faults", faults)
++guard total == 665600, State.live == 0 else { exit(2) }
++// On 26B123 the original host faults about 24k times, the typed path about 6k.
++guard faults < 14000 else { exit(3) }
+diff --git a/tests/native/swift_stack.c b/tests/native/swift_stack.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..03e6d70eaac188930afa519be1f7458cd03e6037
+--- /dev/null
++++ b/tests/native/swift_stack.c
+@@ -0,0 +1,51 @@
++// From tests/native on x86_64 macOS. Run with and without the assembler flag.
++// clang -Wa,-defsym,A2X_WM_BULK=1 -c ../../source/interp/swift_door.s -o /tmp/door.o
++// clang -O2 swift_stack.c /tmp/door.o -o /tmp/stack
++#include <stdio.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <unistd.h>
++
++extern void __arm2x86_swift_door(unsigned long, unsigned long *, unsigned char *,
++                                 unsigned long, unsigned long, unsigned long *);
++extern void capture(void), capture_pop(void);
++
++// Snapshot the 64 words seen by the callee, including any spilled x6 and x7.
++// The second return sequence follows the Swift async calling convention.
++__asm__(".text\n"
++        "_capture:\n"
++        "leaq 8(%rsp), %rsi\nmovl $64, %ecx\ncld\nrep movsq\nmovl $1234, %eax\nretq\n"
++        "_capture_pop:\n"
++        "leaq 8(%rsp), %rsi\nmovl $64, %ecx\ncld\nrep movsq\nmovl $1234, %eax\nretq $8\n");
++
++int main(void) {
++    unsigned long xs[32] = {0}, out[64];
++    unsigned char vs[512] = {0};
++    int page = getpagesize();
++    char *mem = mmap(NULL, 2 * page, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
++    if (mem == MAP_FAILED || mprotect(mem + page, page, PROT_NONE)) return 1;
++
++    for (unsigned r = 0; r < 1024; ++r) {
++        for (unsigned count = 6; count <= 8; ++count) {
++            unsigned extra = count - 6;
++            // Put the last argument immediately before the guard page.
++            unsigned long *sp = (unsigned long *)(mem + page) - (64 - extra);
++            for (unsigned i = 0; i < 64 - extra; ++i) sp[i] = (r * 127UL) ^ i ^ 0x567889UL;
++            for (unsigned pop = 0; pop < 2; ++pop) {
++                unsigned long popped = 42;
++                memset(out, 0, sizeof out);
++                xs[0] = (unsigned long)out;
++                xs[6] = 0xA56;
++                xs[7] = 0xA57;
++                __arm2x86_swift_door((unsigned long)(pop ? capture_pop : capture),
++                                     xs, vs, (unsigned long)sp, count, &popped);
++                if (xs[0] != 1234 || popped != 8 * pop) return 2;
++                for (unsigned i = 0; i < extra; ++i) if (out[i] != xs[i + 6]) return 3;
++                for (unsigned i = extra; i < 64; ++i) if (out[i] != sp[i - extra]) return 4;
++            }
++        }
++    }
++    munmap(mem, 2 * page);
++    puts("6144 stack checks passed");
++    return 0;
++}
+diff --git a/tests/native/swift_witness.swift b/tests/native/swift_witness.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..5c6ce2b2315120418ff6012aed69cedc08fbb6ae
+--- /dev/null
++++ b/tests/native/swift_witness.swift
+@@ -0,0 +1,60 @@
++// swiftc -O -target arm64-apple-macosx27.2 -parse-as-library swift_witness.swift -o /tmp/witness
++// Run under the WindowManager host, then repeat for x86_64 without the host.
++import Darwin
++
++private var destroyed = 0
++private final class Ref {
++    let number: Int
++    init(_ n: Int) { number = n }
++    deinit { destroyed += 1 }
++}
++private enum Entry {
++    case ref(Ref, Int)
++    case name(String)
++    case none
++}
++private struct Payload<T> {
++    var value: T
++    var other: Entry?
++}
++
++@inline(never) @_optimize(none)
++private func check<T>(_ item: T, _ n: Int) -> Int {
++    var table = [Int:T]()
++    for i in 0..<n { table[i] = item }
++    table.reserveCapacity(2 * n)
++    var copy = table
++    copy.reserveCapacity(3 * n)
++    var hits = 0
++    for i in 0..<n {
++        if table.removeValue(forKey: i) != nil { hits += 1 }
++        if copy[i] != nil { hits += 1 }
++    }
++    return hits
++}
++@inline(never)
++private func run(_ count: Int) -> Int {
++    let token = Ref(33)
++    let value = Entry.ref(token, 9)
++    let packet = Payload(value: value, other: .name("a long-lived string in a Swift dictionary"))
++    let one = check(Optional<Entry>.some(value), count)
++    let two = check(packet, count)
++    let three = check(Optional<Payload<Entry>>.none, count)
++    guard case .ref(let other, 9) = packet.value, other === token, other.number == 33 else { return -1 }
++    return one + two + three
++}
++@main struct Check {
++    static func main() {
++        var old = rusage()
++        var new = rusage()
++        let n = 256
++        guard run(16) == 96, destroyed == 1 else { exit(2) }
++        getrusage(RUSAGE_SELF, &old)
++        let start = clock_gettime_nsec_np(CLOCK_MONOTONIC)
++        let checksum = run(n)
++        let dt = clock_gettime_nsec_np(CLOCK_MONOTONIC) - start
++        getrusage(RUSAGE_SELF, &new)
++        print("items", n, "ns", dt, "faults", new.ru_minflt-old.ru_minflt, "check", checksum, "destroyed", destroyed)
++        guard checksum == 6*n, destroyed == 2 else { exit(3) }
++    }
++}
+diff --git a/tests/native/window_drag_table.c b/tests/native/window_drag_table.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..71ac562d96c957f835ebf2ffacd0c32f7cd6851d
+--- /dev/null
++++ b/tests/native/window_drag_table.c
+@@ -0,0 +1,30 @@
++// clang -arch arm64 -O2 window_drag_table.c window_drag_table.s -o /tmp/drag_table
++// Run with the WindowManager host. The generic host is the high-fault control.
++#include <stdint.h>
++#include <sys/resource.h>
++#include <stdio.h>
++#include <time.h>
++extern int table_dispatch(uint64_t);
++extern int other_table(void);
++extern int outside_index(void);
++extern int64_t signed_word(int32_t *, uint64_t);
++int main(void) {
++    const int expect[]={11,27,13,79,101,11,11,11};
++    if (other_table()!=27 || outside_index()!=13 || table_dispatch(UINT64_MAX)!=11) return 3;
++    int32_t w[4]={-55,-345,117,234};
++    for (int j=0;j<64;j++) {
++        w[j&3]=(int32_t)(j*j-1098);
++        if (signed_word(w,j&3)!=w[j&3]) return 4;
++        if (table_dispatch(j&7)!=expect[j&7]) return 5;
++    }
++    long sum=0;
++    struct rusage a,b;
++    getrusage(RUSAGE_SELF,&a);
++    uint64_t t=clock_gettime_nsec_np(CLOCK_MONOTONIC);
++    for (int i=0;i<8192;i++) sum+=table_dispatch(i&7);
++    t=clock_gettime_nsec_np(CLOCK_MONOTONIC)-t;
++    getrusage(RUSAGE_SELF,&b);
++    printf("switch calls=8192 sum=%ld faults=%ld ns=%llu\n",sum,b.ru_minflt-a.ru_minflt,(unsigned long long)t);
++    if (sum != (11+27+13+79+101+11+11+11)*1024L) return 6;
++    return b.ru_minflt-a.ru_minflt < 1000 ? 0 : 7;
++}
+diff --git a/tests/native/window_drag_table.s b/tests/native/window_drag_table.s
+new file mode 100644
+index 0000000000000000000000000000000000000000..a0facb1d7cf29bd3728c29757553e00e8f4c1b39
+--- /dev/null
++++ b/tests/native/window_drag_table.s
+@@ -0,0 +1,65 @@
++.text
++.p2align 2
++.globl _table_dispatch
++_table_dispatch:
++    mov x16, x0
++    b Lbound
++Lback:
++    mov w0, #13
++    ret
++Lbound:
++    cmp x16, #4
++    csel x16, x16, xzr, ls
++    adrp x17, Lwords@PAGE
++    add x17, x17, Lwords@PAGEOFF
++Lfetch:
++    ldrsw x16, [x17, x16, lsl #2]
++Lorigin:
++    adr x17, Lorigin
++    add x16, x17, x16
++    br x16
++Lfirst:
++    mov w0, #11
++    ret
++Lsecond:
++    mov w0, #27
++    ret
++Lthird:
++    mov w0, #79
++    ret
++Lflags:
++    cset w0, eq
++    add w0, w0, #100
++    ret
++.p2align 2
++Lwords:
++    .long Lfirst-Lorigin
++    .long Lsecond-Lorigin
++    .long Lback-Lorigin
++    .long Lthird-Lorigin
++    .long Lflags-Lorigin
++    .long Lback-Lorigin
++.globl _outside_index
++_outside_index:
++    mov x16, #5
++    adrp x17, Lwords@PAGE
++    add x17, x17, Lwords@PAGEOFF
++    b Lfetch
++.globl _other_table
++_other_table:
++    mov x16, #0
++    adrp x17, Lwords@PAGE
++    add x17, x17, Lwords@PAGEOFF
++    add x17, x17, #4
++    b Lfetch
++.globl _signed_word
++_signed_word:
++    mov x16, x1
++    mov x17, x0
++    ldrsw x16, [x17, x16, lsl #2]
++    mov x0, x16
++    ret
++
++// Keep the dispatch table on a full text page, as in WindowManager.
++.p2align 12
++.space 8192

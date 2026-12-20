@@ -1,0 +1,65 @@
+{
+  "base": "3c1fa1ea494ca7741d9ece97d4ffa7e58b7acce8",
+  "patches": {
+    "finder-spotlight": {
+      "sha256": "6bc18dbda863b89aa85bffd3150b406b45b8e73f8b7454d85f90ba6d3aa4d7ee",
+      "tree": "77bf27f66ecb02cc167356996951407847ac7662",
+      "from": "9078bebcb720486a14a6f5280da85f80ed087b6c"
+    },
+    "dock": {
+      "sha256": "99feae1d1b7b483b1d2ca0e3ce592ebfdc2e8fc80890fce487ae3ac7afcbdf70",
+      "tree": "a11ddfa07430a08f7e7001dcf40fb7ce34d02597",
+      "from": "e825a66283fafadb4137680e1dd911de00d6e046"
+    },
+    "menubar": {
+      "sha256": "5bb2bd3d5173643f365571bc1a405a697d2885bbc30726111fbbe12854d94336",
+      "tree": "21ba2ae1d0a39af07201550ba634c5797c657515",
+      "from": "7cc493959bf83bc917a3e2ca64bf5d14dc861973"
+    },
+    "settings-links": {
+      "sha256": "bf52de3b44d62735d3625371387ddb726914de451f1b0229abfb24c8866f14db",
+      "tree": "324e43137f9c3a6ffec6d96db09e9b93c1783a30",
+      "from": "7ac9139640ae091100c0d63faee4b1b65a0d9afd"
+    },
+    "calendar": {
+      "sha256": "cc357a6abaf9be6662b8a98be9654c002e546600813e9630132fe9da55fa49fb",
+      "tree": "a279a5a964109492dc787d8a36c220ffbc68986d",
+      "from": "ebe6ae4b2f8fbefcf0e0dbc72f401dbc5bc9e8a9"
+    },
+    "archive": {
+      "sha256": "6dff3a757298916a2cc5b22ccd52e897761e9e0c2366b62d44796fce25bfa1a7",
+      "tree": "d8267fbbcb147cd17eb445910c52482490d84ef1",
+      "from": "e5f0e2450523efe4bb77e276979bc716d7fa9d0a"
+    },
+    "preview": {
+      "sha256": "918b596c74c22e961f5f0724798ef4cdd919879412250c6c508a8798c0b68f3b",
+      "tree": "ebc9e09e864ccc8adc0131b92d142722a4012b32",
+      "from": "1d5de1010bfa6223e0c43f6831a7ed7087780ca6"
+    },
+    "quicklook": {
+      "sha256": "b596a61a791f9c1bd0c1006768ae52dcbf92598c4f3f0fd0f019af8b0cea0ac0",
+      "tree": "f0e2008a0640911de6f90bb35da57e461b45e72b",
+      "from": "b3ff4993053a3269f01f801674cd493d44ec2ab0"
+    },
+    "settings-icons": {
+      "sha256": "a51569f1bb09a09f13703f4b8b599d5bff8b542d4b71a8552e9afaca3afc51a4",
+      "tree": "d016fb7c6d0262b1bc67895fef72ddf05b41a3fc",
+      "from": "6f84f6204b21c413c52b79ceeffbcd7931124535 / tests/native/settings_icons.m"
+    },
+    "webkit-gpu": {
+      "sha256": "f8c11de0e7e9ddc1ad2d4bde1d3cccd4b907c91944353c9bb4d7ae47b8bbaf2d",
+      "tree": "cd1b3acf7ad3f422f0e60cbbcda9a5b13d123501",
+      "from": "26B123 / nvmtl_schedule_policy.h"
+    },
+    "capture": {
+      "sha256": "36c6dd2b7a2e314feca3c68b4aeed86aee5ca3e374084efbb8ec58baec121f13",
+      "tree": "76ed0f613bc395d9775fcbbbba652a9975d4fab1",
+      "from": "26B123 / NVMTL capture r2"
+    },
+    "windowmanager": {
+      "sha256": "0b3fe9d4691597154fc4b5e67b14740b3308d45d67334284cef3c5e24e7d1dd0",
+      "tree": "fec0d234b20de43ec0137cd43f91a163d6ef516c",
+      "from": "5ae27c0bfa1fb712f68c9b76224769fd07c886f7"
+    }
+  }
+}

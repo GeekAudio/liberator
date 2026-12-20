@@ -1,0 +1,234 @@
+diff --git a/docs/TROUBLESHOOTING.md b/docs/TROUBLESHOOTING.md
+index 25ac118dd2a422a6f420181827f938431ffb6748..b2a3e3c23a91dff8fdb9b02a46ede4d541a49626 100644
+--- a/docs/TROUBLESHOOTING.md
++++ b/docs/TROUBLESHOOTING.md
+@@ -55,6 +55,7 @@ stick made by an old 1401 keeps the old problem until you make it again.
+ | Hardware video encoding off on RTX 5070 Ti and similar cards | The card has no first encoder engine, and the encoder only tried that one. | Fixed in the encoder (it uses the first engine the card has). |
+ | "Quadro T1200 / T-series … is older than the driver supports" | The installer's list did not include every Turing workstation card. | Fixed in 1.14: every Turing or newer card is accepted. |
+ | The app edits the wrong OpenCore partition | Two OpenCore partitions on the macOS disk. | Fixed in 1.14 (the boot arguments decide which one started the Mac). |
++| On macOS 27.2 (26B123) with A2X, About This Mac > More Info says no app can open `x-apple.systempreferences:` | LaunchServices may still list System Settings as unsupported. | From the repository root, run [`mac/tools/system-settings.sh`](../mac/tools/system-settings.sh) in the affected account without sudo. If it reports a stale entry, run `mac/tools/system-settings.sh --apply` to register just System Settings again. Retry More Info and check that General > About opens. |
+ 
+ ## 4. Getting back in
+ 
+diff --git a/mac/tools/system-settings.sh b/mac/tools/system-settings.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..d6a1641f5fbc2324a2b1238d36f5c686bd55bfb4
+--- /dev/null
++++ b/mac/tools/system-settings.sh
+@@ -0,0 +1,82 @@
++#!/bin/bash
++# Check the affected desktop account before refreshing a single registration.
++set -u -o pipefail
++
++host=/usr/libexec/a2x/a2xhost-mac
++registrar=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
++app='/System/Applications/System Settings.app'
++
++dump_bundles() {
++    # A translated client can find the bundle by ID even when the URL has no handler.
++    /usr/bin/arch -x86_64 "$registrar" -dump Bundle
++}
++
++registration() {
++    # The A2X slice gate adds the Intel bit (0x8) when the app is registered.
++    dump_bundles | LC_ALL=C /usr/bin/awk '
++        /^---/ { target = 0 }
++        /^path:/ {
++            target = /^path:[[:space:]]+\/System\/Applications\/System Settings[.]app[[:space:]]+\(0x/
++            if (target) records++
++        }
++        target && /^identifier:/ { id = $2 }
++        target && /^claimed schemes:/ { claims = /[[:space:],]x-apple[.]systempreferences:([[:space:],]|$)/ }
++        target && /^slices:/ { mask = $NF }
++        target && /^item flags:/ {
++            application = /[[:space:]]application([[:space:]]|$)/
++            unsupported = /[[:space:]]unsupported-format([[:space:]]|$)/
++        }
++        END {
++            if (records != 1 || id != "com.apple.systempreferences" || !claims || !application) print "unknown"
++            else if (unsupported && mask == "(0000000000020100)") print "stale"
++            else if (!unsupported && mask == "(0000000000020108)") print "compatible"
++            else print "unknown"
++        }'
++}
++
++check_settings() {
++    local state
++    if ! state=$(registration); then
++        echo "Could not read the LaunchServices registration." >&2
++        return 2
++    fi
++    case "$state" in
++        compatible) echo "System Settings already has the A2X registration."; return 0 ;;
++        stale) echo "LaunchServices marks System Settings as unsupported." ;;
++        *) echo "Unrecognized System Settings registration. Nothing changed." >&2; return 2 ;;
++    esac
++
++    if [[ ${1:-} != --apply ]]; then
++        echo "Run again with --apply to refresh this registration."
++        return 1
++    fi
++    if ! "$host" "$registrar" -f -v "$app"; then
++        echo "Failed to register System Settings through A2X." >&2
++        return 1
++    fi
++    if ! state=$(registration) || [[ $state != compatible ]]; then
++        echo "Could not verify the refreshed System Settings registration." >&2
++        return 1
++    fi
++    echo "Registration refreshed. Check About This Mac > More Info."
++}
++
++main() {
++    if [[ $# -gt 1 || ( $# -eq 1 && $1 != --apply ) ]]; then
++        echo "Usage: $0 [--apply]" >&2
++        return 2
++    fi
++    if [[ $EUID == 0 || $EUID != "$(/usr/bin/stat -f %u /dev/console)" ]]; then
++        echo "Run from the affected desktop account without sudo." >&2
++        return 2
++    fi
++    if [[ $(/usr/bin/sw_vers -buildVersion) != 26B123 || ! -x $host || ! -x $registrar ]]; then
++        echo "Requires macOS 27.2 build 26B123 with A2X and lsregister." >&2
++        return 2
++    fi
++    check_settings "$@"
++}
++
++if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
++    main "$@"
++fi
+diff --git a/mac/tools/system_settings_urls.c b/mac/tools/system_settings_urls.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..9f80ad2b443b8223713b90187400c888cfa1e87d
+--- /dev/null
++++ b/mac/tools/system_settings_urls.c
+@@ -0,0 +1,62 @@
++// Look up handlers without launching the apps or changing any defaults.
++#include <CoreServices/CoreServices.h>
++#include <stdbool.h>
++#include <stdio.h>
++#include <string.h>
++
++static bool is_system_settings(CFURLRef app) {
++    if (!app)
++        return false;
++    CFStringRef path = CFURLCopyFileSystemPath(app, kCFURLPOSIXPathStyle);
++    if (!path)
++        return false;
++    bool matches = CFEqual(path, CFSTR("/System/Applications/System Settings.app"));
++    CFRelease(path);
++    return matches;
++}
++
++static bool check_handler(const char *address, bool expect_settings) {
++    CFURLRef url = CFURLCreateWithBytes(NULL, (const UInt8 *)address, strlen(address), kCFStringEncodingUTF8, NULL);
++    if (!url)
++        return false;
++    CFErrorRef error = NULL;
++    CFURLRef app = LSCopyDefaultApplicationURLForURL(url, kLSRolesAll, &error);
++    CFArrayRef candidates = LSCopyApplicationURLsForURL(url, kLSRolesAll);
++    CFIndex count = candidates ? CFArrayGetCount(candidates) : 0;
++    bool matches = expect_settings ? is_system_settings(app) : app != NULL;
++    bool ok = matches && count > 0 && !error;
++    printf("%s error=%ld candidates=%ld %s\n", address, error ? CFErrorGetCode(error) : 0, count, ok ? "PASS" : "FAIL");
++    if (app)
++        CFRelease(app);
++    if (error)
++        CFRelease(error);
++    if (candidates)
++        CFRelease(candidates);
++    CFRelease(url);
++    return ok;
++}
++
++int main(void) {
++    bool about = check_handler("x-apple.systempreferences:com.apple.SystemProfiler.AboutExtension", true);
++    bool update = check_handler("x-apple.systempreferences:com.apple.Software-Update-Settings.extension", true);
++    bool navigation = check_handler("settings-navigation://", true);
++    bool https = check_handler("https://example.invalid/", false);
++
++    // The bundle lookup alone succeeded in the translated client during the failure.
++    CFErrorRef error = NULL;
++    CFArrayRef apps = LSCopyApplicationURLsForBundleIdentifier(CFSTR("com.apple.systempreferences"), &error);
++    CFIndex count = apps ? CFArrayGetCount(apps) : 0;
++    bool found = false;
++    for (CFIndex i = 0; i < count; ++i) {
++        if (is_system_settings(CFArrayGetValueAtIndex(apps, i)))
++            found = true;
++    }
++    printf("com.apple.systempreferences error=%ld locations=%ld SystemSettings=%s\n", error ? CFErrorGetCode(error) : 0,
++           count, found ? "yes" : "no");
++    bool ok = about && update && navigation && https && found && !error;
++    if (apps)
++        CFRelease(apps);
++    if (error)
++        CFRelease(error);
++    return ok ? 0 : 1;
++}
+diff --git a/mac/tools/test_system_settings.sh b/mac/tools/test_system_settings.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..c972591d2ca7824edebe2f96402969af429eb828
+--- /dev/null
++++ b/mac/tools/test_system_settings.sh
+@@ -0,0 +1,60 @@
++#!/bin/bash
++# Replay the before and after records without talking to LaunchServices.
++set -eu -o pipefail
++# shellcheck source=mac/tools/system-settings.sh
++source "$(dirname "$0")/system-settings.sh"
++
++stale='---
++path: /System/Applications/System Settings.app (0x10)
++identifier: com.apple.systempreferences
++slices: arm64e arm64e.x1 (0000000000020100)
++item flags: package application unsupported-format (0x0)
++claimed schemes: settings-navigation:, x-apple.systempreferences:'
++healthy=${stale/unsupported-format/native-app}
++healthy=${healthy/arm64e arm64e.x1 (0000000000020100)/x86_64 arm64e arm64e.x1 (0000000000020108)}
++
++dump_bundles() {
++    if ((calls)); then
++        printf '%s\n' "$after"
++        return "$verify_status"
++    fi
++    printf '%s\n' "$record"
++    return "$read_status"
++}
++
++host=register_one
++register_one() {
++    calls=$((calls + 1))
++    [[ $# == 4 && $1 == "$registrar" && $2 == -f && $3 == -v && $4 == '/System/Applications/System Settings.app' ]] || exit 1
++    return "$write_status"
++}
++
++check() {
++    local name=$1 record=$2 expected=$3 expected_calls=$4 status=0 calls=0
++    shift 4
++    check_settings "$@" >/dev/null 2>&1 || status=$?
++    if [[ $status != "$expected" || $calls != "$expected_calls" ]]; then
++        echo "$name: exit $status, refreshes $calls (expected $expected, $expected_calls)" >&2
++        exit 1
++    fi
++}
++
++main_tests() {
++    local after=$healthy read_status=0 write_status=0 verify_status=0
++    check preview "$stale" 1 0
++    check refresh "$stale" 0 1 --apply
++    check healthy "$healthy" 0 0 --apply
++    check missing "" 2 0 --apply
++    check duplicate "$stale"$'\n'"$healthy" 2 0 --apply
++    check other-app "${stale/com.apple.systempreferences/com.example.other}" 2 0 --apply
++    check other-scheme "${stale/x-apple.systempreferences:/other:}" 2 0 --apply
++    check other-mask "${stale/20100/20101}" 2 0 --apply
++    check inconsistent "${stale/unsupported-format/native-app}" 2 0 --apply
++    read_status=1 check partial-read "$stale" 2 0 --apply
++    write_status=1 check failed-refresh "$stale" 1 1 --apply
++    verify_status=1 check partial-verification "$stale" 1 1 --apply
++    after=$stale check still-stale "$stale" 1 1 --apply
++    echo "System Settings registration checks passed."
++}
++
++main_tests

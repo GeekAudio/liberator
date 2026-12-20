@@ -1,0 +1,80 @@
+# Liberator Beta 12 系统修复补丁 · 26B123 R1
+
+目标为 Intel x86_64 上运行的 macOS 27.2（26B123）。[修复清单与实测边界](CHANGES.md)列出了适用症状、对应组件和原始 PR。下文命令从解压目录运行。
+
+## 先选组件
+
+| 用途 | 补丁名 | 需要处理的组件 |
+| --- | --- | --- |
+| 访达搜索、Spotlight 回调 | `finder-spotlight` | Finder 与索引服务的 A2X 宿主 |
+| Dock 右键菜单定位和首次显示 | `dock` | A2X 宿主与分派、NVMTL、着色器转译器。已含日历补丁 |
+| 只修复日历星期 | `calendar` | NVMTL 插件 |
+| 预览图片或 PDF 时退出 | `preview` | A2X 缓存生成清单。实际使用仍需重新生成转译缓存 |
+| 访达缩略图和空格预览 | `quicklook` | Liberator 的 Sandbox 组件，涉及内核构建 |
+| 双击 ZIP 解压 | `archive` | 归档实用工具专用 A2X 宿主 |
+| 更多信息打开失败、设置图标缺失 | `settings-links`、`settings-icons` | 两项工具可直接从下方入口使用 |
+| 苹果菜单、控制中心 | `menubar` | 分别构建 MenuBarAgent 与 ControlCenter 专用宿主 |
+| 窗口拖拽 | `windowmanager` | WindowManager 专用宿主 |
+| Safari 共享图块错位、窗口采集 | `webkit-gpu`、`capture` | 两份独立的 NVMTL 插件补丁 |
+
+**一个输出目录只放一个组件。** 每份补丁均从同一干净基线生成。不同宿主修改的文件有重叠，不能把它们当成按编号连续安装的更新。不要用测试宿主替换通用宿主。包中没有系统安装器。
+
+## 系统设置的两项工具
+
+`tools/` 中是两份补丁内的同版工具，可直接使用。链接检查只支持已装 A2X 的 26B123。请在发生故障的桌面账户中运行，无需管理员权限。
+
+```sh
+bash tools/system-settings.sh
+```
+
+工具默认只读。仅当它确认系统设置的注册记录已过期时，才可用 `bash tools/system-settings.sh --apply` 单独刷新该记录。未知状态会中止。之后从「关于本机」点「更多信息」，确认打开「通用 → 关于本机」。
+
+图标工具需要支持 Intel 的 Clang 和 macOS SDK。它会检查设置侧栏、通用、隐私与安全性等页面的两种显示倍率。
+
+```sh
+clang -fobjc-arc -framework Foundation -framework CoreGraphics tools/settings_icons.m -o settings_icons
+./settings_icons
+```
+
+`foreground=0` 表示检测不到前景。仅在出现零值时，可运行 `./settings_icons --refresh-blank` 向 IconServices 请求重绘，再以新进程执行 `./settings_icons`，在相应显示器重新打开系统设置核对。负值表示无法读取有效图像。此工具不删除缓存，也不改显卡驱动的允许列表。若重绘后仍失败，需要另查渲染链路。
+
+## 校验并导出一份源码
+
+要求 Python 3.9 或更高版本、Git 和包含指定基线的本地仓库。已有该提交可省去 clone。示例从本次发布标签及其父提交取得源码，再导出 Dock 的独立目录。
+
+```sh
+git clone --depth 2 --branch v0.12.0-system.1 https://github.com/GeekAudio/liberator.git liberator-src
+python3 prepare.py liberator-src
+python3 prepare.py liberator-src dock dock-src
+```
+
+第一次执行只在临时 Git 索引中逐份核对 SHA-256、正向应用后的 Git 树和反向还原后的基线树。第二次执行会新建 `dock-src`，已存在的目录会被拒绝。工具不更改输入仓库。完整提交及各补丁的目标树见 [manifest.json](manifest.json)。
+
+如需手动审阅，切到 [Beta 12 原始提交](https://github.com/GeekAudio/liberator/commit/3c1fa1ea494ca7741d9ece97d4ffa7e58b7acce8) 的干净副本，在仓库根目录对选中的文件先运行 `git apply --check /path/to/dock.patch`，再运行 `git apply /path/to/dock.patch`。撤销前先运行 `git apply -R --check /path/to/dock.patch`。这只还原源码，不能撤销已部署组件。
+
+## 离线构建与测试
+
+目标机器需要支持 x86_64 的完整 LLVM 工具，包括 clang、llc，以及匹配的 macOS SDK 和链接器。必要时显式设置 `ARM2X86_LLVM`、`HOST_SDK` 和 `HOST_LD_DIR`，分别指向 LLVM 的 bin 目录、SDK 根目录和含 ld 的目录。运行 Swift 测试还需可用的 swiftc。请使用简短、可写的临时目录。
+
+```sh
+bash build-host.sh dock dock-src dock-test
+bash dock-src/tests/native/test_dock.sh "$PWD/dock-test/a2xhost-mac"
+```
+
+构建脚本在临时副本中生成表，输出临时签名的测试宿主。可选参数 `NVMTL_DOCK_TRANSLATOR` 指向另外构建的转译器动态库时，Dock 测试还会检查 RenderBox。上面的命令不会构建或安装 NVMTL 驱动。
+
+| 来源目录使用的补丁 | build-host.sh 第一个参数 | 验证入口 |
+| --- | --- | --- |
+| `finder-spotlight` | `finder-spotlight` | 在导出目录运行 `python3 tests/native/run_spotlight.py /path/to/a2xhost-mac` |
+| `menubar` | `MenuBarAgent` 或 `ControlCenter` | `bash tests/native/menu_frame.sh` 单独构建两种测试宿主并校验 |
+| `windowmanager` | `WindowManager` | `tests/native/swift_iterator.swift`、`swift_stack.c` 及 `window_drag_table.c` 文件头的构建说明 |
+
+归档实用工具另用 `stock27/hosts/mkarchivehost.sh` 在本机暂存专用宿主。其他组件依各自源码和上游构建要求集成。请在隔离的测试环境中进行硬件验证。发布包没有修改系统卷、EFI 或安全设置的自动化步骤。
+
+## 来源与许可
+
+本包由 GeekAudio 整理，补丁开发、测试和发布整理使用了 Codex。菜单栏采用已验证的 V29。窗口拖拽采用 PR #67 的单独差异。窗口采集采用第二版，WebKit GPU 仅取调度策略。两项设置工具与补丁中对应源码相同。未包含实机日志、截图、Apple 程序或私有配置。
+
+保留 [Liberator 许可](licenses/Liberator-LICENSE)及[声明](licenses/Liberator-NOTICE.md)、[图形驱动许可](licenses/NVIDIA-LICENSE)及[声明](licenses/NVIDIA-NOTICE)、[转译器许可](licenses/Translator-LICENSE)。各文件继续适用其标明的许可。
+
+Required Notice: Copyright (c) 2026 NullMoth Systems (https://nullmothsystems.com)

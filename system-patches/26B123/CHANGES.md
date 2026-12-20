@@ -1,0 +1,31 @@
+**适用范围**　Intel x86_64 · macOS 27.2（26B123）· [Liberator Beta 12](https://github.com/nullmoth/liberator/releases/tag/v3.0.0-beta.12)。图形相关实测来自 RTX 3080、NVMTL 和 NVK 环境。
+
+下载 `Liberator-Beta12-System-Patches-26B123-r1.zip`，按症状选用其中的 **12 份独立源码补丁**。包内附中文说明、源码校验工具和系统设置专项工具。构建或集成后才能改变相应组件的行为。需要中文版安装应用的用户请下载 [Liberator ZH 0.12.0](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-zh.1)。
+
+## 功能修复
+
+| 遇到的问题 | 本次改动和验证结果 |
+| --- | --- |
+| 访达搜索或索引操作触发异常 | `finder-spotlight` 修正跨架构回调的参数、生命周期、索引释放及同步时的电源断言回调。实机新文件改名后能搜到新名，最新同步回调通过隔离测试。**既有索引仍可能显示旧名**。[#82](https://github.com/nullmoth/liberator/pull/82) |
+| Dock 右键菜单偏离图标，首次打开等待较长 | `dock` 补齐菜单定位所需的四个坐标分量，调整 DockHelper 服务注册、宿主选择和首帧处理。实机菜单恢复对齐，五个应用的菜单都能展开和关闭。最新 RenderBox 优化仅完成离屏验证，首次右键仍可能慢。[#65](https://github.com/nullmoth/liberator/pull/65) · [#81](https://github.com/nullmoth/liberator/pull/81) |
+| 日历图标只显示日期，缺少星期 | `calendar` 修复先绑定纹理、后创建渲染管线时第一次绘制读到空纹理的问题。日历未启动时，Dock 实测恢复显示「周日 20」。**已包含在 dock 中，两者选一。** [#80](https://github.com/nullmoth/liberator/pull/80) |
+| 双击图片时「预览」启动后退出 | `preview` 将 SpatialPreview 及其服务加入 A2X 缓存生成清单。重建后的实机样本可打开 PNG、JPEG 和 PDF。[#66](https://github.com/nullmoth/liberator/pull/66) |
+| 访达图片只有通用图标，空格键看不到原图 | `quicklook` 修正空分类的返回长度，保留访问检查结果。等效 EFI 补丁启动后实测 JPEG、PNG 缩略图和空格预览正常。本包源码通过 9 项原生测试，未随包提供 EFI。[#68](https://github.com/nullmoth/liberator/pull/68) |
+| 双击 ZIP 后没有解压文件 | `archive` 让归档实用工具的专用宿主正确注册并连接 AUHelperService。实机用中文文件名和应用包验证了解压、内容及应用签名。[#69](https://github.com/nullmoth/liberator/pull/69) |
+| 「关于本机 → 更多信息」弹出应用选择框 | `settings-links` 检查系统设置的 LaunchServices 注册，仅在识别到已知错误且明确指定刷新时更新该条记录。原生和转译环境均能打开「通用 → 关于本机」。[#83](https://github.com/nullmoth/liberator/pull/83) |
+| 系统设置二级页面的图标只剩底色 | `settings-icons` 检查 1×、2× 图标，可按需重新生成缺失前景的项目。实机修复 25 个异常图像版本，复查 136 项均正常。仅提供检查和定向刷新工具。[6f84f62](https://github.com/GeekAudio/liberator/commit/6f84f6204b21c413c52b79ceeffbcd7931124535) |
+
+## 仍有已知限制的改进
+
+| 组件 | 实测与限制 |
+| --- | --- |
+| `menubar` 苹果菜单和控制中心 | 保留实机最终采用的 V29，修复延迟查找类名时读取错误记录而退出的问题，减少 Swift 回调开销。两侧点击仍可能需要数百毫秒。[#64](https://github.com/nullmoth/liberator/pull/64) · [本仓库 #1](https://github.com/GeekAudio/liberator/pull/1) |
+| `windowmanager` 窗口拖拽 | 采用 [#67](https://github.com/nullmoth/liberator/pull/67) 的专用宿主改动，减少 Swift 迭代、字典查询和寄存器复制开销。保留 Beta 12 栈保护，未打包本机 R18 实验树。拖拽仍可能掉帧。 |
+| `webkit-gpu` Safari 滚动 | 让 WebKit GPU 进程先完成共享图块写入，再通知其他进程。实机抽样未再见半行错位，整行文字延迟出现仍可能发生。未附带 WebKit 或 Safari。 |
+| `capture` 窗口采集 | 减少重复申请共享显存。实机合并驱动中，单路静置时窗口查询中位延迟从 18.27 降至 4.27 毫秒。双路采集未改善，仍有超过 100 毫秒的停顿。 |
+
+## 使用前请看
+
+- 基线为 `3c1fa1e`。每次从干净基线选择一份补丁，**不要依次应用全部文件**。多个专用宿主修改同一份转译层源码。
+- 发布前逐份验证了 SHA-256、应用后的 Git 源码树和反向还原。实机结果来自各组件单独验证或注明的等效实现，整套组合未做统一安装和重启验收。
+- 安装包、Apple 二进制、EFI、内核扩展成品和个人日志均未随附。校验值见 `SHA256SUMS.txt`。PR 链接供核对来源，版本以包内清单为准。
