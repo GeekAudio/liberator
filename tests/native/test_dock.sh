@@ -47,3 +47,16 @@ clang -arch x86_64 "${cc_flags[@]}" "${ld_flags[@]}" -Wall -Wextra -Werror -fobj
     dock_metal.m -framework Foundation -framework Metal -o "$tmp/metal"
 "$tmp/metal" first
 "$tmp/metal" race
+
+clang -arch x86_64 "${cc_flags[@]}" "${ld_flags[@]}" -Wall -Wextra -Werror -fobjc-arc \
+    dock_peer.m -framework AppKit -framework Metal -o "$tmp/peer"
+for mode in normal early race; do
+    "$tmp/peer" "$mode" | awk '/service stubs = \{/ { stubs = 1; next }
+        stubs && /}/ { stubs = 0 }
+        stubs { print $1 }' | LC_ALL=C sort >"$tmp/$mode.stubs"
+done
+grep -Fxq com.apple.SetStoreUpdateService "$tmp/normal.stubs"
+grep -Fxq com.apple.WritingTools.xpc.WritingToolsViewService "$tmp/normal.stubs"
+cmp "$tmp/normal.stubs" "$tmp/early.stubs"
+cmp "$tmp/normal.stubs" "$tmp/race.stubs"
+echo "PASS DockHelper XPC service lists match for early and concurrent registration"

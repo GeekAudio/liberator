@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 
-/* Both startup decisions are specific to these two inspected slices.
+/* Restrict startup optimizations to these two inspected slices.
    Any new build, additional guest image or different path gets normal startup. */
 static inline int a2x_dock_helper_26b123(const char *path, unsigned images,
                                          const uint8_t *slice, size_t size) {

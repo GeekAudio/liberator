@@ -40,7 +40,7 @@ extern char ***_NSGetArgv(void);
 #include "a64i.h"
 #include "dock_tables.h"
 #include "dock_helper.h"
-#include "dock_metal.h"
+#include "dock_peer.h"
 #include "rf_table.h"
 #include <objc/runtime.h>
 #include <signal.h>
@@ -5858,7 +5858,7 @@ int main(int argc, char **argv, char **envp) {
        application registration and the XPC listener handshake ahead of it. */
     if (dock_helper)
         dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
-                         NULL, a2x_dock_prepare_metal);
+                         NULL, a2x_dock_prepare_peer);
     int r = __arm2x86_interp_run(text + entryoff, xs, vs);
     if (r) { fprintf(stderr, "[host] the program did not complete (reason %d above)\n", r); return 7; }
     if (trace) fprintf(stderr, "[host] main returned %ld\n", (long)xs[0]);
