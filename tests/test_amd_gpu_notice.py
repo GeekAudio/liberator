@@ -3,7 +3,7 @@ Users brought RX 7900 XTX and RX 9070 cards and got only the generic "no support
 expect; a native RX 6800 got no confirmation it was fully supported. The notice names the card and its macOS path."""
 import unittest
 
-from p1401 import engine
+from p1401 import amd_gpu, engine
 
 
 class FakeChecker:
@@ -47,9 +47,10 @@ class GpuPassNotice(unittest.TestCase):
         notes = run({"AMD Radeon RX 9070 XT": amd("7550")})
         self.assertFalse(any(n.startswith("Graphics:") for n in notes), notes)
 
-    def test_rdna4_navi44_still_gets_the_generic_notice(self):
+    def test_navi44_is_left_to_the_rdna4_driver_pass_too(self):
+        # Navi 44 (RX 9060) now gets the RDNA 4 kext experimentally (amd_rdna4.NAVI44_IDS): the GPU pass skips it as well.
         notes = run({"AMD Radeon RX 9060": amd("7590")})
-        self.assertTrue(any(n.startswith("Graphics:") and "RDNA 4" in n for n in notes), notes)
+        self.assertFalse(any(n.startswith("Graphics:") for n in notes), notes)
 
     def test_native_card_is_confirmed_supported(self):
         notes = run({"AMD Radeon RX 6800": amd("73BF")})
@@ -63,3 +64,40 @@ class GpuPassNotice(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RaphaelGraniteRidgeRoute(unittest.TestCase):
+    def test_the_two_rdna2_igpus_name_the_work_in_progress_not_a_dead_end(self):
+        for dev in ("164E", "13C0"):
+            notes = amd_gpu.notes({"GPU": {"AMD Radeon Graphics": {"Device ID": "1002-" + dev}}})
+            self.assertEqual(len(notes), 1, dev)
+            self.assertIn("bring-up kit", notes[0], dev)     # a route (NullMoth's RDNA 2 iGPU kit), not a dead end
+            self.assertIn("basic display", notes[0], dev)
+            self.assertNotIn("NootedRed kext supports", notes[0], dev)
+            self.assertIn("2 graphics compute units", notes[0], dev)
+        # another RDNA iGPU does not get the 2-CU sentence
+        self.assertNotIn("compute units", amd_gpu.notes({"GPU": {"x": {"Device ID": "1002-1681"}}})[0])
+
+
+class NootedRedIsLinkOnly(unittest.TestCase):
+    """IGP-I4: a Ryzen Vega iGPU gets the author's page and nothing of NootedRed is fetched, bundled or selected."""
+    def test_the_vega_note_links_the_author_and_says_we_do_not_download_it(self):
+        n = amd_gpu.notes({"GPU": {"AMD Radeon Vega": {"Device ID": "1002-1636"}}})
+        self.assertEqual(len(n), 1)
+        self.assertIn("github.com/ChefKissInc/NootedRed", n[0])
+        self.assertIn("bundling or downloading", n[0])
+
+    def test_no_python_module_has_a_download_url_for_nootedred_or_nootrx(self):
+        import glob, os, re
+        root = os.path.join(os.path.dirname(__file__), "..", "p1401")
+        bad = []
+        for f in glob.glob(os.path.join(root, "*.py")):
+            for i, line in enumerate(open(f, encoding="utf-8"), 1):
+                if re.search(r"(NootedRed|NootRX|ChefKiss)[^\n]*/releases/download|releases/download/[^\n]*(NootedRed|NootRX)", line):
+                    bad.append(f"{os.path.basename(f)}:{i}")
+        self.assertEqual(bad, [])
+
+    def test_the_engine_still_strips_both_from_every_build(self):
+        from p1401 import policy
+        self.assertIn("NootedRed.kext", policy.EXCLUDED_KEXTS)
+        self.assertIn("NootRX.kext", policy.EXCLUDED_KEXTS)

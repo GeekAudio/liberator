@@ -11,7 +11,9 @@ function node(id) {
 const messages = [], window = { webkit: { messageHandlers: { nm: { postMessage(m) { messages.push(m); } } } } };
 const context = vm.createContext({ window, document: { getElementById: node, querySelectorAll() { return []; } }, confirm() { return false; }, setTimeout() {} });
 vm.runInContext(source, context);
-assert.deepStrictEqual(messages.map(m => m.act), ['scan']);
+// the page asks for state when it loads (early updates, ARM apps, game mode) and scans; none of these changes anything:
+// 'early' without an `on`, and the two `status` ops, only report. Anything else at load would be an action.
+assert.deepStrictEqual(messages.map(m => m.act + (m.op ? ':' + m.op : '') + (m.on === undefined ? '' : ':set')), ['early', 'arm:status', 'gm:status', 'scan']);
 node('od').onclick(); assert.strictEqual(messages.at(-1).act, 'optionalDiagnostics');
 assert(!messages.some(m => /trace|capture|install|sendLogs/i.test(m.act)));
 const hostile = '<img src=x onerror=fetch("secret")>';

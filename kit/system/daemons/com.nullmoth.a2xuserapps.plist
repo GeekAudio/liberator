@@ -10,7 +10,7 @@
 	<string>Background</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/usr/local/libexec/a2x-userapps.sh</string>
+		<string>/Library/NullMoth/libexec/a2x-userapps.sh</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>

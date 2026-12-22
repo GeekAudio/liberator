@@ -13,7 +13,8 @@ import os
 import plistlib
 import re
 
-from . import nullmoth
+from . import amd_gpu, audio_fallback, nullmoth
+from . import own_mce
 
 BOOT = "7C436110-AB2A-4BBB-A880-FE41995C9F82"
 SIP_ON = bytes(4)
@@ -37,6 +38,13 @@ WEG_ARGS = ("-radcodec", "agdpmod=", "-igfx", "igfx", "-wegnoegpu", "-wegnoigpu"
 
 def _darwin(v):
     return tuple(int(x) for x in (v.split(".") + ["0", "0"])[:3])
+
+
+def _int(v):
+    try:
+        return int(str(v).split()[0])
+    except (ValueError, IndexError):
+        return 0
 
 
 def _args(nv):
@@ -63,10 +71,10 @@ def is_zen4_or_later(cpu):
     return bool(_ZEN45_NAME.search(str(cpu.get("Processor Name") or "")))
 
 
-# Hybrid-core Intel: Core Ultra (Meteor, Arrow, Lunar Lake) and 12th/13th/14th-generation Core (Alder, Raptor Lake).
+# Hybrid-core Intel: Core Ultra (Meteor, Arrow, Lunar, Panther Lake) and 12th/13th/14th-generation Core (Alder, Raptor Lake).
 # They carry a mix of performance and efficiency cores and stop at the kernel hand-off (EXITBS:START) with a type-14
 # page fault far more often than earlier Intel; the levers below are keyed on this class.
-_INTEL_HYBRID_CODENAMES = ("meteor lake", "arrow lake", "lunar lake", "alder lake", "raptor lake")
+_INTEL_HYBRID_CODENAMES = ("meteor lake", "arrow lake", "lunar lake", "panther lake", "alder lake", "raptor lake")
 _INTEL_HYBRID_NAME = re.compile(r"Core\(TM\) Ultra|1[234]th Gen.*Core\(TM\)", re.I)
 
 
@@ -79,6 +87,12 @@ def is_intel_hybrid(cpu):
     return bool(_INTEL_HYBRID_NAME.search(str((cpu or {}).get("Processor Name") or "")))
 
 
+def _word_in(needle, hay):
+    """needle inside hay, not as part of a longer model name: "12700" is not "12700H", "Ryzen 5 7600" is not "7600X".
+    An empty needle matches anything (an entry for a CPU on any board)."""
+    return re.search(r"(?<![0-9a-z])" + re.escape(needle.lower()) + r"(?![0-9a-z])", hay.lower()) is not None if needle else True
+
+
 def _known_machines():
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "known_machines.json")
     try:
@@ -88,8 +102,95 @@ def _known_machines():
         return []  # a missing or broken table never stops a build; it only means no machine-specific settings
 
 
-# Kexts under the ChefKiss licence (GitHub reports a custom licence for all four, 10-11). Never shipped by 1401: rule 0.
-EXCLUDED_KEXTS = ("NootedRed.kext", "NootRX.kext", "SMCRadeonSensors.kext", "ForgedInvariant.kext")
+def _machine_recipes():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "machine_recipes.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh).get("recipes", [])
+    except (OSError, ValueError):
+        return []  # like the known-machine table: a missing file only means no recipes
+
+
+def set_cpuid1_logical_per_package(cfg, count):
+    """Makes CPUID leaf 1 report 'count' logical processors per package (EBX bits 23:16) through OpenCore's Cpuid1Data
+    and Cpuid1Mask, leaving every other bit of an existing CPU spoof as it was. Returns True when the config changed."""
+    if not 0 < count < 256:
+        raise ValueError(f"logical processors per package out of range: {count}")
+    emu = cfg.setdefault("Kernel", {}).setdefault("Emulate", {})
+    data, mask = bytearray(emu.get("Cpuid1Data") or b""), bytearray(emu.get("Cpuid1Mask") or b"")
+    data.extend(b"\0" * (16 - len(data)))
+    mask.extend(b"\0" * (16 - len(mask)))
+    if len(data) != 16 or len(mask) != 16:
+        return False  # a malformed value is left for the user to look at, never rewritten
+    if data[6] == count and mask[6] == 0xFF:
+        return False
+    data[6], mask[6] = count, 0xFF
+    emu["Cpuid1Data"], emu["Cpuid1Mask"] = bytes(data), bytes(mask)
+    return True
+
+
+def _apply_recipe(cfg, recipe, change):
+    note = f"{recipe['title']} ({recipe['status']}): {recipe['source']}"
+    kq = cfg.setdefault("Kernel", {}).setdefault("Quirks", {})
+    for k, v in recipe.get("kernel_quirks", {}).items():
+        if kq.get(k) != v:
+            change("machine-recipe", f"{k}={kq.get(k)}", f"{k}={v}", note)
+            kq[k] = v
+    n = recipe.get("cpuid1_logical_per_package")
+    if n and set_cpuid1_logical_per_package(cfg, n):
+        change("machine-recipe", "CPUID leaf 1 logical processors per package unchanged", f"{n}", recipe["why"])
+
+
+# Kexts under the ChefKiss licence (GitHub reports a custom licence for all four), and SimpleBCM (all rights
+# reserved, no licence grant; it embeds Apple driver components, p1401/licenses.json). Never shipped by 1401: rule 0.
+# Apple binaries rehosted in someone else's patch package are never fetched (tier T4): Apple's own files come from the
+# user's own disk or from Apple's servers. A download address naming one of these packages is refused.
+T4_PACKAGES = ("PatcherSupportPkg", "MetallibSupportPkg")
+
+
+def t4_refusal(url):
+    """The reason this address must not be fetched, or None."""
+    low = str(url).lower()
+    for name in T4_PACKAGES:
+        if name.lower() in low:
+            return f"{name} rehosts Apple's own binaries; 1401 never downloads it. Apple's files are read from this Mac's own disk."
+    # OpenCore Legacy Patcher keeps Apple's own binaries under payloads/ in its source tree (raw files off its main branch,
+    # no release, no pin). Only that address shape is refused: Dortania's open-source releases (build-repo, Lilu) are not, and
+    # neither is the Acidanthera payload folder (open source, pinned by hash in nullmoth-setup.sh).
+    if "opencore-legacy-patcher" in low and "/payloads/" in low and "/payloads/kexts/acidanthera/" not in low:
+        if any(f"/{name.lower()}-" in low for name in OCLP_PAYLOAD_PENDING):
+            return None     # still fetched until the owner decides how the OCLP downgrade builds get Apple's files (see below)
+        return ("OpenCore Legacy Patcher's payloads folder holds Apple's own binaries; 1401 never downloads from it. "
+                "Apple's files are read from this Mac's own disk.")
+    return None
+
+
+# The three Wi-Fi kexts the upstream builder fetches from OCLP's payloads folder (Apple binaries, tier T4). The build
+# drops them and says so; see engine.py where the excluded kexts are switched off.
+OCLP_PAYLOAD_KEXTS = ("AirPortBrcmNIC-Tahoe", "AirPortAtheros40-Tahoe", "corecaptureElCap")
+# Apple binaries in the same OCLP folder that the downgrade builds still fetch: refusing them now would stop every Intel Wi-Fi
+# build on macOS 26 (IOSkywalkFamily) and every build that restores an older Apple driver. Open: needs the owner's decision.
+OCLP_PAYLOAD_PENDING = ("IOSkywalkFamily", "IO80211FamilyLegacy", "IO80211ElCap", "CatalinaBCM5701Ethernet", "ASPP-Override",
+                        "AppleIntelCPUPowerManagement", "AppleIntelCPUPowerManagementClient")
+OCLP_PAYLOAD_NOTICE = ("Wi-Fi: this PC's Broadcom or Atheros Wi-Fi card needs Apple's own Wi-Fi driver files, which 1401 does "
+                       "not download, so the card will not work in this build. Use Ethernet, or a supported USB or PCIe Wi-Fi "
+                       "adapter (an Intel AX2xx or BE200 card works).")
+
+
+def drop_oclp_payload_kexts(kexts, notices):
+    """Switches off the Wi-Fi kexts whose only source is OCLP's payloads folder (Apple binaries), so the build carries on
+    instead of stopping on the refused download. Adds the one notice. Returns the names dropped."""
+    gone = []
+    for k in kexts:
+        if getattr(k, "checked", False) and k.name in OCLP_PAYLOAD_KEXTS:
+            k.checked = False
+            gone.append(k.name)
+    if gone and OCLP_PAYLOAD_NOTICE not in notices:
+        notices.append(OCLP_PAYLOAD_NOTICE)
+    return gone
+
+
+EXCLUDED_KEXTS = ("NootedRed.kext", "NootRX.kext", "SMCRadeonSensors.kext", "ForgedInvariant.kext", "SimpleBCM.kext")
 
 # Emulated NVRAM is set up exactly as OpenCore's Configuration doc (section 11.11, "Managing macOS updates when using
 # emulated NVRAM") requires. The three GUIDs are OpenCore's own permissive LegacySchema: with <string>*</string> every
@@ -190,6 +291,54 @@ def _enable_emulated_nvram(cfg, config_path, change):
     return True, None
 
 
+def _ethernet_ids():
+    from . import engine  # noqa: PLC0415 - the engine's device tables are importable once it is loaded
+    engine._load_engine()
+    from Scripts.datasets import pci_data  # noqa: PLC0415
+    return set(pci_data.EthernetIDs)
+
+
+def _mark_ethernet_built_in(cfg, network):
+    """Sets built-in = 01 on the PCI path of every Ethernet controller in the scan that lacks it. Returns the paths changed."""
+    cands = [p for p in network.values() if isinstance(p, dict) and p.get("PCI Path") and str(p.get("Bus Type", "PCI")).startswith("PCI")]
+    if not cands:
+        return []
+    try:
+        eth = _ethernet_ids()
+    except Exception as e:  # noqa: BLE001 - a missing device table must never stop the build; the rule just does not run
+        print(f"(Ethernet built-in rule skipped: {type(e).__name__})")
+        return []
+    props = cfg.setdefault("DeviceProperties", {}).setdefault("Add", {})
+    done = []
+    for p in cands:
+        if p.get("Device ID") not in eth:
+            continue
+        entry = props.setdefault(p["PCI Path"], {})
+        if entry.get("built-in") != b"\x01":
+            entry["built-in"] = b"\x01"
+            done.append(p["PCI Path"])
+    return done
+
+
+def _apply_amd_spoof(cfg, gpus, darwin, disabled=()):
+    """Writes the device-id spoof Dortania prescribes for an AMD card Apple's driver does not match (amd_gpu.spoof_plan holds
+    every condition: macOS 15 only, no NVIDIA card in the scan, never next to a real card with the target id). A card
+    the user turned off (`disabled`, result.disabled_devices) is skipped.
+    Returns [(pci_path, old_id, new_id)] for the entries written; a second run writes nothing."""
+    plan = [row for row in amd_gpu.spoof_plan(gpus, darwin) if not nullmoth.gpu_disabled(row[0], row[1], disabled)]
+    if not plan:
+        return []                  # touch nothing: a config with no spoof must stay byte-identical to what it was
+    props = cfg.setdefault("DeviceProperties", {}).setdefault("Add", {})
+    done = []
+    for _name, g, old, new in plan:
+        entry = props.setdefault(g["PCI Path"], {})
+        want = new.to_bytes(2, "little") + b"\x00\x00"        # a 4-byte little-endian device-id, as WhateverGreen read it
+        if entry.get("device-id") != want:
+            entry["device-id"] = want
+            done.append((g["PCI Path"], "%04X" % old, "%04X" % new))
+    return done
+
+
 def apply(config_path, result, policy):
     """Mutates config.plist in place (atomic write). Returns the list of changes."""
     with open(config_path, "rb") as fh:
@@ -220,6 +369,17 @@ def apply(config_path, result, policy):
 
     def change(rule, before, after, why):
         changes.append({"rule": rule, "before": before, "after": after, "why": why})
+
+    # 0b. XhciPortLimit stays as the builder set it. OpenCore's own changelog: 0.9.3 "Improved XhciPortLimit quirk on macOS 11 to
+    # 14" and 1.0.7 "Improved XhciPortLimit compatibility with macOS Tahoe", so it works on 11 to 26 and is not touched there.
+    # On Darwin 27 nothing is known, so the quirk is left too and the report records it for a run to settle.
+    if _darwin(result.macos_version) >= (27, 0, 0):
+        usbc = (result.hardware or {}).get("USB Controllers") or {}
+        names = list(usbc) if isinstance(usbc, dict) else [(x or {}).get("name", "") for x in usbc]
+        xhci = sum(1 for n in names if re.search(r"xhci|USB 3|eXtensible", str(n), re.I))
+        on = bool(cfg["Kernel"]["Quirks"].get("XhciPortLimit"))
+        change("xhci-port-limit-27-record", f"XhciPortLimit={on}", f"XhciPortLimit={on}",
+               f"kept as built on Darwin 27; {xhci} xHCI controller(s) in the scan (port counts are not in the scan)")
 
     # 1. Tahoe + AMD dGPU: WhateverGreen out, pikera as a kernel patch.
     if tahoe and amd_dgpu and "WhateverGreen.kext" in enabled:
@@ -288,13 +448,13 @@ def apply(config_path, result, policy):
             nv["boot-args"] = " ".join(a for a in args if not a.startswith("ctrsmt"))
             change("arrow-lake-ctrsmt", "ctrsmt", "", "goes with CpuTopologyRebuild")
 
-    # 2b'. Intel Core Ultra (Meteor, Arrow, Lunar Lake): the kernel hangs at EXITBS:START with VT-d's DMAR table present,
+    # 2b'. Intel Core Ultra (Meteor, Arrow, Lunar, Panther Lake): the kernel hangs at EXITBS:START with VT-d's DMAR table present,
     # DisableIoMapper on or not (every Core Ultra stick config uploaded had it on; 1401 #10/#11 and chat, 245KF-290HX).
     # Every Core Ultra machine that reached the desktop had VT-d off: three users by turning it off in the BIOS (one
     # found it only on the overclocking page), and the 225F test machine, whose firmware gives macOS no DMAR. Dropping
     # DMAR in OpenCore is the same for macOS and works where the BIOS hides the switch. Linux and Windows keep it.
     name = str(cpu.get("Processor Name") or "")
-    if cpu.get("Manufacturer") == "Intel" and ("Core(TM) Ultra" in name or any(c in (cpu.get("Codename") or "") for c in ("Meteor Lake", "Arrow Lake", "Lunar Lake"))):
+    if cpu.get("Manufacturer") == "Intel" and ("Core(TM) Ultra" in name or any(c in (cpu.get("Codename") or "") for c in ("Meteor Lake", "Arrow Lake", "Lunar Lake", "Panther Lake"))):
         dele = cfg.setdefault("ACPI", {}).setdefault("Delete", [])
         if not any(isinstance(d, dict) and d.get("TableSignature") == b"DMAR" and d.get("Enabled") for d in dele):
             dele.append({"All": True, "Comment": "Drop VT-d DMAR (Core Ultra hangs at the kernel hand-off with it)", "Enabled": True,
@@ -310,7 +470,7 @@ def apply(config_path, result, policy):
     # type 14) before macOS starts. On stuck machines, limiting the kernel to one CPU reached the installer's APFS
     # volume, and so did turning DevirtualiseMmio off - boot.efi faults on the firmware's devirtualised MMIO. The
     # Intel baseline keeps DevirtualiseMmio off, so turn it off when the engine left it on.
-    # 10-25: laptops only. Over 448 hybrid-Intel machines in the stick uploads, the ones that got macOS onto their disk
+    # laptops only. Over 448 hybrid-Intel machines in the stick uploads, the ones that got macOS onto their disk
     # had DevirtualiseMmio on as often or more often than off in every slice (desktops 16% on / 13% off, Arrow Lake
     # desktops 2 of 20 on / 0 of 11 off), and the Core Ultra 5 225F desktop that runs macOS 26 boots with it on. The
     # laptops are the case for off: 1401 #6 (13650HX) took a type-14 fault at CR2 0xFF00004C with it on, and six of seven
@@ -335,7 +495,52 @@ def apply(config_path, result, policy):
                             if ctr_on else
                             "This build does not re-map the cores, so the BIOS setting is required."))
         change("hybrid-intel-bios", "", note, "hybrid-core Intel stops at the kernel hand-off (EXITBS:START)")
+        # 12th/13th-gen laptops (Alder, Raptor Lake) with more than six cores: 64 of 78 decoded Machine Check panics were
+        # i5-12500H-class laptops (cpuid spoofed as Comet Lake, 12 logical CPUs, IA32_MC3_STATUS 0xb20000000000040e). The
+        # cause is not established, so this is an experiment, not a fix: make the core re-map explicit (kext on, and the
+        # CPU-info property it needs) and leave ctrsmt unset, because the kext's default mode is the one its README
+        # supports without Hyper-Threading switches. The next field report carries both settings so the cases can be split.
+        cores = _int(cpu.get("Core Count"))
+        gen12_13 = ("alder lake" in str(cpu.get("Codename") or "").lower() or "raptor lake" in str(cpu.get("Codename") or "").lower()
+                    or re.search(r"1[23]th Gen", str(cpu.get("Processor Name") or "")))
+        # Only where the build applies the Comet Lake cpuid spoof (signature 0xA0655): that is what the 64 of 78 panics
+        # had. A laptop without it boots today and is left exactly as the engine built it.
+        emu = (cfg.get("Kernel") or {}).get("Emulate") or {}
+        spoofed = bytes(emu.get("Cpuid1Data") or b"")[:4] == bytes.fromhex("55060A00") and any(bytes(emu.get("Cpuid1Mask") or b"")[:4])
+        if is_laptop and gen12_13 and cores > 6 and spoofed:
+            for k in kexts:
+                if k["BundlePath"].split("/")[-1] == "CpuTopologyRebuild.kext" and not k.get("Enabled"):
+                    k["Enabled"] = True
+                    change("hybrid-laptop-ctr", "CpuTopologyRebuild=off", "on", "12th/13th-gen laptop: explicit core re-map")
+            if any(k["BundlePath"].split("/")[-1] == "CpuTopologyRebuild.kext" and k.get("Enabled") for k in kexts):
+                pci = cfg.setdefault("Kernel", {}).setdefault("Quirks", {})
+                if pci.get("ProvideCurrentCpuInfo") is not True:
+                    pci["ProvideCurrentCpuInfo"] = True
+                    change("hybrid-laptop-ctr-cpuinfo", "ProvideCurrentCpuInfo=False", "True",
+                           "CpuTopologyRebuild needs it on Alder and Raptor Lake")
+                args = _args(nv)
+                if any(a.startswith("ctrsmt") for a in args):
+                    nv["boot-args"] = " ".join(a for a in args if not a.startswith("ctrsmt"))
+                    change("hybrid-laptop-ctrsmt", "ctrsmt", "", "default re-map mode on 12th/13th-gen laptops (experiment)")
 
+    # 2b-notes. Platform notes (routes/ROUTE-TB-HEDT-NEWPLATFORMS.md): notes only, never a config change and never a block.
+    # A misclassified board must still build, so each says what is known and what is not.
+    chip = str(((result.hardware or {}).get("Motherboard") or {}).get("Chipset") or "").upper()
+    if re.search(r"\bX79\b|\bC600\b", chip):
+        change("x79-unsupported-note", "", "This X79/C600 board's processors (Sandy and Ivy Bridge-E) have no AVX2, which "
+               "macOS 13 and later require. This build is unlikely to start macOS 15 or later on it.", "no AVX2")
+    elif re.search(r"\bX99\b|\bC610\b|\bX299\b|\bC422\b|\bC62[01]\b|\bW790\b", chip):
+        change("hedt-platform-note", "", "High-end desktop and workstation platforms (X99, X299, C6xx, W790) are documented "
+               "by the OpenCore guide but have not been tested by NullMoth. Use the guide's HEDT page for this chipset if "
+               "the build stops early.", "untested platform")
+    # Threadripper PRO boards (WRX80 / WRX90): no config rule is changed. No real upload with one was found (UNVERIFIED shape),
+    # so the match is on the board's name and chipset text and on the CPU name.
+    mb = (result.hardware or {}).get("Motherboard") or {}
+    if re.search(r"WRX80|WRX90", f"{mb.get('Name', '')} {mb.get('Chipset', '')}", re.I) or re.search(
+            r"Threadripper\s+PRO", str(cpu.get("Processor Name") or ""), re.I):
+        change("wrx-untested-note", "", "Threadripper PRO workstation boards (WRX80, WRX90) are untested by NullMoth. The AMD "
+               "kernel patches are the Zen 3/4 ones, DevirtualiseMmio stays as built, and Above 4G Decoding must be on in the "
+               "BIOS. If the build stops early, use the OpenCore guide's AMD page for this platform.", "untested platform")
     # 2c. The stick listed boot-args in NVRAM->Delete, so booting it once replaced the boot flags of a machine that
     # already runs macOS (its -no_compat_check went with them and macOS refused to boot). Without Delete, OpenCore still
     # writes boot-args when none exist (a new machine), and never overwrites someone's existing ones.
@@ -357,7 +562,7 @@ def apply(config_path, result, policy):
                "boot and panic logs are written to the stick, so a failed start can be reported from Windows")
     # 2d2. The installer on a 1401 stick is Apple's recovery image (com.apple.recovery.boot), which OpenCore lists as an
     # AUXILIARY entry: with HideAuxiliary on (552 of the configs users sent) the picker showed only Windows until Space
-    # was pressed ("it didn't see macOS in OpenCore, only Windows", 10-09). Dortania: HideAuxiliary off for installers.
+    # was pressed ("it didn't see macOS in OpenCore, only Windows"). Dortania: HideAuxiliary off for installers.
     boot = cfg.setdefault("Misc", {}).setdefault("Boot", {})
     if boot.get("HideAuxiliary") is not False:
         before = str(boot.get("HideAuxiliary"))
@@ -387,7 +592,15 @@ def apply(config_path, result, policy):
         sec["ExposeSensitiveData"] = esd | 0x1
         change("expose-boot-path", str(esd), str(esd | 0x1), "lets the Mac app confirm which partition OpenCore started from")
 
-    # 10-07: the engine listed SSDT-Disable_Network_GPP7.aml twice in ACPI > Add (two network cards
+    # 1401 ships no vault.plist or vault.sig, so a config that asks for one stops OpenCore at start with "Configuration
+    # requires vault but no vault provided" (1401 #153, a stick written by the app). Optional is the only mode that starts
+    # without them.
+    if sec.get("Vault", "Optional") != "Optional":
+        change("vault-optional", f"Vault={sec.get('Vault')}", "Vault=Optional",
+               "this EFI has no vault.plist or vault.sig, so OpenCore would stop at start")
+        sec["Vault"] = "Optional"
+
+    # the engine listed SSDT-Disable_Network_GPP7.aml twice in ACPI > Add (two network cards
     # behind the same bridge), and ocvalidate refuses a duplicated entry, so the whole build failed. OpenCore would load
     # the same table twice; the second copy does nothing. Keep the first of each Path (and each kext BundlePath).
     for section, key, label in (("ACPI", "Path", "ACPI > Add"), ("Kernel", "BundlePath", "Kernel > Add")):
@@ -424,7 +637,7 @@ def apply(config_path, result, policy):
     if drop_second("IntelMausi.kext", "IntelSnowMausi.kext"):
         change("kext-conflict-mausi", "IntelMausi.kext and IntelSnowMausi.kext both enabled", "IntelSnowMausi.kext off", why)
 
-    # 10-07 (stick logs + their configs): boot.efi stopped with
+    # (stick logs + their configs): boot.efi stopped with
     # EB.MM.AKM Err(0xE) / STOP 0x16 ("Couldn't allocate runtime area") on Ryzen boards with SetupVirtualMap on. The engine
     # turns it off only for chipsets it can NAME (B450 X470 A520 B550 X570 TRX40), and Hardware Sniffer reads an AMD chipset
     # only from the board's product name - every AM4/AM5 FCH has the same PCI ID - so most boards report plain "AMD" and
@@ -438,12 +651,12 @@ def apply(config_path, result, policy):
         quirks["SetupVirtualMap"] = False
         change("amd-setupvirtualmap", "SetupVirtualMap=True", "SetupVirtualMap=False",
                f"Ryzen board (chipset reported as {chipset or 'unknown'}): boot.efi cannot allocate the kernel's memory with it on")
-    # 10-07 (1401 1.0.14): a Ryzen board with SetupVirtualMap already off
+    # (1401 1.0.14): a Ryzen board with SetupVirtualMap already off
     # still stopped at EB.MM.AKM / STOP 0x16 - with DevirtualiseMmio on (and a 2-entry MmioWhitelist). Every Ryzen stick
     # that passed boot.efi had it off. Dortania AMD Zen config: DevirtualiseMmio NO, YES only on
     # TRx40 (whose MMIO layout needs it).
     # Zen 4 and Zen 5 (Ryzen 7000/8000/9000, AM5 and their laptops) are the exception. Measured over every stick log
-    # received through 2026-10-10: with DevirtualiseMmio off, family 19h models 60h-7Fh and family 1Ah stopped at
+    # received: with DevirtualiseMmio off, family 19h models 60h-7Fh and family 1Ah stopped at
     # EB.MM.AKM in 60 boots and reached the kernel hand-off in 14; with it on, 6 stops (all one board) and 35 hand-offs.
     # AM4 and older Zen boot with it off (1 stop in more than 150 boots), so the rule above still holds for them.
     # The same machines prove it, not only the totals: five AM5 boards (B650M DS3H, TUF B650M-PLUS, B850 AORUS ELITE,
@@ -460,7 +673,7 @@ def apply(config_path, result, policy):
         quirks["SetupVirtualMap"] = True
         change("amd-zen4-memory-map", before, "DevirtualiseMmio=True, SetupVirtualMap=True",
                f"{cpu.get('Processor Name') or 'Zen 4/5 Ryzen'}: boot.efi stops at EB.MM.AKM on these CPUs with them off")
-    # 1401 issue #30 (10-11): Ryzen 9950X/X870, 9700X/X870, 9800X3D/B850 froze hard about 19 minutes into the macOS
+    # 1401 issue #30: Ryzen 9950X/X870, 9700X/X870, 9800X3D/B850 froze hard about 19 minutes into the macOS
     # install (Caps Lock dead) on 1.10-1.13, past a new SSD, stick and port. ReleaseUsbOwnership was already on in every
     # 1401 EFI (172 of 175 uploaded Ryzen configs); DisableVariableWrite was off in 173 of 175, and the 9800X3D's owner
     # reported the install finished once it was on. These boards run with the firmware memory map rewritten (the two quirks
@@ -472,6 +685,68 @@ def apply(config_path, result, policy):
         quirks["DisableVariableWrite"] = True
         change("amd-zen4-variable-write", before, "DisableVariableWrite=True",
                f"{cpu.get('Processor Name') or 'Zen 4/5 Ryzen'}: the installer froze about 19 minutes in while writing NVRAM")
+    # AMD laptops with firmware devirtualised: boot.efi/the kernel took a type-14 fault at CR2 0xFF00004C on a Ryzen 9
+    # 8945HX laptop (1401 #147). The address is inside the 0xFF000000 region the firmware maps; adding that
+    # region to Booter > MmioWhitelist removed the panic (the log reads "MMIO devirt 0xFF000000 skip 1"). Only
+    # meaningful with DevirtualiseMmio on, so it is added here and the inert-entry step below still turns it off again
+    # whenever a later step switches the quirk off.
+    if cpu.get("Manufacturer") == "AMD" and platform == "Laptop" and quirks.get("DevirtualiseMmio") is True:
+        bt = cfg.setdefault("Booter", {})
+        wl = [w for w in bt.get("MmioWhitelist", []) if isinstance(w, dict)]
+        mine = next((w for w in wl if w.get("Address") == 0xFF000000), None)
+        if mine is None:
+            wl.append({"Address": 0xFF000000, "Comment": "Keep the 0xFF000000 region at its address (AMD laptops)", "Enabled": True})
+            bt["MmioWhitelist"] = wl
+            change("amd-laptop-mmio-ff000000", "0xFF000000 devirtualised", "0xFF000000 in MmioWhitelist",
+                   "an AMD laptop took a type-14 fault at 0xFF00004C with that region devirtualised; whitelisting it removed the fault")
+        elif not mine.get("Enabled"):
+            mine["Enabled"] = True
+            change("amd-laptop-mmio-ff000000", "0xFF000000 entry off", "0xFF000000 entry on",
+                   "an AMD laptop took a type-14 fault at 0xFF00004C with that region devirtualised; whitelisting it removed the fault")
+
+    # Apple ID / iMessage: Apple counts the Mac's accounts by the en0 interface and its MAC. macOS makes a PCI Ethernet
+    # controller en0 only when it is marked built-in (an external or unmarked one becomes en1 or later, and a PC with only
+    # a USB Wi-Fi card gets a different en0 every boot). The engine marks controllers that have no ACPI path; the ones the
+    # firmware describes in ACPI are left unmarked. Every PCI Ethernet controller the scan lists is marked here
+    # (Dortania, "Fixing iServices": en0 must be built-in). Whether Apple then accepts the sign-in is theirs to decide.
+    eth_marked = _mark_ethernet_built_in(cfg, (result.hardware or {}).get("Network") or {})
+    if eth_marked:
+        change("ethernet-built-in", ", ".join(eth_marked) + " not marked built-in", "built-in = 01",
+               "macOS makes only a built-in Ethernet controller en0, which Apple ID sign-in counts accounts by")
+
+    # An AMD card Apple's driver does not match by id (Lexa RX 540/550) gets the sibling's id (GPU-G4).
+    for path, old, new in _apply_amd_spoof(cfg, (result.hardware or {}).get("GPU") or {}, _darwin(result.macos_version),
+                                            result.disabled_devices):
+        change("amd-device-id-spoof", f"{path} device-id {old}", f"device-id {new}",
+               "Dortania prescribes this id for the card so Apple's AMD driver attaches; macOS 15 only until a macOS 26 report shows Metal")
+
+    # Coffee Lake-H laptops (i5-9300H, i7-9750H on HM370: two Legion Y7000 and an OMEN, GTX 1650 and 1660 Ti, no
+    # Resizable BAR; driver issues #328, #451) panicked seven times with "vm_page_validate_no_references: page
+    # 0x1000c8000 is referenced", always the same physical page, from different processes, on 2.4 to 2.6. No NVIDIA mapping
+    # was found in any of the logs, and a firmware-side EFI that reserves memory stopped it for two of the reporters. A page
+    # that never moves between machines of one platform is a firmware-owned range that the memory map hands to macOS as
+    # free RAM. OpenCore's ReservedMemory keeps macOS off it: 16 pages around the reported one are marked Reserved.
+    name = str(cpu.get("Processor Name") or "")
+    if cpu.get("Manufacturer") == "Intel" and platform == "Laptop" and re.search(r"\bi[3579]-9\d{3}H[QK]?\b", name):
+        um = cfg.setdefault("UEFI", {}).setdefault("ReservedMemory", [])
+        if not any(isinstance(e, dict) and e.get("Address") == 0x1000C0000 for e in um):
+            um.append({"Address": 0x1000C0000, "Comment": "firmware-owned page 0x1000c8000 (Coffee Lake-H laptops, #328 #451)",
+                       "Enabled": True, "Size": 0x10000, "Type": "Reserved"})
+            change("coffee-lake-h-reserved-page", "", "UEFI > ReservedMemory 0x1000C0000 (64 KB)",
+                   "seven panics on one physical page across Coffee Lake-H laptops: a firmware range macOS must not use")
+
+    # SSDT-PLUG-ALT declares 64 Haswell-era Intel processors for XCPM. On a Ryzen it makes macOS count ghost CPUs and the
+    # AM5 boards that load it hang right after "CoreAnalyticsHub start completed" (1401 #21: the owner's fix was to turn
+    # it off). XCPM power management is Intel-only, so an AMD machine never needs any SSDT-PLUG table.
+    if cpu.get("Manufacturer") == "AMD":
+        plug = [e for e in cfg.get("ACPI", {}).get("Add", []) if isinstance(e, dict) and e.get("Enabled")
+                and os.path.basename(str(e.get("Path") or "")).upper().startswith("SSDT-PLUG")]
+        for e in plug:
+            e["Enabled"] = False
+        if plug:
+            change("amd-ssdt-plug-off", ", ".join(str(e["Path"]) for e in plug), "Enabled=False",
+                   "the Intel processor-declaration table gives an AMD machine ghost CPUs and hangs AM5 boards")
+
     # Whitelist entries are inert whenever DevirtualiseMmio is off. This includes configurations whose quirk was
     # already off before the policy pass; ocvalidate rejects enabled entries in either case.
     if quirks.get("DevirtualiseMmio") is False:
@@ -492,14 +767,14 @@ def apply(config_path, result, policy):
         change("relocation-block", "AllowRelocationBlock=False", "AllowRelocationBlock=True",
                "boot.efi stops (STOP 0x16) when low memory has no room for the kernel; the block is used only then")
 
-    # 10-07: two fetched AMD kernel patches set Replace bits where ReplaceMask is 0, and ocvalidate refuses
+    # two fetched AMD kernel patches set Replace bits where ReplaceMask is 0, and ocvalidate refuses
     # that ("Replace requires ReplaceMask to be active for corresponding bits"). OpenCore writes (orig & ~mask) | (replace &
     # mask), so clearing those bits changes nothing it writes - it only makes the patch say what it does.
     fixed = []
     for i, pt in enumerate(cfg.get("Kernel", {}).get("Patch", [])):
         rep, msk = pt.get("Replace"), pt.get("ReplaceMask")
         if isinstance(rep, bytes) and isinstance(msk, bytes) and msk and len(rep) == len(msk):
-            clean = bytes(r & m for r, m in zip(rep, msk))
+            clean = bytes(r & m for r, m in zip(rep, msk, strict=False))
             if clean != rep:
                 pt["Replace"] = clean
                 fixed.append(f"{i} ({pt.get('Comment') or pt.get('Identifier') or '?'})")
@@ -508,7 +783,7 @@ def apply(config_path, result, policy):
                "patch bits outside ReplaceMask are never written; ocvalidate refuses them")
 
     # 3. NullMoth driver: a GeForce RTX the engine kept (nullmoth.mark) gets the tested boot-args + SIP.
-    driver = nullmoth.apply(cfg, result, change)
+    driver = nullmoth.apply(cfg, result, change, legacy_target=getattr(policy, "legacy_target", 0))
     # , measured on an RTX 5060 with Resizable BAR on: with the full BAR the installer's screen froze right after
     # "PCI configuration end" (macOS re-places the large BAR and the firmware framebuffer goes with it); with
     # ResizeAppleGpuBars 0 (Dortania: firmware with Resizable BAR) it boots on. The Mac helper sets the 8 GB BAR back after install.
@@ -517,13 +792,50 @@ def apply(config_path, result, policy):
         cfg["UEFI"]["Quirks"]["ResizeGpuBars"] = -1
         change("nullmoth-installer-bar", "", "ResizeAppleGpuBars=0", "keeps the installer's screen alive on a Resizable BAR NVIDIA card")
 
+    # 3a. AMDRadeonRDNA4 (RX 9070, amd_rdna4): its author's EFI rules (efi.sh, release 0.5.0). A VRAM BAR above 1 GiB gets no
+    # address from macOS, so ResizeAppleGpuBars outside 0-10 leaves a Resizable BAR card without a desktop; the kexts that
+    # also claim the card go off; AMFI must let its unsigned Metal bundle load unless AMFIPass is on.
+    kadd = cfg["Kernel"]["Add"]
+    rdna4 = any(k.get("BundlePath") == "AMDRadeonRDNA4.kext" and k.get("Enabled") for k in kadd)
+    if rdna4:
+        q = cfg["Booter"]["Quirks"]
+        bar = q.get("ResizeAppleGpuBars", -1)
+        if not (isinstance(bar, int) and 0 <= bar <= 10):
+            q["ResizeAppleGpuBars"] = 10
+            change("rdna4-bar", str(bar), "ResizeAppleGpuBars=10", "AMDRadeonRDNA4: a VRAM BAR above 1 GiB gets no address in macOS (its efi.sh)")
+        for k in kadd:
+            if k.get("BundlePath") in ("WhateverGreen.kext", "NootRX.kext", "RDNA4FB.kext", "Navi48Bringup.kext") and k.get("Enabled"):
+                k["Enabled"] = False
+                change("rdna4-claimers-off", k["BundlePath"], "Enabled=False", "AMDRadeonRDNA4 drives the card; a second driver claiming it is turned off (its efi.sh)")
+        amfipass = any(k.get("BundlePath") == "AMFIPass.kext" and k.get("Enabled") for k in kadd)
+        bargs = (nv.get("boot-args") or "").split()
+        if not amfipass and "amfi_get_out_of_my_way=0x1" not in bargs:
+            nv["boot-args"] = " ".join(bargs + ["amfi_get_out_of_my_way=0x1"])
+            change("rdna4-amfi", "", "amfi_get_out_of_my_way=0x1", "AMDRadeonRDNA4's Metal bundle is not Apple-signed (its README)")
+
+    # 3b. Intel BE200/BE201 Wi-Fi 7 (community.py AirportItlwm-*-BE200): its README says 802.11ax needs itlwm_he=1. Added only
+    # when that kext is in the build, so no other machine ever gets the flag.
+    be = [k for k in (cfg.get("Kernel", {}).get("Add") or []) if k.get("Enabled") and str(k.get("BundlePath", "")).startswith("AirportItlwm-") and str(k.get("BundlePath", "")).endswith("-BE200.kext")]
+    if be and "itlwm_he=1" not in _args(nv):
+        nv["boot-args"] = " ".join(_args(nv) + ["itlwm_he=1"])
+        change("itlwm-he-bootarg", "", "itlwm_he=1", "the Intel BE200 Wi-Fi driver needs it for 802.11ax (its README)")
+
+    # 3c. macOS 15 and a codec with no AppleALC layout: NMXAudio is the audio fallback (boot-arg only; see audio_fallback).
+    audio_fallback.apply(cfg, result.hardware, enabled, _darwin(result.macos_version)[0], change)
+
     # 4. SIP: the least that the chosen features need (the driver's tested value wins when it applies).
     voodoo = tahoe and policy.tahoe_audio == "voodoohda" and any(
         d.prompt.startswith("Select audio kext") for d in result.decisions)
+    if voodoo and "nmxaudio=0" not in _args(nv):
+        # one audio driver per controller: VoodooHDA outranks NMXAudio's probe, so NMXAudio is told to stay off
+        nv["boot-args"] = " ".join(_args(nv) + ["nmxaudio=0"])
+        change("audio-one-driver", "", "nmxaudio=0", "VoodooHDA was chosen for audio; NullMoth's NMXAudio stays off so only one driver binds the controller")
     if result.needs_oclp:
         want, why = nv.get("csr-active-config"), "OCLP root patches need SIP lowered (the user was told, and chose it)"
     elif voodoo:
         want, why = SIP_VOODOOHDA, "VoodooHDA on Tahoe loads from /Library/Extensions (Dortania: csr 03000000)"
+    elif rdna4:
+        want, why = SIP_VOODOOHDA, "AMDRadeonRDNA4's Metal bundle lives in /Library/GPUBundles (its README: csr 03000000)"
     else:
         want, why = SIP_ON, "nothing this machine uses needs SIP lowered"
     if not driver and nv.get("csr-active-config") != want:
@@ -535,13 +847,20 @@ def apply(config_path, result, policy):
     mb = ((result.hardware or {}).get("Motherboard") or {}).get("Name", "").lower()
     cpu_name = ((result.hardware or {}).get("CPU") or {}).get("Processor Name", "").lower()
     for known in _known_machines():
-        if known["board"].lower() in mb and known["cpu"].lower() in cpu_name:
+        if _word_in(known["board"], mb) and _word_in(known["cpu"], cpu_name):
             q = cfg.setdefault("Booter", {}).setdefault("Quirks", {})
             for k, v in known.get("booter_quirks", {}).items():
                 if q.get(k) != v:
                     change("known-machine", f"{k}={q.get(k)}", f"{k}={v}",
                            f"{known['board']} + {known['cpu']} ({known['status']}): {known['source']}")
                     q[k] = v
+            break
+
+    # 4c. Machine recipes (machine_recipes.json): settings for a class of machine that need more than a booter quirk,
+    # such as kernel quirks and the CPUID the kernel sees. Applied after the known-machine table, before a failed boot's log.
+    for recipe in _machine_recipes():
+        if any(_word_in(b, mb) for b in recipe["boards"]) and any(_word_in(c, cpu_name) for c in recipe["cpus"]):
+            _apply_recipe(cfg, recipe, change)
             break
 
     # 5. A failed boot's own log (the stick's opencore-*.txt), when the app passed one: see bootfix.py.
@@ -554,7 +873,7 @@ def apply(config_path, result, policy):
             change("bootlog-note", "", note, "from the last failed start")
 
     # 5b. NVRAM writes through a rewritten memory map. Boards stopped POSTing after macOS wrote NVRAM through the firmware
-    # with SetupVirtualMap or DevirtualiseMmio on (AM5 X870/B650 and an AM4 5600X, chat 10-10..10-15, some needing BIOS
+    # with SetupVirtualMap or DevirtualiseMmio on (AM5 X870/B650 and an AM4 5600X, chat, some needing BIOS
     # flashback or an RMA). Every report was an EFI without DisableVariableWrite: built before 1.14, hand-edited, or not
     # Zen 4/5 by name. The rule follows the risk, not the CPU name, and runs after the boot-log ladder, which can turn
     # either quirk on. It needs OpenRuntime.efi, which hosts the quirk.
@@ -656,6 +975,22 @@ def apply(config_path, result, policy):
     if sd_warning:
         change("storage-drive-warning", "", sd_warning,
                "the scan recorded an NVMe drive macOS is known to have trouble with")
+
+    # Thunderbolt/USB4: no macOS driver here. A note only, never a config change (nothing to switch on or off).
+    from . import thunderbolt  # noqa: PLC0415
+    tb_note = thunderbolt.note(raw)
+    if tb_note:
+        change("thunderbolt-usbc-only", "", tb_note, "the scan found a Thunderbolt/USB4 controller")
+
+    # X79/C600 have no AVX2; W790 and C620/C621 are untested: a sentence only, no config change.
+    from . import hedt_platform  # noqa: PLC0415
+    hedt_note = hedt_platform.note(raw)
+    if hedt_note:
+        change("hedt-platform-note", "", hedt_note, "the scan names an X79/C600, W790 or C620/C621 platform")
+
+    # The machine-check reporter switch is NullMoth's own kext: no download, and it takes the place of the upstream one.
+    own_mce.apply(cfg, os.path.dirname(config_path), (result.hardware or {}).get("CPU", {}) or {},
+                  " ".join(_args(nv)), change)
 
     tmp = config_path + ".tmp"
     with open(tmp, "wb") as fh:

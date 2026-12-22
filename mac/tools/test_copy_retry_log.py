@@ -17,7 +17,9 @@ import re
 import sys
 import os as _os, pathlib as _pl
 # the NVIDIA driver checkout these app/driver contract tests read (NULLMOTH_DRIVER, else the sibling driver/)
-DRV = _pl.Path(_os.environ.get("NULLMOTH_DRIVER") or _pl.Path(__file__).resolve().parents[3] / "driver")
+import sys as _sys; _sys.path[0:0] = [str(_pl.Path(__file__).resolve().parents[2] / "tools" / g) for g in ("build", "check", "corpus")]
+import driver_tree as _dt  # noqa: E402
+DRV = _dt.resolve(__file__)
 
 root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parents[1])
 # The NVK source is Mesa + nvk-macos.patch (regenerated from the shipped tree) + nvk-fixes-after-def16.patch on top.
@@ -61,8 +63,10 @@ check('the retry does not use fprintf(stderr) for this evidence', 'fprintf(stder
 
 # 4. cross-check the collector: the plugin messenger writes "nvk-reason:" to nvmtl_log_path, and setup collects it.
 vk = (DRV / 'plugin/nvmtl_vk.c').read_text()
+# 3.2: the messenger writes through nvmtl_logf, the one writer that appends to nvmtl_log_path() (NVMTLDevice.m)
+dev = (DRV / 'plugin/NVMTLDevice.m').read_text()
 check('the plugin messenger tags NVK warnings "nvk-reason:" and writes nvmtl_log_path',
-      'nvk-reason:' in vk and 'nvmtl_log_path()' in vk)
+      'nvk-reason:' in vk and ('nvmtl_log_path()' in vk or ('nvmtl_logf(' in vk and 'fopen(nvmtl_log_path()' in dev)))
 check('the messenger subscribes to WARNING severity (so vk_logw is delivered)',
       'VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT' in vk)
 setup = (root / 'Resources/nullmoth-setup.sh').read_text()

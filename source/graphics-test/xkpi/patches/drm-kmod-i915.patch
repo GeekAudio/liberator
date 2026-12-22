@@ -1,0 +1,398 @@
+Local changes to drm-kmod's i915 for the macOS port, applied to the drm-kmod checkout by xkpi/apply-patches.sh.
+
+Base: https://github.com/freebsd/drm-kmod.git at c16de0f9fa84f70b9551f69fde837a7f3a73c0e9 ("drm: Reduce diff with Linux 6.14").
+Licence: the files patched are MIT (i915), and these changes are offered under the same terms.
+
+What each part is for (each is inside #ifdef NMXKPI unless it is a log line):
+
+ display/intel_display_device.c, display/intel_display_params.c
+     nmx_i915_keep_display_off(): the kext can start i915 with its display code off so that the engine the firmware is
+     scanning the panel out of is not reset (a dark screen on a Tiger Lake laptop). The GT and render side
+     come up either way.
+ display/intel_pps.c
+     intel_pps_wait_power_cycle() waits for a panel power cycle only when the panel is actually powered down. On a
+     machine whose firmware brought the panel up, PP_ON stays set, nothing is cycling, and the wait was a five second
+     timeout that failed device init (PP_STATUS 0x80000008, -EOPNOTSUPP). The timeout message also names the mask and
+     value it waited for.
+ gem/i915_gem_stolen.c, gt/intel_ggtt.c
+     With the display code off, the firmware's boot screen (a GGTT range the primary plane reads, backed by stolen
+     pages) was cleared by init_ggtt and overwritten by the first stolen allocation: the panel went black as soon as
+     the GPU was claimed. The plane registers say where the image is; the GGTT range is reserved and the stolen
+     allocator starts after the last page behind it.
+ i915_driver.c
+     i915_driver_probe() names the stage that failed (early probe, gt probe, mmio probe, hw probe, display probe, irq
+     install, gem init): a probe that fails otherwise leaves "no driver took" and nothing else.
+
+diff --git a/drivers/gpu/drm/i915/display/intel_display_device.c b/drivers/gpu/drm/i915/display/intel_display_device.c
+index 68cb7f9..572e036 100644
+--- a/drivers/gpu/drm/i915/display/intel_display_device.c
++++ b/drivers/gpu/drm/i915/display/intel_display_device.c
+@@ -1618,6 +1618,18 @@ struct intel_display *intel_display_device_probe(struct pci_dev *pdev)
+ 
+ 	intel_display_params_copy(&display->params);
+ 
++#ifdef NMXKPI
++	/*
++	 * The port keeps the display off while macOS still scans out the screen the firmware lit. disable_display
++	 * alone still runs display probe, which sanitizes that pipe off; with no display discovered, i915 leaves the
++	 * engine as the firmware set it.
++	 */
++	if (display->params.disable_display) {
++		drm_info(display->drm, "display kept off: skipping display discovery, the firmware keeps the panel\n");
++		goto no_display;
++	}
++#endif
++
+ 	if (has_no_display(pdev)) {
+ 		drm_dbg_kms(display->drm, "Device doesn't have display\n");
+ 		goto no_display;
+diff --git a/drivers/gpu/drm/i915/display/intel_display_params.c b/drivers/gpu/drm/i915/display/intel_display_params.c
+index c63f04e..d912679 100644
+--- a/drivers/gpu/drm/i915/display/intel_display_params.c
++++ b/drivers/gpu/drm/i915/display/intel_display_params.c
+@@ -241,3 +241,16 @@ void intel_display_params_free(struct intel_display_params *params)
+ 	INTEL_DISPLAY_PARAMS_FOR_EACH(FREE);
+ #undef FREE
+ }
++
++/*
++ * NullMoth macOS port: leave the display engine alone for this start. i915 init otherwise walks the encoders and
++ * resets the engine the firmware is scanning the panel out of - a dark screen on a laptop whose console the
++ * firmware lit, even when the driver publishes no outputs of its own (seen on a Tiger Lake laptop). The GT and
++ * the render side come up either way. The IOKit side calls this before the device attaches; the value is copied
++ * into the device by intel_display_params_copy() at probe. Defined here because intel_display_modparams is static.
++ */
++void nmx_i915_keep_display_off(void);
++void nmx_i915_keep_display_off(void)
++{
++	intel_display_modparams.disable_display = true;
++}
+diff --git a/drivers/gpu/drm/i915/display/intel_pps.c b/drivers/gpu/drm/i915/display/intel_pps.c
+index eb35f02..b120545 100644
+--- a/drivers/gpu/drm/i915/display/intel_pps.c
++++ b/drivers/gpu/drm/i915/display/intel_pps.c
+@@ -630,9 +630,10 @@ static void wait_panel_status(struct intel_dp *intel_dp,
+ 
+ 	if (intel_de_wait(display, pp_stat_reg, mask, value, 5000))
+ 		drm_err(display->drm,
+-			"[ENCODER:%d:%s] %s panel status timeout: PP_STATUS: 0x%08x PP_CONTROL: 0x%08x\n",
++			"[ENCODER:%d:%s] %s panel status timeout: waited for mask 0x%08x value 0x%08x; PP_STATUS: 0x%08x PP_CONTROL: 0x%08x\n",
+ 			dig_port->base.base.base.id, dig_port->base.base.name,
+ 			pps_name(intel_dp),
++			mask, value,
+ 			intel_de_read(display, pp_stat_reg),
+ 			intel_de_read(display, pp_ctrl_reg));
+ 
+@@ -697,8 +698,17 @@ void intel_pps_wait_power_cycle(struct intel_dp *intel_dp)
+ 	if (!intel_dp_is_edp(intel_dp))
+ 		return;
+ 
+-	with_intel_pps_lock(intel_dp, wakeref)
+-		wait_panel_power_cycle(intel_dp);
++	with_intel_pps_lock(intel_dp, wakeref) {
++		/*
++		 * A power cycle only has to be waited out when the panel was powered down: the wait asks the
++		 * sequencer to report OFF_IDLE with PP_ON clear. On a machine whose firmware brought the panel up
++		 * and still owns it, PP_ON stays set, nothing is cycling, and this becomes a five second timeout
++		 * that fails device init outright (seen on a Tiger Lake laptop under macOS: PP_STATUS 0x80000008,
++		 * -EOPNOTSUPP). The two callers inside this file already guard the wait this way.
++		 */
++		if (!edp_have_panel_power(intel_dp))
++			wait_panel_power_cycle(intel_dp);
++	}
+ }
+ 
+ static void wait_backlight_on(struct intel_dp *intel_dp)
+diff --git a/drivers/gpu/drm/i915/gem/i915_gem_stolen.c b/drivers/gpu/drm/i915/gem/i915_gem_stolen.c
+index 9a86fc5..f31cdf2 100644
+--- a/drivers/gpu/drm/i915/gem/i915_gem_stolen.c
++++ b/drivers/gpu/drm/i915/gem/i915_gem_stolen.c
+@@ -512,9 +512,88 @@ bail_out:
+ 	return ret;
+ }
+ 
++#ifdef NMXKPI
++/*
++ * The firmware's boot screen, while this driver renders with its display code off.
++ *
++ * macOS keeps scanning out the screen the firmware lit. That screen is a GGTT range the primary plane reads and,
++ * behind it, stolen-memory pages. Linux's display code claims both before GEM starts; with it off, init_ggtt
++ * cleared the range to scratch and the first stolen allocations were cleared over the image, so the panel went
++ * black as soon as the GPU was claimed. The plane registers say where the image is, as the hardware reads it.
++ */
++static struct {
++	bool probed, found, unknown;
++	u64 ggtt_offset, size, dsm_end;
++} nmx_boot_scanout;
++
++static void nmx_boot_scanout_probe(struct drm_i915_private *i915)
++{
++	struct i915_ggtt *ggtt = to_gt(i915)->ggtt;
++	u64 dsm = i915->dsm.stolen.start, dsm_size = resource_size(&i915->dsm.stolen);
++	int p;
++
++	if (nmx_boot_scanout.probed)
++		return;
++	nmx_boot_scanout.probed = true;
++	/* with the display code on, Linux claims the boot framebuffer itself (intel_plane_initial) */
++	if (HAS_DISPLAY(i915) || GRAPHICS_VER(i915) < 9 || IS_DGFX(i915))
++		return;
++	/* plane 1 of each pipe: PLANE_CTL / STRIDE / SIZE / SURF, TRANSCONF; the layout of display versions 9-14 */
++	for (p = 0; p < 4; p++) {
++		u32 conf = intel_uncore_read(&i915->uncore, _MMIO(0x70008 + p * 0x1000));
++		u32 ctl = intel_uncore_read(&i915->uncore, _MMIO(0x70180 + p * 0x1000));
++		u32 stride, height, surf, unit;
++		u64 pages, i;
++
++		if (!(conf & BIT(31)) || !(ctl & BIT(31)))
++			continue;
++		stride = intel_uncore_read(&i915->uncore, _MMIO(0x70188 + p * 0x1000)) & 0x7ff;
++		height = ((intel_uncore_read(&i915->uncore, _MMIO(0x70190 + p * 0x1000)) >> 16) & 0xffff) + 1;
++		surf = intel_uncore_read(&i915->uncore, _MMIO(0x7019c + p * 0x1000)) & ~0xfffu;
++		/* linear strides count 64-byte units; a tiled plane counts tiles, so take the widest tile and a tile row */
++		unit = ((ctl >> 10) & 0x7) ? 512 : 64;
++		if (((ctl >> 10) & 0x7))
++			height += 32;
++		nmx_boot_scanout.size = round_up((u64)stride * unit * height, I915_GTT_PAGE_SIZE);
++		nmx_boot_scanout.ggtt_offset = surf;
++		pages = nmx_boot_scanout.size >> PAGE_SHIFT;
++		if (!stride || !ggtt || !ggtt->gsm || surf + nmx_boot_scanout.size > ggtt->vm.total) {
++			nmx_boot_scanout.unknown = true;
++			drm_err(&i915->drm, "boot screen on pipe %c: surface 0x%x stride %u height %u is outside the GGTT\n",
++				'A' + p, surf, stride, height);
++			return;
++		}
++		/* the stolen pages behind it: the allocator starts after the last one */
++		for (i = 0; i < pages; i++) {
++			gen8_pte_t pte = readq((gen8_pte_t __iomem *)ggtt->gsm + (surf >> PAGE_SHIFT) + i);
++			u64 phys = pte & GEN12_GGTT_PTE_ADDR_MASK;
++
++			if ((pte & GEN8_PAGE_PRESENT) && phys >= dsm && phys - dsm < dsm_size)
++				nmx_boot_scanout.dsm_end = max_t(u64, nmx_boot_scanout.dsm_end, phys - dsm + PAGE_SIZE);
++		}
++		nmx_boot_scanout.found = true;
++		drm_info(&i915->drm, "boot screen on pipe %c: GGTT 0x%llx size 0x%llx, stolen pages end at 0x%llx\n",
++			 'A' + p, nmx_boot_scanout.ggtt_offset, nmx_boot_scanout.size, nmx_boot_scanout.dsm_end);
++		return;
++	}
++}
++
++/* for init_ggtt: the GGTT range to keep, so clearing the unused space leaves the boot screen mapped */
++bool nmx_i915_boot_scanout_ggtt(struct drm_i915_private *i915, u64 *offset, u64 *size)
++{
++	nmx_boot_scanout_probe(i915);
++	if (!nmx_boot_scanout.found)
++		return false;
++	*offset = nmx_boot_scanout.ggtt_offset;
++	*size = nmx_boot_scanout.size;
++	return true;
++}
++#endif
++
+ static int i915_gem_init_stolen(struct intel_memory_region *mem)
+ {
+ 	struct drm_i915_private *i915 = mem->i915;
++	u64 allocator_start = 0;
+ 
+ 	mutex_init(&i915->mm.stolen_lock);
+ 
+@@ -559,8 +638,24 @@ static int i915_gem_init_stolen(struct intel_memory_region *mem)
+ 	if (i915->dsm.usable_size == 0)
+ 		return -ENOSPC;
+ 
++#ifdef NMXKPI
++	nmx_boot_scanout_probe(i915);
++	if (nmx_boot_scanout.unknown) {
++		drm_err(&i915->drm, "boot screen could not be located: stolen memory stays unused so it cannot be overwritten\n");
++		return -ENOSPC;
++	}
++	if (nmx_boot_scanout.dsm_end) {
++		allocator_start = ALIGN(nmx_boot_scanout.dsm_end, max_t(u64, SZ_64K, mem->min_page_size));
++		if (allocator_start >= i915->dsm.usable_size) {
++			drm_err(&i915->drm, "boot screen fills stolen memory (ends at 0x%llx of 0x%llx): stolen memory stays unused\n",
++				allocator_start, (u64)i915->dsm.usable_size);
++			return -ENOSPC;
++		}
++		drm_info(&i915->drm, "stolen allocator starts at 0x%llx, after the boot screen\n", allocator_start);
++	}
++#endif
+ 	/* Basic memrange allocator for stolen space. */
+-	drm_mm_init(&i915->mm.stolen, 0, i915->dsm.usable_size);
++	drm_mm_init(&i915->mm.stolen, allocator_start, i915->dsm.usable_size - allocator_start);
+ 
+ 	/*
+ 	 * Access to stolen lmem beyond certain size for MTL A0 stepping
+diff --git a/drivers/gpu/drm/i915/gt/intel_ggtt.c b/drivers/gpu/drm/i915/gt/intel_ggtt.c
+index f53fd2c..c6194ac 100644
+--- a/drivers/gpu/drm/i915/gt/intel_ggtt.c
++++ b/drivers/gpu/drm/i915/gt/intel_ggtt.c
+@@ -819,11 +819,21 @@ static void ggtt_release_guc_top(struct i915_ggtt *ggtt)
+ 		drm_mm_remove_node(&ggtt->uc_fw);
+ }
+ 
++#ifdef NMXKPI
++bool nmx_i915_boot_scanout_ggtt(struct drm_i915_private *i915, u64 *offset, u64 *size);
++/* the boot screen's GGTT range, held for the life of the device (see i915_gem_stolen.c) */
++static struct drm_mm_node nmx_boot_scanout_node;
++#endif
++
+ static void cleanup_init_ggtt(struct i915_ggtt *ggtt)
+ {
+ 	ggtt_release_guc_top(ggtt);
+ 	if (drm_mm_node_allocated(&ggtt->error_capture))
+ 		drm_mm_remove_node(&ggtt->error_capture);
++#ifdef NMXKPI
++	if (drm_mm_node_allocated(&nmx_boot_scanout_node))
++		drm_mm_remove_node(&nmx_boot_scanout_node);
++#endif
+ 	mutex_destroy(&ggtt->error_mutex);
+ }
+ 
+@@ -856,6 +866,38 @@ static int init_ggtt(struct i915_ggtt *ggtt)
+ 	if (ret)
+ 		return ret;
+ 
++#ifdef NMXKPI
++	{
++		u64 off, size;
++
++		/* before the error-capture slot, which prefers offset 0 where firmware often puts the screen */
++		bool have = nmx_i915_boot_scanout_ggtt(ggtt->vm.i915, &off, &size);
++
++		if (have && intel_uc_uses_guc(&ggtt->vm.gt->uc) && off + size > ggtt->vm.total - GUC_TOP_RESERVE_SIZE) {
++			/* GuC's firmware goes through the top of the GGTT (ggtt_reserve_guc_top, uc_fw): a boot screen
++			 * reaching into it must leave that range, or reserving it fails and every GuC load fails
++			 * ("Enabling uc failed (-5)", Meteor/Arrow Lake with the display kept off). The rest of the
++			 * screen stays reserved; uc_fw's own node keeps the top from being cleared. */
++			u64 top = ggtt->vm.total - GUC_TOP_RESERVE_SIZE;
++
++			drm_info(&ggtt->vm.i915->drm, "boot screen GGTT 0x%llx+0x%llx reaches GuC's range at 0x%llx: held up to it\n",
++				 off, size, top);
++			size = off < top ? top - off : 0;
++		}
++		if (have && size) {
++			nmx_boot_scanout_node.start = off;
++			nmx_boot_scanout_node.size = size;
++			nmx_boot_scanout_node.color = I915_COLOR_UNEVICTABLE;
++			ret = drm_mm_reserve_node(&ggtt->vm.mm, &nmx_boot_scanout_node);
++			if (ret)
++				drm_err(&ggtt->vm.i915->drm, "boot screen GGTT 0x%llx+0x%llx could not be reserved (%d): it will be cleared\n",
++					off, size, ret);
++			else
++				drm_info(&ggtt->vm.i915->drm, "boot screen GGTT 0x%llx+0x%llx reserved\n", off, size);
++			ret = 0;
++		}
++	}
++#endif
+ 	mutex_init(&ggtt->error_mutex);
+ 	if (ggtt->mappable_end) {
+ 		/*
+@@ -1069,6 +1098,10 @@ static void ggtt_cleanup_hw(struct i915_ggtt *ggtt)
+ 
+ 	if (drm_mm_node_allocated(&ggtt->error_capture))
+ 		drm_mm_remove_node(&ggtt->error_capture);
++#ifdef NMXKPI
++	if (drm_mm_node_allocated(&nmx_boot_scanout_node))
++		drm_mm_remove_node(&nmx_boot_scanout_node);
++#endif
+ 	mutex_destroy(&ggtt->error_mutex);
+ 
+ 	ggtt_release_guc_top(ggtt);
+diff --git a/drivers/gpu/drm/i915/i915_driver.c b/drivers/gpu/drm/i915/i915_driver.c
+index f794341..8b7fc46 100644
+--- a/drivers/gpu/drm/i915/i915_driver.c
++++ b/drivers/gpu/drm/i915/i915_driver.c
+@@ -798,48 +798,75 @@ int i915_driver_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
+ 	display = &i915->display;
+ 
+ 	ret = i915_driver_early_probe(i915);
+-	if (ret < 0)
+-		goto out_pci_disable;
++	if (ret < 0) {
++		drm_err(&i915->drm, "probe stage \"early probe\" failed (%d)\n", ret);
++			goto out_pci_disable;
++		}
++
+ 
+ 	disable_rpm_wakeref_asserts(&i915->runtime_pm);
+ 
+ 	intel_vgpu_detect(i915);
+ 
+ 	ret = intel_gt_probe_all(i915);
+-	if (ret < 0)
+-		goto out_runtime_pm_put;
++	if (ret < 0) {
++		drm_err(&i915->drm, "probe stage \"gt probe\" failed (%d)\n", ret);
++			goto out_runtime_pm_put;
++		}
++
+ 
+ 	ret = i915_driver_mmio_probe(i915);
+-	if (ret < 0)
+-		goto out_runtime_pm_put;
++	if (ret < 0) {
++		drm_err(&i915->drm, "probe stage \"mmio probe\" failed (%d)\n", ret);
++			goto out_runtime_pm_put;
++		}
++
+ 
+ 	ret = i915_driver_hw_probe(i915);
+-	if (ret < 0)
+-		goto out_cleanup_mmio;
++	if (ret < 0) {
++		drm_err(&i915->drm, "probe stage \"hw probe\" failed (%d)\n", ret);
++			goto out_cleanup_mmio;
++		}
++
+ 
+ 	ret = intel_display_driver_probe_noirq(display);
+-	if (ret < 0)
+-		goto out_cleanup_hw;
++	if (ret < 0) {
++		drm_err(&i915->drm, "probe stage \"display probe (no irq)\" failed (%d)\n", ret);
++			goto out_cleanup_hw;
++		}
++
+ 
+ 	ret = intel_irq_install(i915);
+-	if (ret)
+-		goto out_cleanup_modeset;
++	if (ret) {
++		drm_err(&i915->drm, "probe stage \"irq install\" failed (%d)\n", ret);
++			goto out_cleanup_modeset;
++		}
++
+ 
+ 	ret = intel_display_driver_probe_nogem(display);
+-	if (ret)
+-		goto out_cleanup_irq;
++	if (ret) {
++		drm_err(&i915->drm, "probe stage \"display probe (no gem)\" failed (%d)\n", ret);
++			goto out_cleanup_irq;
++		}
++
+ 
+ 	ret = i915_gem_init(i915);
+-	if (ret)
+-		goto out_cleanup_modeset2;
++	if (ret) {
++		drm_err(&i915->drm, "probe stage \"gem init\" failed (%d)\n", ret);
++			goto out_cleanup_modeset2;
++		}
++
+ 
+ 	ret = intel_pxp_init(i915);
+ 	if (ret && ret != -ENODEV)
+ 		drm_dbg(&i915->drm, "pxp init failed with %d\n", ret);
+ 
+ 	ret = intel_display_driver_probe(display);
+-	if (ret)
+-		goto out_cleanup_gem;
++	if (ret) {
++		drm_err(&i915->drm, "probe stage \"display probe\" failed (%d)\n", ret);
++			goto out_cleanup_gem;
++		}
++
+ 
+ 	i915_driver_register(i915);
+ 

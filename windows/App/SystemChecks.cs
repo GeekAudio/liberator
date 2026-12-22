@@ -92,13 +92,13 @@ namespace A1401
                 var ntdll = GetModuleHandleW("ntdll.dll");
                 if (ntdll != IntPtr.Zero && GetProcAddress(ntdll, "wine_get_version") != IntPtr.Zero) return true;
             }
-            catch (Exception) { }
+            catch (Exception) { }   // best effort: not being able to ask means "not Wine"
             foreach (var root in new[] { Registry.CurrentUser, Registry.LocalMachine })
             {
                 // a Software\Wine key alone is not Wine: other software leaves one on real PCs (1401 #99); Wine also shows
                 // its Unix root as Z:
                 try { using (var k = root.OpenSubKey(@"Software\Wine")) if (k != null && Directory.Exists(@"Z:\etc") && Directory.Exists(@"Z:\usr")) return true; }
-                catch (Exception) { }
+                catch (Exception) { }   // best effort: not being able to ask means "not Wine"
             }
             return false;
         }
@@ -141,7 +141,7 @@ namespace A1401
                 var errTask = p.StandardError.ReadToEndAsync();
                 if (!p.WaitForExit(timeoutMs))
                 {
-                    try { p.Kill(); } catch (Exception) { }
+                    try { p.Kill(); } catch (Exception) { }   // best effort: the process may have exited already
                     return Tuple.Create(-1, exe + " did not finish in " + timeoutMs / 1000 + " s");
                 }
                 return Tuple.Create(p.ExitCode, outTask.Result + errTask.Result);

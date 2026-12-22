@@ -15,13 +15,13 @@ int a64_cond(const a64 *s, unsigned c) {
     case 6: r = fN(s) == fV(s) && !fZ(s); break;    // GT
     default: r = 1; break;                          // AL
     }
-    /* The invert is skipped for 0b1111, not for 0b111x: cond 14 (AL) and 15 (NV) BOTH always hold. */
+    /* THE INVERT IS SKIPPED FOR 0b1111, not for 0b111x: cond 14 (AL) and 15 (NV) BOTH always hold. */
     if ((c & 1) && c != 15) r = !r;
     return r;
 }
 
 /* shared/functions/integer/AddWithCarry — returns the result and, when flags, writes NZCV.
-   C AND V come from the same addition at the operation's own width. Computing them at 64 bits for a
+    C AND V COME FROM THE SAME ADDITION AT THE OPERATION'S OWN WIDTH. Computing them at 64 bits for a
       32-bit op gives a carry that is always 0 and a V that never fires; risu caught exactly that shape. */
 uint64_t a64_awc(a64 *s, uint64_t a, uint64_t b, unsigned carry, int sf, int flags) {
     if (sf) {
@@ -49,8 +49,8 @@ int a64_bitmask(unsigned N, unsigned imms, unsigned immr, int sf, uint64_t *wmas
     uint64_t emask = esize == 64 ? ~0ULL : ((1ULL << esize) - 1);
     uint64_t welem = (S + 1) == 64 ? ~0ULL : ((1ULL << (S + 1)) - 1);
     uint64_t e = R ? (((welem >> R) | (welem << (esize - R))) & emask) : welem;
-    /* Replicate(e, 64/esize) as one multiply — ~0/emask is 1 in every esize-th bit (0x0101... for 8). The
-       loop it replaces ran up to 32 times per logical-immediate instruction (25 of 264 profile samples were in it). */
+    /* B25: Replicate(e, 64/esize) as one multiply — ~0/emask is 1 in every esize-th bit (0x0101... for 8). The
+       loop it replaces ran up to 32 times per logical-immediate instruction (sample 25/264 in here). */
     uint64_t w = esize == 64 ? e : e * (~0ULL / emask);
     *wmask = sf ? w : (uint64_t)(uint32_t)w;
     return 1;
@@ -87,8 +87,8 @@ uint64_t a64_extend(uint64_t v, unsigned option, unsigned sh) {
     return v << sh;
 }
 
-/* The LSE atomics are real atomics here, not load+modify+store. Translated code and native frameworks run
-      in one process and share these words (every objc refcount, every os_unfair_lock), so an interpreted
+/* THE LSE ATOMICS ARE REAL ATOMICS HERE, not load+modify+store. Translated code and native frameworks run
+      in ONE process and share these words (every objc refcount, every os_unfair_lock), so an interpreted
       `ldaddal` that was not atomic would corrupt state no certifier running one thread could ever show. */
 typedef int8_t s8_t; typedef int16_t s16_t; typedef int32_t s32_t; typedef int64_t s64_t;
 
@@ -164,13 +164,13 @@ int a64_casp(uint64_t a, unsigned n, uint64_t *e0, uint64_t *e1, uint64_t n0, ui
     return ok;
 }
 
-/* FP MIN/max in the lane's own type. Both families separate +0 from -0, and they differ only in NaN
+/* FP MIN/MAX IN THE LANE'S OWN TYPE. Both families separate +0 from -0, and they differ only in NaN
       handling — FMAX/FMIN propagate a NaN, the NM forms return the other operand (IEEE 754 maxNum/minNum).
-      Widening a float pair to double to share one implementation rewrites NaN payloads: fminnm, fmaxnm and
-      fsub all differ from hardware on the NaN states unless each is computed at its own width. */
-/* FMAXNM/FMINNM ignore a quiet NaN and propagate a signalling one. Treating every NaN as
-      ignorable returns the other operand where hardware returns the quieted SNaN with its payload
-      (fminnm s3 gives ffdcf942 from an ff9cf942 input, not the number). IEEE 754 maxNum is
+      Widening a float pair to double to share one implementation rewrote NaN payloads: fminnm, fmaxnm and
+      fsub all differed from the M4 on the NaN states until each was computed at its own width. */
+/* FMAXNM/FMINNM IGNORE A **QUIET** NaN AND PROPAGATE A **SIGNALLING** ONE. Treating every NaN as
+      ignorable returned the other operand where the M4 returned the quieted SNaN with its payload
+      (fminnm s3 wanted ffdcf942 from an ff9cf942 input, and got the number instead). IEEE 754 maxNum is
       defined on quiet NaNs; an SNaN is an invalid operation first. */
 static int snan_f(float v) {
     uint32_t u; memcpy(&u, &v, 4);
@@ -182,17 +182,17 @@ static int snan_d(double v) {
         && (u & 0x000fffffffffffffULL) && !(u & 0x0008000000000000ULL);
 }
 
-/* ARM's FPProcessNaNs, implemented here rather than left to the host — the one piece of floating
-      point that must not be inherited. Two reasons:
-      1. The optimizer rewrites it. `a1 ? x - y : x + y` becomes `x + (a1 ? -y : y)` at -O1, which is the same
+/* ARM's FPProcessNaNs, IMPLEMENTED HERE RATHER THAN LEFT TO THE HOST — the one piece of floating
+      point that must not be inherited. Two reasons, both measured:
+      1. The OPTIMIZER rewrites it. `a1 ? x - y : x + y` became `x + (a1 ? -y : y)` at -O1, which is the same
          value and the wrong NaN: negating flips the sign of the operand being propagated, so
-         fsub(+inf, qNaN) returned ffc00000 where hardware gives 7fc00000. At -O0 the same source matched
+         fsub(+inf, qNaN) returned ffc00000 where the M4 gives 7fc00000. At -O0 the same source was 0 differ
          over 2,072 forms — so the arithmetic was right and the compiler was free to do that. It is only free
          while the NaN cases reach the arithmetic at all.
-      2. The host is x86. SSE picks which NaN to return by operand position in its own way, so a
-         translator that inherits the host's rule cannot agree with arm64 hardware by construction.
-      ARM's definition (shared/functions/float/FPProcessNaNs): a signalling NaN in op1, then op2, then a quiet NaN in
-      op1, then op2 — quieted, payload and sign intact. FPCR.DN is 0 on this platform (fpcr reads 0),
+      2. THE HOST WILL BE x86. SSE picks which NaN to return by operand position in its own way, so a
+         translator that inherits the host's rule cannot agree with an M4 by construction.
+      The rule (shared/functions/float/FPProcessNaNs): a signalling NaN in op1, then op2, then a quiet NaN in
+      op1, then op2 — quieted, payload and sign intact. FPCR.DN is 0 on this platform (measured: fpcr = 0),
       so the default NaN does not come into it; if DN is ever set, this is where that goes. */
 static float qt_f(float v) { uint32_t u; memcpy(&u, &v, 4); u |= 0x00400000u; memcpy(&v, &u, 4); return v; }
 static double qt_d(double v) { uint64_t u; memcpy(&u, &v, 8); u |= 0x0008000000000000ULL; memcpy(&v, &u, 8); return v; }

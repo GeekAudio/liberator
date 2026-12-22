@@ -1,24 +1,24 @@
 /* gss_abi.c — GSS-API across the arm64 / x86_64 boundary. The x86_64 GSS headers are #pragma pack(2); arm64's are not.
    reuses: host.c a2x_late_wrapper (the name -> host function table every bind consults first) — this file answers its
      misses; native GSS.framework does all the real work, this file only re-lays the structs that differ.
-   new-because: without it, an unmodified macOS 27 sshd-auth SIGSEGVs in native
+   new-because: the stock-27 sshd-auth SIGSEGVs in native
      gss_test_oid_set_member with rdi = 0x0005e661_00000000 — the guest pointer 0x1_0005e661 read 4 bytes early. Apple's
      x86_64 gssapi.h wraps every type in #pragma pack(push,2) ("Compatibility with MIT Kerberos on the Mac"); the arm64
      build does not. So gss_OID_desc {u32 length; void *elements} is 12 bytes with elements at +4 on x86 and 16 bytes with
      elements at +8 on arm64; a gss_OID_set's array strides 12 vs 16; gss_channel_bindings_struct is 56 vs 64.
      gss_buffer_desc and gss_OID_set_desc themselves are {size_t, pointer} and do not differ.
 
-   Layout rule: an OID or OID set the guest can see is always arm64 layout; one native GSS sees is always packed.
-      - The OID-set functions that are pure data structure (create_empty, add_member, test_member, release) run here on
+    THE RULE: an OID or OID set the GUEST can see is always arm64 layout; one native GSS sees is always packed.
+      - The OID-set functions that are pure data structure (create_empty, add_member, test_member, release) run HERE on
         arm64-layout sets. A set native GSS returns is converted at once and released natively.
       - OIDs going in: guest desc -> interned packed copy. Coming out: native desc -> interned arm64 copy. Interned copies
         are never freed (an OID is a constant; a process sees a handful; the table is capped and says so when full).
       - OID data exports (GSS_C_NT_* pointer variables, __gss_*_oid_desc descriptors) bind to arm64 copies.
-   Not covered — named so nobody assumes they are: krb5.h structs (krb5_creds etc. are pack(2) on x86 too; reached only
+    NOT covered — named so nobody assumes they are: krb5.h structs (krb5_creds etc. are pack(2) on x86 too; reached only
       by KerberosAuthentication / password-to-ticket), gss_duplicate_oid / gss_release_oid, and the Apple/Heimdal
       extensions that take OIDs (gss_inquire_attrs_for_mech, gss_aapl_*, ...). Every wrapped name is in g_fn below.
    ARM2X86_NO_GSSABI=1 turns the whole layer off (binds go native exactly as before); ARM2X86_TRACE_GSS=1 traces it.
-   Selftest (x86_64 macOS, real GSS): clang -arch x86_64 -DGSS_ABI_SELFTEST gss_abi.c -framework GSS -o gsst && ./gsst
+   Selftest (real x86 GSS): clang -arch x86_64 -DGSS_ABI_SELFTEST gss_abi.c -framework GSS -o gsst && ./gsst
 */
 #include <dlfcn.h>
 #include <os/lock.h>
@@ -356,7 +356,7 @@ int main(void) {
     dlopen("/System/Library/Frameworks/Kerberos.framework/Versions/A/Kerberos", RTLD_LAZY);
     g_oid krb5 = { sizeof KRB5, 0, KRB5 }, stranger = { sizeof STRANGER, 0, STRANGER };
 
-    /* the bug, reproduced in this process: the native export read with the guest's layout */
+    /* the bug, measured in this process: the native export read with the guest's layout */
     const n_oid *nh = *(const n_oid **)gsym("GSS_C_NT_HOSTBASED_SERVICE");
     uint64_t at8 = 0; memcpy(&at8, (const char *)nh + 8, 8);
     snprintf(b, sizeof b, "length %u, elements@+4 %p, the guest's elements@+8 0x%llx", nh->length, nh->elements,

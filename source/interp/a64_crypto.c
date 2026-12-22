@@ -1,7 +1,7 @@
 // a64_crypto.c — the AES and SHA3 instruction groups. Arm ARM C4.1.89 ("Cryptographic AES",
 // "Cryptographic three-register SHA 512", "Cryptographic four-register").
 //
-// THE S-BOX is computed, not typed. It is defined as the multiplicative inverse in GF(2^8) followed by a
+// THE S-BOX IS COMPUTED, NOT TYPED. It is defined as the multiplicative inverse in GF(2^8) followed by a
 //    fixed affine map, so deriving it is both shorter than 256 constants and impossible to mistype — and a
 //    single wrong byte in a hand-copied table is a bug that only shows up on one input in 256.
 #include "a64_lane.h"
@@ -119,9 +119,9 @@ int a64_crypto(a64 *s, uint32_t i) {
     }
 
     /* ───────── SHA-512: SHA512H, SHA512H2, SHA512SU0, SHA512SU1 ─────────
-       Derived from hardware behaviour, not from memory: one input lane set to
+        DERIVED FROM THE MACHINE, NOT FROM MEMORY (interp/sha512probe on an arm64 Mac): one input lane set to
           1 at a time, reading which output lanes move and by what. Every response is accounted for, and the
-          two-round chaining shows up as a double application — Vm<127:64> = 1 moves the low output by
+          two-round chaining shows up as a DOUBLE application — Vm<127:64> = 1 moves the low output by
           0x0000401010000000, which is SIGMA1(SIGMA1(1)) computed by hand. That is what identified the second
           round's operands rather than a guess at them. */
     {
@@ -255,10 +255,10 @@ int a64_sha(a64 *s, uint32_t i) {
             return A64_NEXT;
         }
         if (opcode == 6) {                          /* SHA256SU1 */
-            /* This shape comes from hardware, not from memory. The obvious reading has T0 built out of Vd and
-                  the plain addend out of Vn — the two the other way round — and gives wrong results. Setting
-                  one input word at a time on arm64 hardware and reading which output words move gives the
-                  dependency structure directly:
+            /* THIS SHAPE WAS MEASURED, NOT RECALLED. Written from memory it had T0 built out of Vd and
+                  the plain addend out of Vn — the two the other way round — and it was the one form of the
+                  ten that differed. Setting one input word at a time on the M4 and reading which output
+                  words moved (interp/su1probe on an arm64 Mac) gives the dependency structure directly:
                     r0 = sigma1(Vm2) + Vd0 + Vn1      r1 = sigma1(Vm3) + Vd1 + Vn2
                     r2 = sigma1(r0)  + Vd2 + Vn3      r3 = sigma1(r1)  + Vd3 + Vm0
                   i.e. T0 = Vm<31:0> : Vn<127:32>, T1 = Vm<127:64>, and the addend is Vd. */

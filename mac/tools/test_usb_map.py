@@ -3,10 +3,12 @@
 import subprocess
 import tempfile
 from pathlib import Path
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[2] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 
 root = Path(__file__).resolve().parents[1]
-source = (root / 'Sources/main.swift').read_text()
-production = source[source.index('func usbControllerKey('):source.index('let crashDirs =')]
+source = read_swift(root / 'Sources/main.swift')
+registry = (root / 'Sources/IORegistry.swift').read_text()
+production = registry[registry.index('func usbControllerKey('):]
 checks = r'''
 func controller(_ path: String, _ ports: [Int]) -> [String: Any] {
     ["controller": "XHC0", "key": path, "path": path, "vendor": "1022", "device": "149C",

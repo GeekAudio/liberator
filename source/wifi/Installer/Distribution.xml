@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>RTW89 for macOS</title>
+    <organization>com.nullmoth</organization>
+    <welcome file="Welcome.rtf" mime-type="text/rtf"/>
+    <license file="License.rtf" mime-type="text/rtf"/>
+    <conclusion file="Conclusion.rtf" mime-type="text/rtf"/>
+    <options customize="never" require-scripts="true" hostArchitectures="x86_64"/>
+    <volume-check>
+        <allowed-os-versions>
+            <os-version min="15.0"/>
+        </allowed-os-versions>
+    </volume-check>
+    <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+    <choices-outline>
+        <line choice="default">
+            <line choice="com.nullmoth.pkg.rtw89"/>
+        </line>
+    </choices-outline>
+    <choice id="default"/>
+    <choice id="com.nullmoth.pkg.rtw89" visible="false">
+        <pkg-ref id="com.nullmoth.pkg.rtw89"/>
+    </choice>
+    <pkg-ref id="com.nullmoth.pkg.rtw89" version="1.0.0" onConclusion="none">component.pkg</pkg-ref>
+</installer-gui-script>

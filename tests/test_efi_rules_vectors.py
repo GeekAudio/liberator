@@ -3,14 +3,14 @@ change and the file is not regenerated, the Swift side would be checked against 
 import os
 import unittest
 
-from tools import efi_rules_vectors
+from tools.corpus import efi_rules_vectors
 
 
 class Vectors(unittest.TestCase):
     def test_vectors_match_the_python_checker(self):
         with open(efi_rules_vectors.OUT, encoding="utf-8") as fh:
             on_disk = fh.read()
-        self.assertEqual(on_disk, efi_rules_vectors.render(), "run: python3 tools/efi_rules_vectors.py")
+        self.assertEqual(on_disk, efi_rules_vectors.render(), "run: python3 tools/corpus/efi_rules_vectors.py")
 
     def test_vectors_cover_both_outcomes(self):
         cases = efi_rules_vectors.cases()[0]

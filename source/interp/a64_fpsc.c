@@ -1,11 +1,11 @@
 // a64_fpsc.c — scalar floating point: Arm ARM C4.1.89, the subgroups with bits 28:24 = 11110 / 11111.
 //
-// Rounding mode and flush-to-zero are the host's, deliberately. FPCR.RMode and FPCR.FZ are already mirrored
+// ROUNDING MODE AND FLUSH-TO-ZERO ARE THE HOST'S, DELIBERATELY. FPCR.RMode and FPCR.FZ are already mirrored
 //    into MXCSR by the runtime (the shim's per-thread FPCR shadow) and on an arm64 host FPCR *is* the register,
 //    so ordinary C arithmetic here rounds exactly as the compiled translation of the same instruction does.
-//    Setting the mode per operation would be slower and would disagree with the translator on the very cases
+//    Setting the mode per operation would be slower AND would disagree with the translator on the very cases
 //    that matter.
-// The instructions whose rounding the architecture fixes regardless of FPCR — FCVTNS/NU, FCVTAS/AU,
+// The instructions whose rounding the architecture FIXES regardless of FPCR — FCVTNS/NU, FCVTAS/AU,
 //    FCVTPS/PU, FCVTMS/MU, FCVTZS/ZU, FRINTN/A/P/M/Z — use the mode-independent builtins, never rint().
 #include "a64_priv.h"
 #include <math.h>
@@ -74,14 +74,14 @@ int a64_fpsc(a64 *s, uint32_t i) {
         /* FMADD = Ra + Rn*Rm · FMSUB = Ra - Rn*Rm · FNMADD = -Ra - Rn*Rm · FNMSUB = -Ra + Rn*Rm,
            i.e. the product is negated when o0 != o1 and the addend when o1 is set. */
         int negp = (int)(o0 ^ o1), nega = (int)o1;
-        /* FUSED, so one rounding for the whole a*b+c: fma(), never a*b then +c. The difference is a
-              last-bit disagreement with arm64 hardware on a large fraction of inputs. */
+        /* FUSED, so ONE rounding for the whole a*b+c: fma(), never a*b then +c. The difference is a
+              last-bit disagreement with the M4 on a large fraction of inputs — what risu exists to catch. */
         switch (type) {
         case 0: { float a = rf(s, rn), b = rf(s, rm), c = rf(s, ra);
             wf(s, rd, fmaf(negp ? -a : a, b, nega ? -c : c)); return A64_NEXT; }
         case 1: { double a = rdd(s, rn), b = rdd(s, rm), c = rdd(s, ra);
             wd(s, rd, fma(negp ? -a : a, b, nega ? -c : c)); return A64_NEXT; }
-        case 3: { /* half in double is exact (11+11 significand bits, and half's exponent span fits), so
+        case 3: { /* half in double is EXACT (11+11 significand bits, and half's exponent span fits), so
                         this is one correctly-rounded result, not a double rounding. */
             double a = (double)rh(s, rn), b = (double)rh(s, rm), c = (double)rh(s, ra);
             wh(s, rd, (f16)((negp ? -a : a) * b + (nega ? -c : c))); return A64_NEXT; }
@@ -256,7 +256,7 @@ int a64_fpsc(a64 *s, uint32_t i) {
                 return A64_NEXT;
             }
             if (type == 3) {
-                /* The width follows the V register, not sf — the h-form read as 32 bits was a real
+                /* THE WIDTH FOLLOWS THE V REGISTER, NOT sf — the h-form read as 32 bits was a real
                       lifter defect this week (Chess, the fmov fix). 16 bits in, zero-extended to W or X. */
                 if (to_gpr) { uint16_t b; memcpy(&b, s->v[rn], 2); wz(s, rd, b, sf); }
                 else { uint16_t b = (uint16_t)rz(s, rn); vzw(s, (int)rd, &b, 2); }
@@ -265,7 +265,7 @@ int a64_fpsc(a64 *s, uint32_t i) {
             return A64_UNDEF;
         }
         if (rmode == 1 && opcode >= 6 && type == 2 && sf) {
-            /* FMOV to/from the high 64 bits of a Q register — how a 128-bit value crosses to GPRs */
+            /* FMOV to/from the HIGH 64 bits of a Q register — how a 128-bit value crosses to GPRs */
             if (opcode == 6) { uint64_t b; memcpy(&b, s->v[rn] + 8, 8); wz(s, rd, b, 1); }
             else { uint64_t b = rz(s, rn); memcpy(s->v[rd] + 8, &b, 8); }
             return A64_NEXT;

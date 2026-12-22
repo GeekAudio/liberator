@@ -354,8 +354,27 @@ static int sb_vnode_check_open(void *cred, vnode_t vp, void *label, int acc_mode
     return deny ? EPERM : 0;
 }
 
+// Bulk check: { pid, pid version, operation, item kind, count, items, results }, one result byte per item, 0 = allowed.
+// The caller fills the results with "denied" first and reads them back when the call returns 0, so success without
+// writing them denies everything: Spotlight asks this for every search hit on behalf of the searching program and
+// returned no results at all. Permissive = write 0 for each item.
+static __attribute__((noinline)) int sb_check_bulk(user_addr_t arg)
+{
+    uint64_t a[7];
+    static const char allowed[64];
+    if (!arg || copyin(arg, a, sizeof a)) return EFAULT;
+    if (a[4] > 65536) return EINVAL;
+    for (uint64_t done = 0; a[6] && done < a[4]; ) {
+        uint64_t n = a[4] - done < sizeof allowed ? a[4] - done : sizeof allowed;
+        if (copyout(allowed, (user_addr_t)(a[6] + done), n)) return EFAULT;
+        done += n;
+    }
+    return 0;
+}
+
 static int sb_policy_syscall(struct proc *p, int call, user_addr_t arg)
 {
+    if (call == SB_CHECK_BULK) return sb_check_bulk(arg);
     switch (call) {
     case SB_CONTAINER: {             // sbstate: { pid, 0, buffer, size, 0 }
         uint64_t a[4]; char c[SBC_LEN];

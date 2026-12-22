@@ -350,7 +350,7 @@ class KextMaestro:
                             selected_kexts.append("VoodooSMBus")
                     if "I2C" in device_props.get("Device Type", "None"):
                         selected_kexts.append("VoodooI2CHID")
-                        if idx:
+                        if idx is not None:  # index 0 is a real entry (044E1207, AlpsHID)
                             if idx < 76:
                                 selected_kexts.append("AlpsHID")
                             elif 78 < idx:

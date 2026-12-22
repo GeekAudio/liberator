@@ -27,11 +27,11 @@ enum Tester {
         (try? JSONSerialization.jsonObject(with: Data(contentsOf: stateFile))) as? [String: Any] ?? [:]
     }
 
-    static func save(_ s: [String: Any]) {
-        try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
-        if let d = try? JSONSerialization.data(withJSONObject: s, options: [.prettyPrinted, .sortedKeys]) {
-            try? d.write(to: stateFile, options: .atomic)
-        }
+    /// False when the state could not be written: the caller decides what that means (a choice not remembered, a counter
+    /// that would never reach its limit), instead of the failure vanishing.
+    @discardableResult
+    static func save(_ s: [String: Any]) -> Bool {
+        StateFile.write(s, to: stateFile)
     }
 
     /// The newest test build the site lists. The manifest only says where to look; the package itself must carry a
@@ -59,10 +59,10 @@ enum Tester {
             data = d
         }
         guard hex(data) == b.sha256 else {
-            try? FileManager.default.removeItem(at: dst); return (nil, "the test build does not match its SHA-256") }
+            SoftFail.value("remove the mismatching test build") { try FileManager.default.removeItem(at: dst) }; return (nil, "the test build does not match its SHA-256") }
         guard let sig = syncGet(ReleaseSignature.boundURL(sig: b.sig), timeout: 30), let text = String(data: sig, encoding: .utf8),
               ReleaseSignature.verifyBound(data: data, product: "nullmoth-amd-intel", version: b.version, signatureBase64: text) else {
-            try? FileManager.default.removeItem(at: dst)
+            SoftFail.value("remove the failed test build") { try FileManager.default.removeItem(at: dst) }
             return (nil, "the test build is not signed by NullMoth, so it was not used")
         }
         do {
@@ -78,9 +78,9 @@ enum Tester {
         let fm = FileManager.default
         if !on {
             _ = sh("/bin/launchctl", ["bootout", "gui/\(getuid())", agentFile.path])
-            try? fm.removeItem(at: agentFile)
-            var s = state(); s["on"] = false; save(s)
-            return nil
+            SoftFail.value("remove the login item file") { try fm.removeItem(at: agentFile) }
+            var s = state(); s["on"] = false
+            return save(s) ? nil : "could not save the setting"
         }
         let exe = Bundle.main.executableURL!.resolvingSymlinksInPath()
         var dir = exe.deletingLastPathComponent()
@@ -97,7 +97,11 @@ enum Tester {
             let d = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
             try d.write(to: agentFile, options: .atomic)
         } catch { return "could not write the login item: \(error.localizedDescription)" }
-        var s = state(); s["on"] = true; s["joined"] = ISO8601DateFormatter().string(from: Date()); save(s)
+        var s = state(); s["on"] = true; s["joined"] = ISO8601DateFormatter().string(from: Date())
+        guard save(s) else {
+            SoftFail.value("remove the login item file") { try fm.removeItem(at: agentFile) }
+            return "could not save the setting"
+        }
         return nil
     }
 
@@ -159,16 +163,9 @@ enum Tester {
             req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
             req.setValue(name.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "log.txt", forHTTPHeaderField: "X-File-Name")
             let notes = "1401 Mac \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") tester amd-intel \(s["build"] as? String ?? "?") (sent after a restart)"
-            let meta = try! JSONSerialization.data(withJSONObject: ["consent": true, "notes": notes, "batch": batch])
-            req.setValue(meta.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
-                .replacingOccurrences(of: "=", with: ""), forHTTPHeaderField: "X-Meta")
+            if let meta = uploadMetaHeader(notes: notes, batch: batch) { req.setValue(meta, forHTTPHeaderField: "X-Meta") }
             req.setValue(sha, forHTTPHeaderField: "X-Content-SHA256")
-            let done = DispatchSemaphore(value: 0); let result = ReportUploadResult()
-            let task = URLSession.shared.dataTask(with: req) { d, r, e in result.finish(data: d, response: r, error: e, sha256: sha); done.signal() }
-            task.resume()
-            let timedOut = done.wait(timeout: .now() + 90) == .timedOut
-            if timedOut { task.cancel() }
-            if result.take(timedOut: timedOut).0 != nil { sent += 1 }
+            if uploadWithRetry(req, sha: sha).0 != nil { sent += 1 }
         }
         // a start counts as reported only when something reached the site; otherwise the next login tries again
         if sent > 0 {

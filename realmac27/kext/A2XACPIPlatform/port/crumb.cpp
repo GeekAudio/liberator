@@ -36,11 +36,11 @@ static void drawLine(uint32_t value, uint32_t prev, bool prevOK, uint32_t y0, ui
     for (int d = 0; d < kDigits; d++) {
         uint32_t nib = (value >> ((kDigits - 1 - d) * 4)) & 0xf;
         if (prevOK && nib == ((prev >> ((kDigits - 1 - d) * 4)) & 0xf)) continue;   // unchanged digit
-        uint32_t gx = x0 + kGap + d * (kGlyphW + kGap);
+        uint32_t gx = x0 + kGap + (uint32_t)d * (kGlyphW + kGap);
         for (int r = 0; r < 5; r++) {
             uint8_t bits = kFont[nib][r];
             for (int sy = 0; sy < kScale; sy++) {
-                volatile uint32_t *row = gFB + (size_t)(y0 + r * kScale + sy) * gStride + gx;
+                volatile uint32_t *row = gFB + (size_t)(y0 + (uint32_t)r * kScale + (uint32_t)sy) * gStride + gx;
                 for (int c = 0; c < 3; c++) {
                     uint32_t px = (bits >> (2 - c)) & 1 ? fg : 0x00000000u;
                     for (int sx = 0; sx < kScale; sx++) row[c * kScale + sx] = px;
@@ -87,7 +87,7 @@ static void ringMarker(uint32_t color)
 {
     uint32_t x0 = gW - kRingW - 4 - kGlyphW - kGap, y0 = kRingY + (kRingN - 1) * kRingRowH;
     for (int y = 0; y < kGlyphH; y++)
-        for (int x = 0; x < kGlyphW; x++) gFB[(size_t)(y0 + y) * gStride + x0 + x] = color;
+        for (int x = 0; x < kGlyphW; x++) gFB[(size_t)(y0 + (uint32_t)y) * gStride + x0 + (size_t)x] = color;
 }
 
 extern "C" void a2x_crumb_ring(uint32_t a, uint32_t b)
@@ -103,7 +103,7 @@ extern "C" void a2x_crumb_ring(uint32_t a, uint32_t b)
     gRing[kRingN - 1][0] = a; gRing[kRingN - 1][1] = b;
     uint32_t xa = gW - kRingW - 4, xb = xa + kBoxW + kGlyphW;
     for (int i = 0; i < kRingN; i++) {
-        uint32_t y = kRingY + i * kRingRowH;
+        uint32_t y = kRingY + (uint32_t)i * kRingRowH;
         drawLine(gRing[i][0], gRingShown[i][0], gRingShownOK[i], y, xa, 0x00ffffffu);
         drawLine(gRing[i][1], gRingShown[i][1], gRingShownOK[i], y, xb, 0x0000ffffu);
         gRingShown[i][0] = gRing[i][0]; gRingShown[i][1] = gRing[i][1]; gRingShownOK[i] = true;

@@ -118,6 +118,12 @@ public:
     virtual kern_return_t startCPU(vm_offset_t start_paddr, vm_offset_t arg_paddr) APPLE_KEXT_OVERRIDE;
     virtual void      haltCPU(void) APPLE_KEXT_OVERRIDE;
     virtual const OSSymbol *getCPUName(void) APPLE_KEXT_OVERRIDE;
+    // The scheduler's processor for this CPU, kept from ml_processor_register. The kernel asks for it when it
+    // takes CPUs down for sleep (IOCPUSleepKernel writes through it); unset, sleep paged-faulted at NULL+0x644.
+    virtual processor_t getMachProcessor(void) APPLE_KEXT_OVERRIDE;
+    void              keepMachProcessor(processor_t p) { fMachProc = p; }
+protected:
+    processor_t       fMachProc;
 };
 
 // The class name the Apple 27 platform plug-ins name as their provider (IOProviderClass AppleACPICPU, matched with
@@ -158,6 +164,10 @@ public:
     void             noteController(IOInterruptController *ctl);
 
     IOInterruptController *messageController(void) const { return fMSI; }
+    UInt32           messageBase(void) const { return fMSIBase; }
+    UInt32           messageCount(void) const { return fMSICount; }
+    // The boot processor's own local APIC id, as read from its local APIC; false when it could not be read.
+    bool             ownApicID(UInt32 *id) const { *id = fCPULapic[0]; return fX2APIC || fLAPIC; }
 
     // Only the boot processor takes interrupts: takes every processor-1 message source out of the PCI message
     // controller's pool, so no device is given a vector on a processor that is not running.

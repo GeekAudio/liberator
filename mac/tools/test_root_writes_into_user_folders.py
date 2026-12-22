@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[2] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 
 MAC = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parents[1]
 FAILS = []
@@ -28,7 +29,7 @@ def arm(name, ok, detail=""):
 
 # 1. the output redirect and chown, run for real against a symlink planted where output.txt goes
 priv = (MAC / "Sources/Privileged.swift").read_text()
-m = re.search(r'let shell = "(.*?)"\n', priv)
+m = re.search(r'let body = "(.*?)"\n', priv)
 arm("Privileged.swift has the root shell template", bool(m))
 if m:
     tmpl = m.group(1).replace('\\"', '"').replace("\\\\", "\\")
@@ -40,15 +41,15 @@ if m:
         os.symlink(victim, out / "output.txt")
         q = lambda s: "'" + s.replace("'", "'\\''") + "'"   # noqa: E731  (the same quoting as the Swift)
         shell = (tmpl.replace("\\(command)", "echo planted-by-root")
-                 .replace("\\(q(out.path))", q(str(out / "output.txt")))
-                 .replace("\\(getuid())", str(os.getuid())))
+                 .replace("\\(q(outPath))", q(str(out / "output.txt")))
+                 .replace("\\(uid)", str(os.getuid())))
         subprocess.run(["/bin/sh", "-c", shell], capture_output=True)
         arm("a symlink at output.txt is not written through (the link's target keeps its bytes)",
             victim.read_text() == "untouched\n", victim.read_text().strip())
     arm("chown never follows a link (-h)", "/usr/sbin/chown -h " in tmpl)
 
 # 2. a newest-release driver package must verify against the release key before it is installed
-main = (MAC / "Sources/main.swift").read_text()
+main = read_swift(MAC / "Sources/main.swift")
 pdf = main[main.find("private func processDriverFile"):]
 pdf = pdf[:pdf.find("\n    }\n")]
 arm("processDriverFile checks the release signature for a newest-release package",

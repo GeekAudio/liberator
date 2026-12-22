@@ -1,12 +1,12 @@
-/* abi_spi.c — more SPI that takes or returns a struct BY VALUE, found by a stack-argument sweep.
+/* abi_spi.c — more SPI that takes or returns a struct BY VALUE, found by the stack-argument sweep.
    #included by objc_bridge.c after abi_sls.c; types and macros come from abi_structs_gen.c.
 
-   The sweep: every C import of the 205 arm64-only programs
+    THE SWEEP (stacksweep.py + triage2.py): every C import of the 205 arm64-only programs
       (10,925 names) was resolved to its x86_64 body in the 27.2 cache (10,226 found) and flagged when that body
       reads [rbp+0x10..]. Calibrated on the five abi_sls.c calls: all five flagged. 458 flagged; 87 already
       routed, 157 typed by sigdb, 37 only a 7th integer argument, 34 variadic. These eight are the ones the Dock,
-      Finder, WindowManager and the sandbox/TCC path use; each signature was read from both prologues.
-   Still unhandled from the same list — named so nobody assumes they are covered: AXFGeometry* (9),
+      Finder, WindowManager and the sandbox/TCC path use; each signature was read from BOTH prologues.
+    STILL UNHANDLED from the same list — named so nobody assumes they are covered: AXFGeometry* (9),
       ACSHCreateRotatingAngleImage, ACSHSendZoomFocusChangedNotificationForRect, TISMakeRectWithAspectRatioInsideRect,
       QLDrawGrayLinearGradient, QLPushRoundedRect. */
 typedef struct { float m[20]; } A2XColorMatrix;   /* CA::ColorMatrix, 80 bytes: x86 reads the two at [rbp+0x10] and [rbp+0x60] */
@@ -55,7 +55,7 @@ void __arm2x86_abi_spi_sandbox_extension_issue_file_to_process(void) {
     A2X_RX(0) = (unsigned long)f((const char *)A2X_RX(0), (const char *)A2X_RX(1), (unsigned int)A2X_RX(2), *(const audit_token_t *)(A2X_RX(3)));
 }
 
-/* AccessibilityFoundation geometry: rectangles and points by value (from the same sweep). arm64 passes each CGRect in
+/* AccessibilityFoundation geometry: rectangles and points by value (the same sweep). arm64 passes each CGRect in
    four d registers and each CGPoint in two; x86-64 passes a CGRect on the stack and a CGPoint in two xmm registers, and
    returns a CGRect through a hidden pointer. Signatures read from both prologues. A threshold that follows two
    rectangles is the ninth double, so on arm64 it is on the stack (__arm_sp). */
@@ -221,4 +221,37 @@ void __arm2x86_abi_spi_MKMapRectMakeWithRadialDistance(void) {
 void __arm2x86_abi_spi_MKMapRectBoundingMapPoints(void) {
     static CGRect (*f)(const void *, unsigned long); if (!f) f = a2x_need("MKMapRectBoundingMapPoints");
     CGRect r = f((const void *)A2X_RX(0), (unsigned long)A2X_RX(1)); A2X_RET_R4(r);
+}
+
+/* SIPersistentIDStoreCheckAccessAndScopesForOIDs (SpotlightIndex, private): ten integer arguments. Eight are in
+   x0-x7; the last two are one-byte flags, which Apple arm64 packs at sp+0 and sp+1. x86-64 has six argument
+   registers and reads arguments 7 to 10 from four 8-byte stack slots. Both bodies are a tail call through the
+   store's table, so the stack-argument sweep above (which looks for a body reading [rbp+0x10..]) never flagged it;
+   the shape was read from the arm64e thunk (ldrb [sp], ldrb [sp, #1], then the jump) and the x86_64 one (the jump
+   with the frame untouched). Carried as 8-byte words, the tenth argument was whatever followed on the arm stack
+   (measured in mds: the flags were 0,1 and the callee was handed 0,0). */
+void __arm2x86_abi_spi_SIPersistentIDStoreCheckAccessAndScopesForOIDs(void) {
+    static unsigned long (*f)(unsigned long, unsigned long, unsigned long, unsigned long, unsigned long,
+                              unsigned long, unsigned long, unsigned long, unsigned long, unsigned long);
+    if (!f) f = a2x_need("SIPersistentIDStoreCheckAccessAndScopesForOIDs");
+    const unsigned char *st = (const unsigned char *)__arm_sp;
+    unsigned long a[8]; for (int i = 0; i < 8; i++) a[i] = A2X_RX(i);
+    /* THE RESULT IS A BOOL: x86-64 leaves bits 8..63 of rax undefined for a one-byte return, and mds reads the whole of w0
+       (status = w0 - 1, sent to the client). Measured on a PC: every result came back as 0x....01 with a random upper word, so
+       the reply carried a huge nonzero status and the client dropped every item. Only the low byte is the answer. */
+    A2X_RX(0) = (unsigned long)(unsigned char)f(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], (unsigned long)st[0], (unsigned long)st[1]);
+    /* ARM2X86_TRACE_AUDIT: the item count, both flags, the count of approved items the callee wrote (fourth argument) */
+    static int tr = -1; if (tr < 0) tr = A2X_DBGENV("ARM2X86_TRACE_AUDIT") != 0;
+    if (tr) fprintf(stderr, "[spi] SIPersistentIDStoreCheckAccessAndScopesForOIDs: %lu item(s), flags %u,%u -> %lx, approved %u\n",
+                    a[1], st[0], st[1], A2X_RX(0), a[3] ? *(unsigned *)a[3] : 0);
+}
+
+/* SIPersistentIDStoreCheckSandboxForOIDs(store, n, oids, 0, out, user ctx, out bytes): seven integer arguments (the
+   generic door passes them correctly) and a BOOL result: see the note on the call above. mds does `mov w8, w0;
+   sub x21, x8, #1` and sends x21 to the client as "status", so a stale upper word in rax turns a success into an error. */
+void __arm2x86_abi_spi_SIPersistentIDStoreCheckSandboxForOIDs(void) {
+    static unsigned long (*f)(unsigned long, unsigned long, unsigned long, unsigned long, unsigned long,
+                              unsigned long, unsigned long);
+    if (!f) f = a2x_need("SIPersistentIDStoreCheckSandboxForOIDs");
+    A2X_RX(0) = (unsigned long)(unsigned char)f(A2X_RX(0), A2X_RX(1), A2X_RX(2), A2X_RX(3), A2X_RX(4), A2X_RX(5), A2X_RX(6));
 }

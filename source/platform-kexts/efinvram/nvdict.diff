@@ -1,0 +1,49 @@
+--- a2x_efinvram.cpp.orig
++++ a2x_efinvram.cpp
+@@ -63,6 +63,7 @@
+ 	IOReturn getVarDict(OSSharedPtr<OSDictionary> &out) override;
+ 	bool serializeProperties(OSSerialize *s) const override;
+ 	OSDictionary *dictionaryWithProperties(void) const override;
++	OSDictionary *fullVarDict(void) const;
+ 	OSObject *copyProperty(const OSSymbol *k) const override;
+ 	OSObject *copyProperty(const char *k) const override;
+ 	OSObject *getProperty(const OSSymbol *k) const override;
+@@ -347,14 +348,28 @@
+ IOReturn
+ A2XNVRAM::getVarDict(OSSharedPtr<OSDictionary> &out)
+ {
+-	OSDictionary *d = dictionaryWithProperties();
++	OSDictionary *d = fullVarDict();
+ 	out.reset(d, OSNoRetain);
+ 	return d ? kIOReturnSuccess : kIOReturnNoMemory;
+ }
+ 
++/*
++ * IOService::_copyPropertiesForMatching calls dictionaryWithProperties for every service a match pass visits, with
++ * the registry's matching lock held. Enumerating and reading every firmware variable there (each a firmware call)
++ * made each broad user-space lookup cost the whole variable store, and the lookups at startup queued behind each
++ * other (77 s of lock hold in one boot; gethostuuid callers waited up to 9.5 s each). Matching only needs the
++ * registry's own table. Readers of the variables come through serializeProperties, copyProperty and getVarDict,
++ * which use fullVarDict.
++ */
+ OSDictionary *
+ A2XNVRAM::dictionaryWithProperties(void) const
+ {
++	return IORegistryEntry::dictionaryWithProperties();
++}
++
++OSDictionary *
++A2XNVRAM::fullVarDict(void) const
++{
+ 	/* collect keys under the lock, then read each value (each read re-takes it) */
+ 	OSDictionary *d = OSDictionary::withCapacity(32);
+ 	a2x_ctx cx; OSArray *names = OSArray::withCapacity(32);
+@@ -380,7 +395,7 @@
+ bool
+ A2XNVRAM::serializeProperties(OSSerialize *s) const
+ {
+-	OSDictionary *d = dictionaryWithProperties();
++	OSDictionary *d = fullVarDict();
+ 	bool ok = d ? d->serialize(s) : false;
+ 	OSSafeReleaseNULL(d);
+ 	return ok;

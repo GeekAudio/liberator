@@ -150,7 +150,7 @@ class DohFallback(unittest.TestCase):
         self.assertIn("502", str(cm.exception))
 
     def test_a_reroute_on_the_last_try_still_gets_its_own_try(self):
-        # 1.13 write log NM-SMXYWG2M: timeouts used up every try, the DNS failure on the last one rerouted to DoH and the
+        # 1.13 write log: timeouts used up every try, the DNS failure on the last one rerouted to DoH and the
         # loop ended there - _open returned None and the write stopped with "'NoneType' object has no attribute 'headers'"
         seen = []
 
@@ -215,7 +215,7 @@ class DohFallback(unittest.TestCase):
         def urlopen(req, timeout=0):
             seen.append(req.full_url)
             raise urllib.error.URLError(ssl.SSLEOFError(8, "EOF occurred in violation of protocol"))
-        with mock.patch("urllib.request.urlopen", urlopen):
+        with mock.patch("urllib.request.urlopen", urlopen), mock.patch.object(apple, "_via_curl", return_value=None):
             with self.assertRaises(apple.AppleError) as cm:
                 apple._open("http://osrecovery.apple.com/", {}, sleep=lambda s: None)
         self.assertIn("https://osrecovery.apple.com/", seen)

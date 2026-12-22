@@ -15,9 +15,9 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
 sys.path.insert(0, str(REPO))
-sys.path.insert(0, str(REPO / "tools"))
+sys.path[0:0] = [str(REPO / "tools" / g) for g in ("build", "check", "corpus")]
 sys.path.insert(0, str(REPO / "tests"))
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path[0:0] = [str(ROOT / "tools" / g) for g in ("build", "check", "corpus")]
 import strip_test_hooks  # noqa: E402
 from p1401 import v3_macos27  # noqa: E402
 from test_v3_macos27 import Fixture  # noqa: E402
@@ -41,7 +41,7 @@ def run(script, *args):
 source = (ROOT / "Resources/nullmoth-golden-gate.sh").read_text()
 carried = strip_test_hooks.strip(source)
 arm("the source has test regions and the carried copy has none of their markers",
-    source.count("# test-hook-begin") == source.count("# test-hook-end") == 3 and "test-hook" not in carried and "# ship: " not in carried)
+    source.count("# test-hook-begin") == source.count("# test-hook-end") == 4 and "test-hook" not in carried and "# ship: " not in carried)
 arm("no stand-in option is left in the carried copy", not [h for h in HOOKS if h in carried], [h for h in HOOKS if h in carried])
 arm("control: every one of them is in the source", all(h in source for h in HOOKS))
 # line for line: the carried copy is the source without the lines inside the regions, plus the one "ship" line
@@ -90,7 +90,7 @@ for name, key in (("../p1401/efi_rules.json", "source"), ("Resources/nullmoth-ru
         f'"{key}"' not in text and f'"{key}"' in json.dumps(data) and carried_rules == without(data))
 code = "".join((ROOT / "Sources" / f).read_text() for f in os.listdir(ROOT / "Sources") if f.endswith(".swift")) + (ROOT / "Resources/app.js").read_text()
 arm("no code of the app reads those notes", '"evidence"' not in code
-    and all('"source"' not in (ROOT / "Sources" / f).read_text() for f in ("EfiRules.swift", "EfiCheck.swift", "profile.swift")))
+    and all('"source"' not in (ROOT / "Sources" / f).read_text() for f in ("EfiRules.swift", "EfiCheck.swift", "Profile.swift")))
 # and the app's own checker decides every recorded case the same from the carried copy of the rules
 with tempfile.TemporaryDirectory() as td:
     carried_path = pathlib.Path(td) / "efi_rules.json"
@@ -104,10 +104,10 @@ with tempfile.TemporaryDirectory() as td:
         r is not None and r.returncode == 0 and r0.returncode == 0 and r.stdout == r0.stdout, (r.stdout[-300:] if r else c.stderr[-300:]))
 build = (ROOT / "build.sh").read_text()
 arm("the build removes the notes from both rule files after copying them and before the hashes are taken",
-    build.index('cp ../p1401/efi_rules.json') < build.index("tools/strip_rule_notes.py") < build.index("BundleHashes.swift")
+    build.index('cp ../p1401/efi_rules.json') < build.index("tools/strip_rule_notes.py") < build.index("HASHES=$(mktemp -d)/BundleHashes.swift")
     and '"$APP/Contents/Resources/efi_rules.json:source" "$APP/Contents/Resources/nullmoth-rules.json:evidence"' in build)
 arm("the build removes the test regions from the copies in the app before their hashes are taken, and stops if a marker is left",
-    0 < build.index('cp Resources/* "$APP/Contents/Resources/"') < build.index("tools/strip_test_hooks.py") < build.index("BundleHashes.swift")
+    0 < build.index('cp Resources/* "$APP/Contents/Resources/"') < build.index("tools/strip_test_hooks.py") < build.index("HASHES=$(mktemp -d)/BundleHashes.swift")
     and "a test region marker is left in a script the app carries" in build)
 print("FAILED" if fails else "all passed")
 sys.exit(1 if fails else 0)

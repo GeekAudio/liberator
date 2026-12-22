@@ -45,7 +45,7 @@ def facts_from_report(hardware, macos_version, disabled_devices=None):
         classes.add("zen45")
     if policy.is_intel_hybrid(cpu):
         classes.add("intel_hybrid")
-    if cpu.get("Manufacturer") == "Intel" and ("Core(TM) Ultra" in name or any(c in code for c in ("Meteor Lake", "Arrow Lake", "Lunar Lake"))):
+    if cpu.get("Manufacturer") == "Intel" and ("Core(TM) Ultra" in name or any(c in code for c in ("Meteor Lake", "Arrow Lake", "Lunar Lake", "Panther Lake"))):
         classes.add("core_ultra")
     if cpu.get("Manufacturer") == "Intel" and ("Arrow Lake" in code or (not code and ARROW_LAKE_NAME.search(name))):
         classes.add("arrow_lake")
@@ -240,7 +240,7 @@ def _mask(cfg, fix):
     for pt in _get(cfg, "Kernel.Patch", []):
         rep, msk = pt.get("Replace"), pt.get("ReplaceMask")
         if isinstance(rep, bytes) and isinstance(msk, bytes) and msk and len(rep) == len(msk):
-            clean = bytes(r & m for r, m in zip(rep, msk))
+            clean = bytes(r & m for r, m in zip(rep, msk, strict=False))
             if clean != rep:
                 bad.append(pt)
                 if fix:

@@ -1,0 +1,56 @@
+{
+ "source": "routes/ROUTE-NVIDIA-LEGACY.md section 5 step N1; same ranges as nvidia_legacy.py",
+ "turing_first": "1E00",
+ "ranges": [
+  {
+   "lo": "0FC0",
+   "hi": "0FFF",
+   "family": "Kepler"
+  },
+  {
+   "lo": "1000",
+   "hi": "103F",
+   "family": "Kepler"
+  },
+  {
+   "lo": "1180",
+   "hi": "11FF",
+   "family": "Kepler"
+  },
+  {
+   "lo": "1280",
+   "hi": "12BF",
+   "family": "Kepler"
+  },
+  {
+   "lo": "1340",
+   "hi": "13BF",
+   "family": "Maxwell"
+  },
+  {
+   "lo": "13C0",
+   "hi": "1431",
+   "family": "Maxwell"
+  },
+  {
+   "lo": "17C0",
+   "hi": "17FD",
+   "family": "Maxwell"
+  },
+  {
+   "lo": "1B00",
+   "hi": "1BE1",
+   "family": "Pascal"
+  },
+  {
+   "lo": "1C00",
+   "hi": "1CFB",
+   "family": "Pascal"
+  },
+  {
+   "lo": "1D01",
+   "hi": "1D56",
+   "family": "Pascal"
+  }
+ ]
+}

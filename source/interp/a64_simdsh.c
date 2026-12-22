@@ -25,7 +25,7 @@ int a64_simdsh(a64 *s, uint32_t i) {
             if (scalar) return A64_UNDEF;
             unsigned sh = imm - eb * 8;
             unsigned lanes = 8u / eb;
-            const uint8_t *src = s->v[rn] + (Q ? 8 : 0);        /* the 2 form widens the high half */
+            const uint8_t *src = s->v[rn] + (Q ? 8 : 0);        /* the 2 form widens the HIGH half */
             vreg t = (vreg){{0}};
             for (unsigned l = 0; l < lanes; l++) {
                 uint64_t x = lrd(src, l, eb);
@@ -38,7 +38,7 @@ int a64_simdsh(a64 *s, uint32_t i) {
 
         if (opcode >= 0x10 && opcode <= 0x13 && !(opcode <= 0x11 && !U)) {
             /* SQSHRUN/SQRSHRUN (U=1, 0x10/0x11) and SQSHRN/UQSHRN/SQRSHRN/UQRSHRN (0x12/0x13).
-               The source element is twice the output's and the saturation is at the output width; the
+                The source element is twice the output's and the SATURATION IS AT THE OUTPUT WIDTH; the
                   three-way split (signed in/out, signed in + unsigned out, unsigned both) is what separates
                   these six mnemonics from one another. */
             unsigned sh = eb * 16 - imm;
@@ -69,7 +69,7 @@ int a64_simdsh(a64 *s, uint32_t i) {
         }
         if (opcode == 0x10 || opcode == 0x11) {                 /* SHRN / RSHRN */
             if (scalar || U) return A64_UNDEF;
-            unsigned sh = eb * 16 - imm;                        /* esize is the output size here */
+            unsigned sh = eb * 16 - imm;                        /* esize is the OUTPUT size here */
             unsigned lanes = 8u / eb;
             vreg t = (vreg){{0}};
             if (Q) memcpy(t.b, s->v[rd], 8);
@@ -161,7 +161,7 @@ int a64_simdsh(a64 *s, uint32_t i) {
         return A64_NEXT;
     }
 
-    /* ───── scalar pairwise: ADDP, FADDP, FMAXP/FMINP, FMAXNMP/FMINNMP — the two lanes of one register ───── */
+    /* ───── scalar pairwise: ADDP, FADDP, FMAXP/FMINP, FMAXNMP/FMINNMP — the two lanes of ONE register ───── */
     if (scalar && B(i, 28, 24) == 0x1e && B(i, 21, 17) == 0x18 && B(i, 11, 10) == 2) {
         unsigned opcode = B(i, 16, 12);
         if (!U) {                                            /* ADDP Dd, Vn.2D */
@@ -267,9 +267,9 @@ int a64_simdsh(a64 *s, uint32_t i) {
             return A64_NEXT;
         }
         if (size == 3) return A64_UNDEF;
-        unsigned eb = 1u << size;                                /* the narrow element */
+        unsigned eb = 1u << size;                                /* the NARROW element */
         unsigned lanes = 8u / eb;
-        /* Q IS NOT A lane count here — it picks which half of the narrow source is used ("the 2 forms").
+        /* Q IS NOT A LANE COUNT HERE — it picks WHICH HALF of the narrow source is used ("the 2 forms").
               The result is always the full 128 bits, 2*eb per lane. */
         const uint8_t *sn = s->v[rn] + (Q ? 8 : 0), *sm = s->v[rm] + (Q ? 8 : 0);
         vreg t = (vreg){{0}};

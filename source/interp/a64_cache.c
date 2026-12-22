@@ -1,21 +1,21 @@
 // a64_cache.c — the decoded-instruction cache: one direct-mapped table per thread, keyed by pc and an epoch.
 //
-// What it saves. a64_step re-decodes every instruction every time it runs: the op0 table, the group's own
+// WHAT IT SAVES. a64_step re-decodes every instruction every time it runs: the op0 table, the group's own
 //    tests, the field extraction, and for logical immediates the whole DecodeBitMasks. An entry holds the decoded
 //    form (struct a64_dec) and the exec function, so a hit is one index, one compare and one call.
-// One source of semantics: the exec functions are what a64_step runs for those forms (a64_priv.h). Everything not
-//    decoded is a generic entry: the stored instruction word handed to a64_step, i.e. exactly the uncached path.
-// Invalidation: a key is pc | epoch << 48 (guest addresses are below 2^47, and an epoch is never 0, so a zeroed
+// ONE SOURCE OF SEMANTICS: the exec functions ARE what a64_step runs for those forms (a64_priv.h). Everything not
+//    decoded is a GENERIC entry: the stored instruction word handed to a64_step, i.e. exactly the uncached path.
+// INVALIDATION: a key is pc | epoch << 48 (guest addresses are below 2^47, and an epoch is never 0, so a zeroed
 //    slot cannot match). A new epoch — taken when a64_code_gen moves — orphans every older entry at once; at the
 //    16-bit wrap the table is cleared. The cache never decides whether code changed; a64_code_gen does.
-// Per thread, never shared: two threads filling one slot would need a lock or a seqlock on every hit.
+// PER THREAD, never shared: two threads filling one slot would need a lock or a seqlock on every hit.
 #include "a64_cache.h"
 #include <stdlib.h>
 
 static int x_generic(a64 *s, const struct a64_dec *d) {
     int ev = a64_step(s, (uint32_t)d->imm);
-    /* An `ic ivau` followed by a direct call into the rewritten function would still run the old code if
-          the epoch were only re-read after a native call. Checked here, on the generic path only
+    /* MEASURED (spdtest/smc.c): an `ic ivau` followed by a direct call into the rewritten function still ran
+          the OLD code, because the epoch was only re-read after a native call. Checked here, on the generic path only
           (where IC and ISB live), so a decoded form pays nothing. */
     if (ev == A64_NEXT && __atomic_load_n(&a64_code_gen, __ATOMIC_ACQUIRE) != s->cgen) return A64_CODECHG;
     return ev;
@@ -70,7 +70,7 @@ struct a64_ce *a64c_table(void) {
     return tl_ct;
 }
 
-/* ─── the instruction tester's view: one instruction through the cache, cold, warm or poisoned ─── */
+/* ─── icert's view: one instruction through the cache, cold, warm or poisoned ─── */
 void a64c_flush(void) { if (tl_ct) memset(tl_ct, 0, sizeof(struct a64_ce) * A64C_N); tl_ep = 0; }
 int a64c_prime(uint64_t pc, uint32_t insn) {
     struct a64_ce *t = a64c_table(); if (!t) return -1;
@@ -79,8 +79,8 @@ int a64c_prime(uint64_t pc, uint32_t insn) {
     a64c_fill(e, pc | ek, insn);
     return e->x == A64C_XFN[A64X_GENERIC] ? 0 : 1;          /* 1 = a decoded form, 0 = generic */
 }
-/* Negative control only: make the entry at pc wrong in a way a re-decode would never be — Rd moved by one for a decoded
-   form, bit 0 of the stored word flipped for a generic one. The instruction tester must then differ, which proves a warm pass really
+/* NEGATIVE CONTROL ONLY: make the entry at pc wrong in a way a re-decode would never be — Rd moved by one for a decoded
+   form, bit 0 of the stored word flipped for a generic one. icert must then DIFFER, which proves a warm pass really
    executes the stored entry and does not quietly decode again. */
 void a64c_poison(uint64_t pc) {
     struct a64_ce *e = &tl_ct[(pc >> 2) & (A64C_N - 1)];

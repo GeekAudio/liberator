@@ -1,11 +1,11 @@
-// machofix.c — read an arm64 Mach-O's fixups at load time: rebases to slide, imports to resolve.
+// machofix.c — read an arm64 Mach-O's fixups AT LOAD TIME: rebases to slide, imports to resolve.
 //
-// This is what moves the work from build time to the OS. xlat2 computes an app's fixups on the build
+// THIS IS WHAT MOVES THE WORK FROM BUILD TIME TO THE OS. xlat2 computes an app's fixups on the build
 //    machine (from `dyld_info -fixups`) and bakes them into a per-app host, which is why every app needed its
-//    own build. An interpreter does not need any of that: a rebase is a slide, and an import is just dlsym +
+//    own build. An interpreter does not need any of that: a rebase is a slide, and an IMPORT is just dlsym +
 //    store, because the interpreter reads the slot and the native-call door handles whatever address is in it.
 //    No typed thunks, no libffi setup per import, nothing generated per app.
-// Validated against `dyld_info -fixups`, not against my memory of the format: interp/fixtest prints every
+// VALIDATED AGAINST `dyld_info -fixups`, not against my memory of the format: interp/fixtest prints every
 //    (address, kind, target) this finds and the test script diffs it against dyld's own answer for the same
 //    binary. The bit layouts below are from mach-o/fixup-chains.h and every one of them is checkable that way.
 #include <stdint.h>
@@ -45,7 +45,7 @@ static inline int is_arm64e_fmt(unsigned f) {
     return f == PTR_ARM64E || f == PTR_ARM64E_KERNEL || f == PTR_ARM64E_USERLAND
         || f == PTR_ARM64E_FIRMWARE || f == PTR_ARM64E_USERLAND24;
 }
-/* Which formats make A rebase target an offset rather than an unslid address. Getting this wrong shifts
+/* WHICH FORMATS MAKE A REBASE TARGET AN OFFSET rather than an unslid address. Getting this wrong shifts
       every rebased pointer by the image's base, which is the kind of error that boots and then dies far away. */
 static inline int rebase_is_offset(unsigned f) {
     return f == PTR_64_OFFSET || f == PTR_ARM64E_USERLAND || f == PTR_ARM64E_USERLAND24
@@ -78,7 +78,7 @@ struct linkedit { uint32_t cmd, cmdsize, dataoff, datasize; };
 #define LC_DYLD_CHAINED_FIXUPS_ 0x80000034
 
 /* decode the imports table entry `ord` into a symbol name and an addend */
-/* The symbol-name offset is A file field and was unbounded. IMPORT's name offset is 23 bits, so it
+/* THE SYMBOL-NAME OFFSET IS A FILE FIELD AND WAS UNBOUNDED. IMPORT's name offset is 23 bits, so it
       can name a string up to 8 MB past the symbols table while the whole blob is a few hundred KB —
       and host.c's apply() then strcmp()s that against the bridge table and passes it to dlsym(). The
       blob size is the only thing that can say no, so it is now carried in. */
@@ -121,7 +121,7 @@ static int import_at(const struct cf_header *h, const uint8_t *base, uint32_t bl
 }
 
 /* walk every chain in the image and report each fixup. `file` is the whole mapped file. */
-/* A file on disk can be universal. apfs_boot_util is fat (and dyld_info picks its x86_64 slice), so a
+/* A FILE ON DISK CAN BE UNIVERSAL. apfs_boot_util is fat (and dyld_info picks its x86_64 slice), so a
       parser that only accepts a thin Mach-O rejects it outright — and the host is handed whatever path the
       user double-clicked. Pick the arm64/arm64e slice; the fat header is BIG-endian, unlike everything else
       in the file. */
@@ -146,7 +146,7 @@ static const uint8_t *thin_arm64(const uint8_t *file, size_t flen, size_t *len_o
     return 0;                                   /* fat, but no arm64 slice: not ours to run */
 }
 
-/* SLIDE. The main executable asks for a fixed base and gets it, but a dylib is built at vmaddr 0 and has
+/* SLIDE. The main executable asks for a fixed base and gets it, but a DYLIB is built at vmaddr 0 and has
       to be placed somewhere free — so every address this reports, and every offset-form rebase target, is
       relative to where the image was actually loaded. The main image simply passes slide 0. */
 /* ── the older fix-up tables (LC_DYLD_INFO): opcode streams for rebases, binds and lazy binds ── */
@@ -225,7 +225,7 @@ static int cl_walk_rebases(const uint8_t *file, size_t flen, uint64_t slide, con
     }
     return 0;
 }
-/* binds. `lazy`: the lazy table ends every entry with done, so done does not end the walk there. */
+/* binds. `lazy`: the lazy table ends every entry with DONE, so DONE does not end the walk there. */
 static int cl_walk_binds(uint64_t slide, const uint64_t *seg_vmaddr, unsigned nseg, const uint8_t *p, const uint8_t *end,
                          int lazy, a64_fixup_cb cb, void *ctx) {
     unsigned seg = 0, type = 1; uint64_t off = 0, n, skip; int64_t addend = 0; int ord = 0, weak = 0;
@@ -311,9 +311,9 @@ int a64_walk_fixups_slide(const uint8_t *whole, size_t wlen, uint64_t slide, a64
 
     const uint8_t *blob = file + cf->dataoff;
     const uint32_t blobsz = cf->datasize;
-    /* The blob's own three offsets were trusted. starts/imports/symbols are file fields inside
+    /* THE BLOB'S OWN THREE OFFSETS WERE TRUSTED. starts/imports/symbols are file fields inside
           LC_DYLD_CHAINED_FIXUPS, and every structure below is reached through them — so a bad one
-          reads outside the mapped file and reports fixups that then get applied to guest memory. */
+          reads outside the mapped file and reports fixups that then get APPLIED to guest memory. */
     if (blobsz < sizeof(struct cf_header)) return -7;
     const struct cf_header *h = (const struct cf_header *)blob;
     if (h->starts_offset + sizeof(struct cf_starts_in_image) > blobsz
@@ -324,7 +324,7 @@ int a64_walk_fixups_slide(const uint8_t *whole, size_t wlen, uint64_t slide, a64
 
     for (uint32_t sx = 0; sx < si->seg_count; sx++) {
         if (!si->seg_info_offset[sx]) continue;          /* this segment has no fixups */
-        /* And the per-segment record, whose page_start[] array is page_count entries long: the
+        /* AND THE PER-SEGMENT RECORD, whose page_start[] array is page_count entries long: the
               record's own `size` field is what says the array is there. */
         uint64_t ssoff = (uint64_t)h->starts_offset + si->seg_info_offset[sx];
         if (ssoff + sizeof(struct cf_starts_in_segment) > blobsz) return -8;
@@ -340,7 +340,7 @@ int a64_walk_fixups_slide(const uint8_t *whole, size_t wlen, uint64_t slide, a64
             if (start == START_NONE) continue;
             /* the chain's first slot, as a file offset and as an unslid address */
             uint64_t off = ss->segment_offset + (uint64_t)pg * ss->page_size + start;
-            /* The chain was bounded only by the file, not by its own segment. `next` is 11 or 12
+            /* THE CHAIN WAS BOUNDED ONLY BY THE FILE, NOT BY ITS OWN SEGMENT. `next` is 11 or 12
                   bits out of the pointer itself, so a chain can walk out of the segment it belongs to
                   and keep going — every slot it then reports is applied to guest memory from the wrong
                   segment's base. The page extent the starts record itself declares is the limit. */
@@ -378,7 +378,7 @@ int a64_walk_fixups_slide(const uint8_t *whole, size_t wlen, uint64_t slide, a64
                         f.is_bind = 1; f.symbol = sym; f.target = (uint64_t)add;
                         f.lib_ordinal = lib; f.weak = wk;
                     } else if (auth) {
-                        /* an auth rebase's target is 32 bits and is always an offset from the image base */
+                        /* an auth rebase's target is 32 bits and is ALWAYS an offset from the image base */
                         f.target = slide + text_vmaddr + (raw & 0xffffffffULL);
                     } else {
                         uint64_t tgt = raw & 0x7ffffffffffULL;           /* 43 bits */

@@ -50,53 +50,75 @@ UNKNOWN_MAX = "26.99.99"           # where a kext nobody has run on macOS 27 sto
 # macOS 27 config is built. NOT removed: -v (required here - without it 27.2 stops at the progress screen),
 # keepsyms (only makes a panic readable), the driver's own nvfb/nvaccel flags, amfi/amfi_get_out_of_my_way (needed
 # for the unsigned kexts), -no_compat_check. A token with "=" matches by its key; a bare token matches whole.
+# What macOS 27 itself needs in the boot arguments on every machine (nullmoth-golden-gate.sh NEED27_ARGS).
+NEED27_ARGS = ("amfi=0x80", "amfi_get_out_of_my_way=0x1", "ipc_control_port_options=0", "a2xbootarm=1")
 DIAG_BOOT_ARGS = ("debug", "msgbuf", "pmsg", "serial", "-liludbgall", "-liludbg", "iog_debug",
                   "io_debug", "pcidbg", "nvdebug", "-nvdbg", "watchdog")
 
-# Model identity on macOS 27 follows the NVIDIA generation, so the PC presents itself as the Apple silicon class its
-# card is closest to: GTX 16 as M1, RTX 20 as M2, RTX 30 as M3, RTX 40 as M4, RTX 50 as M5 (Mac Studio, M5 Ultra).
-# "model" is the SystemProductName for that class. TODO: only RTX 50 has one. While a model is None the build keeps
-# the SystemProductName the kit sets and records which class the card belongs to; nothing here invents an identifier.
-# The Mac app's nullmoth-golden-gate.sh applies kits too and carries the same models (mac/tools/test_golden_gate.py
-# compares the two).
+# Model identity on macOS 27 follows the kind of machine, not the graphics card: a desktop presents as a Mac Studio, a
+# laptop on built-in graphics alone as a MacBook Air, and a laptop with a graphics card (NVIDIA or AMD, with or without
+# built-in graphics beside it) as a MacBook Pro. "model" is the SystemProductName and "board" is the board ID Apple's
+# own device tree gives that model (its "target-type"); the two are a pair and are never mixed across rows. Apple's
+# Software Update offers macOS 27 updates keyed on this board ID. The desktop row is the model every build has started
+# macOS 27 with on a PC so far; the two laptop rows are the 13-inch Air and 14-inch MacBook Pro (the scan does not give
+# a screen size, so the smaller model of each kind is used). The Mac app's nullmoth-golden-gate.sh applies kits too and
+# carries the same table (mac/tools/test_golden_gate.py compares the two).
 IDENTITY = {
-    "GTX 16": {"class": "M1", "model": None},
-    "RTX 20": {"class": "M2", "model": None},
-    "RTX 30": {"class": "M3", "model": None},
-    "RTX 40": {"class": "M4", "model": None},
-    "RTX 50": {"class": "M5", "model": "Mac17,15"},   # Mac Studio, M5 Ultra
+    "desktop": {"name": "Mac Studio", "model": "Mac15,14", "board": "J575dAP"},
+    "air": {"name": "MacBook Air", "model": "Mac17,3", "board": "J813AP"},
+    "pro": {"name": "MacBook Pro", "model": "Mac17,9", "board": "J714sAP"},
 }
-_GENERATION = re.compile(r"\b(?:GTX (16)\d\d|RTX ([2-5]0)\d\d)\b")
 
 
-def gpu_generation(name):
-    """ "RTX 50" for "NVIDIA GeForce RTX 5060 Ti", "GTX 16" for a GTX 1660; None for anything else (workstation
-    cards have no class here)."""
-    m = _GENERATION.search(name or "")
-    if not m:
+def identity_rule(laptop, discrete, integrated=False):
+    """The IDENTITY key for a machine: whether it is a laptop, whether it has a discrete graphics card, and whether it
+    has built-in graphics. A desktop is a Mac Studio. A laptop with a card is a MacBook Pro whether or not it has
+    built-in graphics too, so "integrated" does not change the answer; a laptop with no card (and one whose graphics
+    are not known at all) is a MacBook Air."""
+    if not laptop:
+        return "desktop"
+    return "pro" if discrete else "air"
+
+
+def machine_facts(report):
+    """What identity_rule needs, from a scan report: {"laptop", "discrete", "integrated"}. None when there is no scan
+    at all: nothing is guessed then. A laptop is a machine the scan calls one (Motherboard > Platform is "Laptop", the
+    same reading golden_gate.machine_of takes); a discrete card is an NVIDIA or AMD graphics device the scan types
+    "Discrete GPU"."""
+    if not report:
         return None
-    return "GTX 16" if m.group(1) else f"RTX {m.group(2)}"
+    platform = (report.get("Motherboard") or {}).get("Platform")
+    gpus = [g for g in ((report or {}).get("GPU") or {}).values() if isinstance(g, dict)]
+    return {"laptop": platform == "Laptop",
+            "discrete": any(g.get("Device Type") == "Discrete GPU" and g.get("Manufacturer") in ("NVIDIA", "AMD") for g in gpus),
+            "integrated": any(g.get("Device Type") == "Integrated GPU" for g in gpus)}
 
 
 def identity_for(report):
-    """(generation, IDENTITY entry) for the newest supported NVIDIA card in a scan report, or (None, None)."""
-    from . import nullmoth  # noqa: PLC0415
-    found = set()
-    for name, gpu in nullmoth.cards(report or {}).items():
-        found.add(gpu_generation(nullmoth.TABLE["ids"].get(nullmoth._pid(gpu), "")) or gpu_generation(name))
-    for gen in reversed(list(IDENTITY)):
-        if gen in found:
-            return gen, IDENTITY[gen]
-    return None, None
+    """(IDENTITY key, IDENTITY entry) for the machine a scan report describes, or (None, None) without a scan."""
+    facts = machine_facts(report)
+    if facts is None:
+        return None, None
+    key = identity_rule(**facts)
+    return key, IDENTITY[key]
 
 
 # All a kit's manifest may set in config.plist and all it may add to boot-args. A kit is data from outside this
 # repository; these lists are what keeps it from rewriting the rest of the boot configuration.
 SETTABLE = ("Misc/Security/SecureBootModel", "PlatformInfo/Generic/SystemProductName")
 BOOT_ARGS_ALLOWED = ("-v", "-lilubetaall", "-vsmcbeta", "-no_compat_check",
-                     "a2x_conlive=1", "a2xbusydump=2", "pci_log=0x201", "pci_log_mode=0x2", "gfxrst=4", "nvrmholdcap=180",
+                     "a2x_conlive=1", "pci_log=0x201", "pci_log_mode=0x2", "gfxrst=4", "nvrmholdcap=180",
                      "nmxintel=3", "nmxamd=3", "nmxfb_pipe=1",
-                     "a2x_pcibus=0x10010fe", "a2x_nondrv=1")
+                     "a2x_pcibus=0x10010fe", "a2x_nondrv=1",
+                     # the exec hook arms itself at boot, before the first service starts (stock macOS 27)
+                     "a2xbootarm=1",
+                     # a kernel panic restarts the machine, as a Mac does, instead of leaving a frozen screen: macOS 27
+                     # on a PC cannot save a panic report, so a held panic screen helps nobody. It replaces any debug
+                     # value the PC's own config carried (the common 0x100 holds a panic forever).
+                     "debug=0x100100",
+                     # the Intel Arc package's framebuffer takes the screen only when asked; the kit's only.arcxe list
+                     # keeps this argument to machines that have such a card
+                     "arcxefb=1")
 
 _KERNEL = re.compile(r"\d{1,2}\.\d{1,2}\.\d{1,2}\Z")
 _KEXT = re.compile(r"[A-Za-z0-9_.+-]{1,96}\.kext\Z")
@@ -155,6 +177,18 @@ def load_kit(path):
             raise KitError(f"the v3 kit has no {name} (expected {bundle}/Contents/Info.plist)")
         if exe and not os.path.isfile(os.path.join(bundle, exe)):
             raise KitError(f"the v3 kit's {name} has no executable {exe}")
+    for f in m.get("apple_fetch", []):
+        if isinstance(f, dict) and f.get("kind") == "file":
+            _check_file_row(path, f, seen)
+            continue
+        # Apple's own kext, fetched from Apple on the user's machine: a row and never a file in the kit
+        if (not isinstance(f, dict) or not _KEXT.match(f.get("name", "")) or f.get("name") in seen or f.get("from") != "apple"
+                or not str(f.get("src", "")).strip() or (f.get("sha256") is not None and not re.match(r"[0-9a-f]{64}\Z", str(f["sha256"])))):
+            raise KitError(f"bad apple_fetch row in the v3 kit manifest: {f!r}")
+        if f.get("fallback_kext") is not None and not _KEXT.match(str(f["fallback_kext"])):
+            raise KitError(f"bad fallback kext in the v3 kit's apple_fetch row: {f!r}")
+        if os.path.exists(os.path.join(path, "Kexts", f["name"])):
+            raise KitError(f"the v3 kit carries {f['name']}, which it also lists as fetched from Apple")
     for cap in m.get("caps", []):
         if not _KEXT.match(cap.get("name", "")) or not _KERNEL.match(cap.get("max_kernel", "")):
             raise KitError(f"bad cap in the v3 kit manifest: {cap!r}")
@@ -210,6 +244,153 @@ def require_kit(explicit=""):
         return load_kit(path)
     except KitError as e:
         raise MacosNotOffered(f"{not_offered_message()} ({e})") from e
+
+
+FILE_ROWS = {"dyld_shared_cache_x86_64": "system/driverkit/dyld_shared_cache_x86_64"}   # name -> where the kit must NOT carry it
+
+
+def _check_file_row(path, f, seen):
+    """An apple_fetch row of kind "file": Apple's own file (not a kext) that is fetched on the user's machine and then changed by
+    the kit's recipe. The kit holds the row and the recipe, never the file."""
+    name = f.get("name")
+    if (name not in FILE_ROWS or name in seen or f.get("from") != "apple" or not str(f.get("src", "")).strip()
+            or not re.match(r"[0-9a-f]{64}\Z", str(f.get("sha256", ""))) or not _FPATH.match(str(f.get("recipe", "")))):
+        raise KitError(f"bad apple_fetch file row in the v3 kit manifest: {f!r}")
+    # The recipe ships inside the system package, which is added after the manifest is made, so it is not required at load: a
+    # missing one is refused where it is used (the fetch step) and kit/system/driverkit/dsc-recipe.json is checked in the tests.
+    if os.path.exists(os.path.join(path, FILE_ROWS[name])):
+        raise KitError(f"the v3 kit carries {FILE_ROWS[name]}, which is Apple's and which it also lists as fetched from Apple")
+    seen.add(name)
+
+
+def kext_rows(kit):
+    """The kit's apple_fetch rows that are kexts (the others are files, see file_rows)."""
+    return [f for f in kit.get("apple_fetch", []) if f.get("kind") != "file"]
+
+
+def file_rows(kit):
+    return [f for f in kit.get("apple_fetch", []) if f.get("kind") == "file"]
+
+
+def fetch_missing(kit, apple_dir, work, notices, fetch=None):
+    """Before a build: takes every apple_fetch row whose kext is not yet in apple_dir from Apple's installer on this
+    machine (p1401/apple_fetch.py) and returns the folder to hand to apply(). A row that cannot be fetched is not an
+    error here when the kit carries its fallback kext (the notice says so); with no fallback the build stops with the
+    fetch command, so a PC is never built without a clock driver. `fetch(item, work, dest)` is replaceable for tests."""
+    rows = kext_rows(kit)
+    files = file_rows(kit)
+    if not rows and not files:
+        return apple_dir
+    from . import apple_fetch  # noqa: PLC0415
+    apple_dir = apple_dir or os.environ.get("NMX_APPLE_FETCHED", "")
+    work = work or os.environ.get("NMX_APPLE_WORK", "")
+    for f in files:
+        _fetch_file(kit, f, apple_dir, work, notices, fetch)
+        _fetched_files(kit, apple_dir, [])       # the file the installer will take is there and still carries its signature
+    names = {k["name"] for k in kit["kexts"]}
+    for f in rows:
+        if apple_dir and os.path.isdir(os.path.join(apple_dir, f["name"])):
+            continue
+        cmd = f"python3 -m p1401.apple_fetch --live {f['name']} <work folder on an external volume> <folder>"
+        if apple_dir and work:
+            run = fetch or (lambda item, w, d: apple_fetch.fetch_item(item, w, d, expand=apple_fetch.live_expand))
+            result = run(f["name"], work, apple_dir)
+            if result["ok"]:
+                notices.append(apple_fetch.say(result, f["name"]))
+                continue
+            why = apple_fetch.say(result, f["name"])
+        else:
+            why = "no folder for Apple's files is set (NMX_APPLE_FETCHED and NMX_APPLE_WORK)"
+        if f.get("fallback_kext") and f["fallback_kext"] in names:
+            notices.append(f"{f['name']} was not fetched from Apple ({why}); {f['fallback_kext']} is used instead")
+        elif "step unavailable" in why:
+            # measured not to work (see apple_fetch.ITEMS): the fetch command would only repeat it, so say what does work
+            raise KitError(f"{f['name']} cannot be fetched from Apple and this kit carries no stand-in: {why}. Build our own "
+                           f"(bash realmac27/kext/NMXRTC/build.sh <folder>) and make the kit with NMX_OWN_RTC=<folder>/NMXRTC.kext")
+        else:
+            raise KitError(f"{f['name']} must come from Apple on this machine and the kit has no stand-in: {why}. "
+                           f"Run `{cmd}`, then set NMX_APPLE_FETCHED to that folder")
+    return apple_dir
+
+
+def _fetch_file(kit, f, apple_dir, work, notices, fetch):
+    """A file row (the DriverKit cache): Apple's file is fetched into a staging folder, the kit's recipe is applied to it and the
+    result is written to apple_dir/<name>. Anything refused (not fetched, not the pinned base, an old byte that differs) leaves
+    nothing in apple_dir and stops the build with the reason: there is no stand-in for this file."""
+    from . import apple_fetch, dsc_patch  # noqa: PLC0415
+    name = f["name"]
+    if apple_dir and os.path.isfile(os.path.join(apple_dir, name)):
+        return
+    cmd = f"python3 -m p1401.apple_fetch --installer <the macOS 27 restore image> {name} <work folder on an external volume> <folder>"
+    why = "no folder for Apple's files is set (NMX_APPLE_FETCHED and NMX_APPLE_WORK)"
+    if apple_dir and work:
+        stage = os.path.join(work, "raw-" + name)
+        shutil.rmtree(stage, ignore_errors=True)
+        run = fetch or (lambda item, w, d: apple_fetch.fetch_item(
+            item, w, d, expand=apple_fetch.live_expand, installer=os.environ.get("NMX_APPLE_IPSW") or None))
+        result = run(name, work, stage)
+        if result["ok"]:
+            try:
+                recipe = dsc_patch.load_recipe(os.path.join(kit["_path"], f["recipe"]))
+                if recipe.get("base_sha256") != f["sha256"]:
+                    raise ValueError("the recipe's base is not the base the manifest row names")
+                os.makedirs(apple_dir, exist_ok=True)
+                sha = dsc_patch.apply_recipe(recipe, result["path"], os.path.join(apple_dir, name))
+            except (OSError, ValueError, KeyError) as error:
+                why = f"Apple's file was fetched but the kit's recipe was refused: {error}"
+            else:
+                notices.append(f"{name}: Apple's file fetched ({apple_fetch.say(result, name)}), the kit's recipe applied and re-signed "
+                               f"(sha256 {sha[:16]})")
+                shutil.rmtree(stage, ignore_errors=True)
+                return
+        else:
+            why = apple_fetch.say(result, name)
+    raise KitError(f"{name} must come from Apple on this machine and the kit has no stand-in: {why}. Run `{cmd}`, apply the kit's "
+                   f"{f['recipe']} (python3 tools/build/dsc_patch.py apply <recipe> <that file> <folder>/{name}), then set NMX_APPLE_FETCHED "
+                   f"to <folder>")
+
+
+def _fetched_files(kit, apple_dir, changes):
+    """Every file row must be in apple_dir with an intact signature; raises KitError otherwise."""
+    from . import dsc_sign  # noqa: PLC0415
+    apple_dir = apple_dir if apple_dir is not None else os.environ.get("NMX_APPLE_FETCHED", "")
+    for f in file_rows(kit):
+        src = os.path.join(apple_dir, f["name"]) if apple_dir else ""
+        if not src or not os.path.isfile(src):
+            raise KitError(f"{f['name']} is Apple's and comes from Apple on this machine, and no patched copy was found in "
+                           f"NMX_APPLE_FETCHED: fetch it and apply the kit's {f['recipe']} first")
+        with open(src, "rb") as fh:
+            ok = dsc_sign.check_bytes(fh.read())
+        if not ok:
+            raise KitError(f"the copy of {f['name']} in NMX_APPLE_FETCHED does not carry the signature the kit's recipe gives it")
+        changes.append({"v3": "apple file ready", "file": f["name"]})
+
+
+def _fetched_apple(kit, apple_dir, verify, changes):
+    """{name: folder} of the kit's apple_fetch kexts that were fetched from Apple and still pass the checks. Raises
+    KitError for a row with neither a fetched copy nor a fallback kext in the kit."""
+    rows = kext_rows(kit)
+    if not rows:
+        return {}
+    from . import apple_fetch  # noqa: PLC0415
+    apple_dir = apple_dir if apple_dir is not None else os.environ.get("NMX_APPLE_FETCHED", "")
+    have = {}
+    names = {k["name"] for k in kit["kexts"]}
+    for f in rows:
+        src = os.path.join(apple_dir, f["name"]) if apple_dir else ""
+        if src and os.path.isdir(src):
+            try:
+                apple_fetch.check(f["name"], src, verify or apple_fetch.apple_signed)
+            except apple_fetch.FetchStop as stop:
+                raise KitError(f"the copy of {f['name']} fetched from Apple was refused at {stop.step}: {stop.why}") from None
+            have[f["name"]] = src
+        elif f.get("fallback_kext") and f["fallback_kext"] in names:
+            changes.append({"v3": "apple fetch missing, fallback used", "kext": f["name"], "fallback": f["fallback_kext"]})
+        else:
+            raise KitError(f"{f['name']} is Apple's and comes from Apple on this machine, and no copy was fetched"
+                           f"{' and the kit carries no ' + f['fallback_kext'] if f.get('fallback_kext') else ''}: run "
+                           f"python3 -m p1401.apple_fetch --live {f['name']} <work> <folder> and name the folder in NMX_APPLE_FETCHED")
+    return have
 
 
 def _entry(k):
@@ -301,9 +482,15 @@ def builtin_devices(cfg, report):
     return added
 
 
-def apply(efi_dir, kit, notices, report=None, kit_model=False):
+def apply(efi_dir, kit, notices, report=None, kit_model=False, apple_dir=None, apple_verify=None):
     """Changes the built macOS 26 EFI under efi_dir into a macOS 27 one, as the kit's manifest says. Returns the
-    list of changes (for the build log). Raises KitError on anything it cannot do."""
+    list of changes (for the build log). Raises KitError on anything it cannot do.
+
+    A kext the kit lists under "apple_fetch" is Apple's and is not in the kit. apple_dir (default: the folder named by
+    NMX_APPLE_FETCHED) holds the copies p1401/apple_fetch.py took from Apple on this machine; each is checked again
+    (signed by Apple, an x86_64 slice) and put in the EFI, and the row's fallback kext, if the kit carries one, is left
+    out because two real-time clocks would fight. With no fetched copy the fallback kext stands in; with neither the
+    build stops, since a PC with no clock driver does not start."""
     oc = os.path.join(efi_dir, "EFI", "OC")
     cpath = os.path.join(oc, "config.plist")
     kdir = os.path.join(oc, "Kexts")
@@ -316,8 +503,26 @@ def apply(efi_dir, kit, notices, report=None, kit_model=False):
         by_name.setdefault(_bundle(e), i)
 
     first, end, after_lilu = [], [], []
+    fetched = _fetched_apple(kit, apple_dir, apple_verify, changes)
+    left_out = {f["fallback_kext"] for f in kext_rows(kit) if f["name"] in fetched and f.get("fallback_kext")}
+    # a kext of the Radeon RX 9000 package (only.rdna4) goes to a machine with such a card, which Golden Gate decides
+    card_only = set((kit.get("only") or {}).get("rdna4") or [])
     for k in kit["kexts"]:
         name = k["name"]
+        if name in left_out:
+            changes.append({"v3": "fallback left out", "kext": name})
+            continue
+        if name in card_only:
+            changes.append({"v3": "card-specific kext left out", "kext": name})
+            continue
+        # A macOS 27 setup that already starts with AppleRTC (put there by an earlier kit; the copy is the machine's own,
+        # the kit no longer carries it) keeps that clock: our NMXRTC is not added beside it, two clocks would fight, and a
+        # working machine's start-up is left as it is (measured: a Mac Pro 6,1 on 27.2 runs with AppleRTC).
+        if name == "NMXRTC.kext" and name not in by_name and any(
+                _bundle(e) == "AppleRTC.kext" and e.get("Enabled") and str(e.get("MinKernel", "")).startswith("27")
+                for e in add):
+            changes.append({"v3": "kept AppleRTC", "kext": name})
+            continue
         src = os.path.join(kit["_path"], "Kexts", name)
         present = name in by_name
         when = k.get("when", "always")
@@ -337,6 +542,15 @@ def apply(efi_dir, kit, notices, report=None, kit_model=False):
         else:
             {"first": first, "end": end, "after-lilu": after_lilu}[k.get("position", "end")].append(_entry(k))
             changes.append({"v3": "added", "kext": name, "position": k.get("position", "end")})
+    for f in kext_rows(kit):
+        if f["name"] in fetched:
+            _copy_bundle(fetched[f["name"]], os.path.join(kdir, f["name"]))
+            if f["name"] in by_name:
+                add[by_name[f["name"]]].update({"Enabled": True, "MinKernel": f.get("min_kernel", ""), "MaxKernel": f.get("max_kernel", ""),
+                                                "ExecutablePath": f.get("executable", "")})
+            else:
+                {"first": first, "end": end, "after-lilu": after_lilu}[f.get("position", "end")].append(_entry(f))
+            changes.append({"v3": "from apple", "kext": f["name"]})
     if after_lilu:
         li = next((i for i, e in enumerate(add) if _bundle(e) == LILU), None)
         if li is None:
@@ -356,6 +570,7 @@ def apply(efi_dir, kit, notices, report=None, kit_model=False):
             if b.get("Identifier") == cap["identifier"] and b.get("Enabled") and not b.get("MaxKernel"):
                 b["MaxKernel"] = cap["max_kernel"]
                 changes.append({"v3": "block capped", "identifier": cap["identifier"], "max_kernel": cap["max_kernel"]})
+    changes.extend(_legacy_wifi(add, kdir, notices, os.path.join(kit["_path"], "driver_apple", "nmwifirename")))
     forced = cfg["Kernel"].setdefault("Force", []) if kit.get("force") else []
     for f in kit.get("force", []):
         if any(x.get("Identifier") == f["identifier"] and x.get("Enabled") for x in forced):
@@ -391,12 +606,18 @@ def apply(efi_dir, kit, notices, report=None, kit_model=False):
     # builds made here are NVIDIA builds: the built-in graphics path's arguments (only.test) are Golden Gate's to add
     # and the Mac Pro (Late 2013) arguments (only.macpro6) belong to that Mac alone, which Golden Gate sets up
     only = kit.get("only") or {}
-    test_only = set(only.get("test") or []) | set(only.get("macpro6") or [])
+    # and the Intel Arc argument (only.arcxe) belongs to a machine with that card, which Golden Gate also decides
+    test_only = set(only.get("test") or []) | set(only.get("macpro6") or []) | set(only.get("arcxe") or [])
     wanted = [a for a in kit["boot_args"] if a not in test_only]
     for a in wanted:
         if "=" in a:
             args = [t for t in args if t == a or not t.startswith(a.split("=")[0] + "=")]
     added = [a for a in wanted if a not in args]
+    # what macOS 27 itself needs whatever the macOS 26 config carried (nullmoth-golden-gate.sh need27_args has the
+    # same list): without them AMFI kills the interpreter's first process. A name already given keeps its value.
+    for a in NEED27_ARGS:
+        if not any(t.split("=", 1)[0] == a.split("=", 1)[0] for t in args + added):
+            added.append(a)
     nv["boot-args"] = " ".join(args + added)
     if added:
         changes.append({"v3": "boot-args", "added": added})
@@ -405,26 +626,34 @@ def apply(efi_dir, kit, notices, report=None, kit_model=False):
         _set_path(cfg, dotted, value)
         changes.append({"v3": "set", "key": dotted, "value": value if not isinstance(value, bytes) else value.hex()})
 
+    # An NVIDIA PC (every build made here): the GPU BAR macOS is given is capped at 256 MB (ResizeAppleGpuBars 8). The
+    # NVIDIA kernel driver sizes the card's BAR itself later in the start; a full-size BAR from the firmware is moved by
+    # the PCI setup under the boot console and the verbose text stops until the window server starts. Golden Gate's
+    # stage step sets the same value (mac/Resources/nullmoth-golden-gate.sh apply_kit).
+    cfg.setdefault("Booter", {}).setdefault("Quirks", {})["ResizeAppleGpuBars"] = 8
+    changes.append({"v3": "set", "key": "Booter/Quirks/ResizeAppleGpuBars", "value": 8})
+
     for section, name, path in builtin_devices(cfg, report):
         changes.append({"v3": "built-in", "section": section, "device": name, "path": path})
 
     # kit_model: keep the model the kit sets (the one its reference configuration started macOS 27 with) instead of
-    # the model for this card's generation. It is the second attempt when macOS 27 does not start with that model.
-    gen, ident = identity_for(report)
-    if gen and kit_model:
-        changes.append({"v3": "identity", "generation": gen, "class": ident["class"], "model": "kept from the kit (asked for)"})
-    elif gen:
-        if ident["model"]:
-            generic = (cfg.get("PlatformInfo") or {}).get("Generic") or {}
-            if generic.get("SystemProductName") != ident["model"]:
-                fresh = serial_for_model(generic.get("SystemSerialNumber"), generic.get("SystemUUID"), ident["model"])
-                if fresh:
-                    _set_path(cfg, "PlatformInfo/Generic/SystemSerialNumber", fresh)
-                    changes.append({"v3": "serial", "why": "the model changed; the serial follows it"})
-                else:
-                    notices.append("The config has no serial number or UUID of its own, so the serial was left as it is.")
-            _set_path(cfg, "PlatformInfo/Generic/SystemProductName", ident["model"])
-        changes.append({"v3": "identity", "generation": gen, "class": ident["class"], "model": ident["model"] or "kept from the kit"})
+    # the model for this kind of machine. It is the second attempt when macOS 27 does not start with that model.
+    # The model is set here; the matching board ID goes to the system installer at finish time (A2X_BOARD), never into
+    # the config, and so follows whatever model the config ends up with.
+    form, ident = identity_for(report)
+    if form and kit_model:
+        changes.append({"v3": "identity", "form": form, "model": "kept from the kit (asked for)"})
+    elif form:
+        generic = (cfg.get("PlatformInfo") or {}).get("Generic") or {}
+        if generic.get("SystemProductName") != ident["model"]:
+            fresh = serial_for_model(generic.get("SystemSerialNumber"), generic.get("SystemUUID"), ident["model"])
+            if fresh:
+                _set_path(cfg, "PlatformInfo/Generic/SystemSerialNumber", fresh)
+                changes.append({"v3": "serial", "why": "the model changed; the serial follows it"})
+            else:
+                notices.append("The config has no serial number or UUID of its own, so the serial was left as it is.")
+        _set_path(cfg, "PlatformInfo/Generic/SystemProductName", ident["model"])
+        changes.append({"v3": "identity", "form": form, "name": ident["name"], "model": ident["model"], "board": ident["board"]})
 
     # A kext of the PC's own build that has code, that the kit neither brings nor knows, and that has no upper limit
     # of its own, stops at macOS 26. The result names each one.
@@ -479,6 +708,60 @@ def apply(efi_dir, kit, notices, report=None, kit_model=False):
                    "After macOS 27 is installed, run the v3 NVIDIA driver installer from macOS 26: it builds the "
                    "auxiliary kernel collection that holds the display and audio drivers on 27.")
     return changes
+
+
+# The older Broadcom Wi-Fi cards (the AirPortBrcmNIC family) need the older IO80211 and IOSkywalk families, and macOS 27
+# has its own families of those names, so the old stack cannot load there as it is. The kit's nmwifirename writes copies of
+# this Mac's own older kexts in which every class the stack defines carries a same-length NM prefix; machine code is
+# not touched (it checks). Nothing of Apple's is in the kit: the copies are made here from the files this Mac's own
+# macOS 26 setup already loads, and only when all three are there (that is what says the card needs them).
+# Measured on a Mac Pro 6,1 on 27.2: the three copies made from its own macOS 26 kexts are byte-equal to the ones it
+# runs with working Wi-Fi.
+LEGACY_WIFI = (("IOSkywalkFamily.kext", "NMSkywalkFamily.kext", "Contents/MacOS/IOSkywalkFamily"),
+               ("IO80211FamilyLegacy.kext", "NM80211FamilyLegacy.kext", "Contents/MacOS/IO80211FamilyLegacy"),
+               ("AirPortBrcmNIC-Tahoe.kext", "NMAirPortBrcmNIC.kext", "Contents/MacOS/AirPortBrcmNIC"))
+LEGACY_WIFI_COMMENT = "renamed-legacy-wifi"
+
+
+def _legacy_wifi(add, kdir, notices, tool=None, run=None):
+    """Adds the renamed older Broadcom Wi-Fi stack for macOS 27 when this Mac's own config loads the older one.
+    tool = the kit's nmwifirename (the same native tool the Mac installer runs). Returns the change rows. A machine without
+    the stack gets nothing; a partial stack is reported and left alone."""
+    import subprocess  # noqa: PLC0415
+    import tempfile  # noqa: PLC0415
+    on = {_bundle(e) for e in add if e.get("Enabled")}
+    have = [src for src, _, _ in LEGACY_WIFI if src in on and os.path.isdir(os.path.join(kdir, src))]
+    if not have:
+        return []
+    if len(have) != len(LEGACY_WIFI):
+        notices.append(f"older Broadcom Wi-Fi: this setup loads only {', '.join(have)}; the macOS 27 copies need all "
+                       f"three, so Wi-Fi on that card is left as it is")
+        return [{"v3": "legacy wifi skipped", "have": have}]
+    if not tool or not os.access(tool, os.X_OK):
+        raise KitError("the kit has no nmwifirename for the older Broadcom Wi-Fi")
+    run = run or (lambda argv: subprocess.run(argv, capture_output=True, text=True))
+    with tempfile.TemporaryDirectory() as tmp:
+        made = []
+        for src, dst, _ in LEGACY_WIFI:
+            _copy_bundle(os.path.join(kdir, src), os.path.join(tmp, dst))
+            made.append(os.path.join(tmp, dst))
+        # the old family's own copy of the card driver stays out: the card driver goes in on its own
+        shutil.rmtree(os.path.join(tmp, "NM80211FamilyLegacy.kext", "Contents", "PlugIns"), ignore_errors=True)
+        r = run([tool] + made + ["--id", "com.apple.iokit.IOSkywalkFamily=com.apple.iokit.NMSkywalkFamily"])
+        if r.returncode != 0:
+            raise KitError(f"could not make the macOS 27 copies of the older Broadcom Wi-Fi kexts: "
+                           f"{(r.stderr or r.stdout).strip()[-300:]}")
+        rows = []
+        for src, dst, exe in LEGACY_WIFI:
+            if not os.path.isfile(os.path.join(tmp, dst, exe)):
+                raise KitError(f"the Wi-Fi rename left no {exe} in {dst}")
+            _copy_bundle(os.path.join(tmp, dst), os.path.join(kdir, dst))
+            if not any(_bundle(e) == dst for e in add):
+                add.append({"Arch": "x86_64", "BundlePath": dst, "Comment": LEGACY_WIFI_COMMENT, "Enabled": True,
+                            "ExecutablePath": exe, "MaxKernel": "", "MinKernel": "27.0.0",
+                            "PlistPath": "Contents/Info.plist"})
+            rows.append({"v3": "legacy wifi", "kext": dst, "from": src})
+        return rows
 
 
 def _get_path(cfg, dotted):

@@ -47,10 +47,10 @@ static int expand_imm(unsigned cmode, unsigned op, uint8_t imm8, uint64_t *out) 
 
 int a64_simd(a64 *s, uint32_t i) {
     int scalar = BIT(i, 28);
-    /* Every Advanced SIMD encoding has bit 31 clear, and the SHA3/SHA512 crypto groups (EOR3, BCAX, RAX1,
+    /* EVERY Advanced SIMD ENCODING HAS BIT 31 CLEAR, and the SHA3/SHA512 crypto groups (EOR3, BCAX, RAX1,
           SHA512H...) share bits 29:24 = 001110 with the permute and table-lookup forms. Without this guard
-          `eor3.16b` decodes as a permute and writes a plausible wrong answer. A missing instruction must
-          report, never improvise. */
+          `eor3.16b` decoded as a permute and wrote a plausible wrong answer — five forms differed against the
+          M4 for that reason alone. A missing instruction must report, never improvise. */
     if (BIT(i, 31)) return A64_UNDEF;
     unsigned rd = B(i, 4, 0), rn = B(i, 9, 5), rm = B(i, 20, 16);
     int Q = (int)BIT(i, 30);
@@ -110,7 +110,7 @@ int a64_simd(a64 *s, uint32_t i) {
     }
 
     /* ───────── modified immediate: MOVI, MVNI, ORR #imm, BIC #imm, FMOV #imm ───────── */
-    /* 0111100000 IS 0x1e0, not 0x3c0 — bits 28:19 is a ten-bit field and the constant was written as
+    /* 0111100000 IS 0x1e0, NOT 0x3c0 — bits 28:19 is a ten-bit field and the constant was written as
       eleven. Every movi/mvni/orr/bic immediate reported itself unimplemented although it was written
       right here; the certifier's unimplemented list is what showed it. */
     if (!scalar && B(i, 28, 19) == 0x1e0 && BIT(i, 10)) {
@@ -145,7 +145,7 @@ int a64_simd(a64 *s, uint32_t i) {
         if (eb == 8 && !Q) return A64_UNDEF;
         unsigned lanes = (Q ? 16u : 8u) / eb;
         vreg t = (vreg){{0}};
-        /* Read both sources into the temporary's terms first — every one of these has Vd aliasing a source
+        /* READ BOTH SOURCES INTO THE TEMPORARY'S TERMS FIRST — every one of these has Vd aliasing a source
               in real code (`zip1 v0.4s, v0.4s, v1.4s` is how a transpose is written). */
         for (unsigned l = 0; l < lanes; l++) {
             uint64_t v;
@@ -188,13 +188,13 @@ int a64_simd(a64 *s, uint32_t i) {
         if (B(i, 23, 22)) return A64_UNDEF;
         unsigned nb = Q ? 16u : 8u, tbytes = 16u * (len + 1);
         uint8_t tab[64];
-        /* The table is Vn and the index is Vm. Swapped, every tbl form gives wrong results —
-              `tbl.16b v23, {v22}, v20` indexes v22 by v20, not the other way round. */
+        /* THE TABLE IS Vn AND THE INDEX IS Vm. Swapped, every tbl form differed against the M4 —
+              `tbl.16b v23, {v22}, v20` indexes v22 BY v20, not the other way round. */
         for (unsigned r = 0; r <= len; r++) memcpy(tab + 16 * r, s->v[(rn + r) & 31], 16);
         vreg t = (vreg){{0}};
         for (unsigned k = 0; k < nb; k++) {
             unsigned idx = s->v[rm][k];
-            /* An out-of-range index gives zero for TBL and LEAVES Vd for TBX — that difference is the only
+            /* AN OUT-OF-RANGE INDEX GIVES ZERO for TBL and LEAVES Vd for TBX — that difference is the only
                   thing separating the two instructions, and it is how a vectorised lookup handles misses. */
             if (idx < tbytes) t.b[k] = tab[idx];
             else t.b[k] = op ? s->v[rd][k] : 0;

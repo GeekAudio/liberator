@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[2] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 fails = 0
@@ -25,7 +26,7 @@ def arm(name, ok, detail=""):
 
 
 setup = (ROOT / "Resources/nullmoth-setup.sh").read_text()
-main = (ROOT / "Sources/main.swift").read_text()
+main = read_swift(ROOT / "Sources/main.swift")
 appjs = (ROOT / "Resources/app.js").read_text()
 build = (ROOT / "build.sh").read_text()
 
@@ -81,7 +82,7 @@ with tempfile.TemporaryDirectory() as td:
 run_at = main.index("    func run(mode: String, pkg: String, efi: String, extra: [String], expectedSha: String? = nil) {")
 guard = main.find("if let why = OSGate.refusal(mode: mode, major: OSGate.currentMajor, kit: kit)", run_at)
 arm("run() asks the gate with the kit found in the fixed place, and a kit install is given the kit's arguments, never a package",
-    run_at < main.find("let kit = GoldenGate.kit()", run_at) < guard
+    run_at < main.find("let kit = GoldenGate.installKit(major: OSGate.currentMajor, kit: GoldenGate.kit(), ", run_at) < guard
     and "case _ where kitInstall: args = OSGate.kitArguments(mode: mode, kit: kit)" in main
     and main.index("case _ where kitInstall:") < main.index('args = ["--pkg", pkg, "--sha"'))
 arm("a driver release is still never offered or downloaded on macOS 27, kit or not: those callers name no kit",
@@ -103,7 +104,8 @@ arm("the build runs the OS gate test and compiles OSGate into the app",
     "tests/os_gate/main.swift" in build and 'Sources/OSGate.swift "$HASHES"' in build)
 arm("nothing a 2.x user sees mentions another driver or macOS 27 (the page, the app's and setup's refusals)",
     "macOS 27" not in appjs and "27 driver" not in (ROOT / "Sources/OSGate.swift").read_text()
-    and "27 driver" not in setup and "OS_FROM.includes(m.major)" in appjs and "const OS_FROM = [15, 26]" in appjs)
+    and "27 driver" not in "\n".join(l for l in setup.splitlines() if not l.lstrip().startswith("#"))   # comments are not shown
+    and "OS_FROM.includes(m.major)" in appjs and "const OS_FROM = [15, 26]" in appjs)
 arm("on any other macOS a driver release is never offered, and the bundled package is never downloaded",
     '"newer": driverOK && (have.isEmpty' in main and "let driverOK = OSGate.driverInstallAllowed(major: OSGate.currentMajor)" in main
     and main.index("guard OSGate.driverInstallAllowed", main.index("    func download() {")) < main.index("startDownload(name: Package.name"))
@@ -125,7 +127,7 @@ print("files=" + ReachedDesktop.driverFiles.joined(separator: "|"))
 with tempfile.TemporaryDirectory() as home:
     d = pathlib.Path(home)
     (d / "main.swift").write_text(stubs + checks)
-    c = subprocess.run(["xcrun", "swiftc", "-Onone", str(ROOT / "Sources/ReachedDesktop.swift"), str(d / "main.swift"),
+    c = subprocess.run(["xcrun", "swiftc", "-Onone", str(ROOT / "Sources/ReachedDesktop.swift"), str(ROOT / "Sources/ReachedDesktopHardware.swift"), str(ROOT / "Sources/StateFile.swift"), str(ROOT / "Sources/SoftFail.swift"), str(d / "main.swift"),
                         "-o", str(d / "t")], capture_output=True, text=True, timeout=600)
     out = subprocess.run([str(d / "t")], capture_output=True, text=True, timeout=60,
                          env={"HOME": str(d), "PATH": "/usr/bin:/bin"}).stdout if c.returncode == 0 else c.stderr

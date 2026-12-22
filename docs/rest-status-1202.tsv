@@ -1,0 +1,103 @@
+id	status	evidence
+MPL-A5	owner: which per-signature triage rows should exist for watchdog and kalloc use-after-free panics? (no row names them)	covering rows: DEP-C5 [x], PLT-L7 [x], PLT-C2, PLT-C1 (a174cca8 pin checked, patches.plist sha dc147342 matches), PLT-C3 1c65d5d, BUG-03; rollup stays open until those close
+MPL-A6	[x] 581a2ca (docs only, no test owed)	docs/wifi-bt-status-1202.md: Wi-Fi status and censuses; the driver work is in WIF/RWF rows
+MPL-A8	[x] 4a6c0b6 + tests/test_audio_hw.py (sound note when the only device is lost)	4a6c0b6 changes 2 test files; tests run on the mini
+MPL-A9	[x] 9f597e3 + 4a6c0b6 + their tests (Thunderbolt/USB4 note before the build)	false-positive control arm included (see RPL-p1401)
+MPL-A11	[x] covered by RET-S1 76b4869/d47254e (YT6801), RET-S3 census; vmxnet3 notice is b8/lead	82574L and I219 census-label recheck belong to RET-S6 (not in this slice); real 82574L needs its own driver (new stack)
+DEP-L2	needs-run: engine log line and per-OS itlwm Sonoma split need a build and hardware; AMD_Vanilla pin is PLT-C1	43b9073 (+1 test) done
+DEP-L8	[x] 43b9073 + its test (NOTICE part)	
+SLD-L-01	owner: yes to installing the .NET SDK so Engine.CheckEngineIntegrity, HomeIsAdminOnly and the installer can be compiled?	build side done: windows_release writes a sha256 files map (tests/test_windows_packaging.py)
+SDR-D5	needs-run: cargo test on the mini for the wrapper catch_unwind (drv-288 1df45d83)	
+SDR-D6	needs-run: cargo tests tool_bin_ignores_env_in_release and scratch_refuses_existing_symlink plus a strings check on the release dylib (drv-288 01a3372d)	
+SDR-P5-P8	needs-run: P6 read the full 40-character CorpBot commit (network); P5 find where deploy_press.sh lives; P7 installer.nsi .onVerifyInstDir needs .NET (see SLD-L-01)	P6 PIN today is the 7-character d5a1c9a
+SDR-Identity	todo-in-other-tree: add a test_security_hardening arm for the 8 machine-name hits in drv-sec docs and NVRM.cpp; the files are in the drv-sec tree	not in this tree, so left for the drv-sec owner
+AUD-A5	needs-run: python3 mac/tools/test_reached_desktop.py on the mini	codec subsystem ids not added (report holds codec vendor ids only); Swift file shared with AUD-A7
+AUD-A7	needs-run: swiftc build of mac/Sources/ReachedDesktop.swift and python3 mac/tools/test_reached_desktop.py on the mini	8d441b8 (+2 test files) adds "DSP-mode functions"; integration eb1055d removed the duplicate the merge left; not compiled here
+WIF-W8	[x] 936dbce + tests/test_upload_retry_source.py	client side of the upload line; field proof arrives with reports
+LAP-P1	[x] 936dbce + mac/tools/test_reached_desktop.py and tests/test_input_facts.py	touchpad metric and sleep field; field proof arrives with reports
+LAP-P5	[x] 5ca7928 + tests/test_report_lines.py and mac/tools/test_reached_desktop.py	unbound-touchpad verdict, bounded registry queries; field proof arrives with reports
+LAP-§9	[x] 936dbce + 5ca7928 + mac/tools/test_reached_desktop.py	reached-desktop fields for input and sleep
+AUD-A4	[x] 8d441b8 + tests/test_audio_hw.py and mac/tools/test_reached_desktop.py	probe_report.py "Audio Functions" with PCI class 0401/0403
+GPU-G2	owner: make RDNA4 default-on for Navi 48 (RX 9060 7590, RX 7550 tester)? It is not default today and the Metal stage is Liberator-only	RX 9060 already gets an honest notice (amd_gpu.notes); evidence gpu-mpl-status-1202.tsv GPU-G2
+GPU-G3	[x] 4951068 + tests/test_amd_gpu.py (8/8)	NATIVE_UNPROVEN class; flip back when a field report shows Metal
+GPU-G4	[x] f28c073 + tests/test_amd_spoof.py; amd spoof scope confirmed as intended by team-lead	open inside it: display-GPU detection, 6981/6985/6987/6995, hardware run
+GPU-G5	[x] f517530 + notice test; install.sh:167 wording is b8/patches/gpu-g5-install-sh.patch (bash -n ok)	
+GPU-A4	x-ready-offline: patch gpu-a4b-efidoctor-installed-bar.patch (lib-gate f1bae20) with tests/test_efidoctor.py arm; the fix lives in the 1401 tree (b8/app-1401: efidoctor.py)	needs-run: efidoctor test on the mini after applying
+GPU-A4.2	informational: census result block of A4b	numbers in the route
+IGP-I3	[x] 3114247 + tests/test_igp_links.py (5 arms)	7D55 gets a pointer and no fetch; default-off manifest row deliberately not added (owner rule 11-12)
+IGP-I4	[x] 3114247 + tests/test_igp_links.py	EXCLUDED_KEXTS kept; mirror.json 2 objects = owner call L1 (arm records the count)
+IGP-I5	owner: adopt the route wording for Sandy Bridge (0116 gets no notice on the legacy path) without a first-light log?	notices already say basic display; findings only, no edit
+WIF-W6a	owner: is the Broadcom 4360/4352/4331 Wi-Fi port (a new driver stack) in Beta 8 scope?	not offline-doable; lib-gate report
+WIF-W6b	owner: same question as WIF-W6a	1dd1a03 + test: step 1 recorded in docs/REAL-MAC-WIFI-27.md; brcmfmac has no 4360/4352/4331 entry
+LAP-P3	needs-run: an AMD laptop DSDT to confirm AMDI0030/AMD0030 (acpi_guru.py:3297)	part (a) done in lib-clean: kext_maestro `is not None`, test_input_index_zero
+LAP-P4	needs-run: a laptop wake run, and a downloaded HibernationFixup 1.5.4 with sha check	patch lap-p4-display-wake-retry.patch + test_lap_p4_wake_retry.py written earlier; acpi_guru already has GPRW/UPRW
+PLT-C1	[x] a174cca8 pin (T2, no licence stated) + tests/test_components.py; kit patches stay (pinned file covers 0 patches for Darwin 27)	13 of the kit's 14 carried patches match upstream by digest; the 14th differs in symbol
+PLT-C3	needs-run: Windows scan PCI VEN/DEV for the Longsys 1d97:5216 class (PowerShell change, run on a PC)	1c65d5d + test: _PANICS table, 9 models, warning-only
+PLT-C4	owner: same as RPL-S3 (WRX80/WRX90) and the route-doc decisions; Panther Lake is already in via RPL-S4 286b830	needs the OpenCore 1.0.8 download for the rest
+FLD-A3-2	needs-run: field logs for the window-ladder measuring script, longer ranged-request TIMEOUT, DoH edge rotation	window ladder 512K/128K/32K is tested
+FLD-A3-3	needs-run: field experiment for the alternate fullinstaller path and curl.exe/Schannel transport (C# UI)	exact TLS reason in the stop line is done
+FLD-A2-2	[x] c5ab157 (_diskpart retry + release on 0x80070005, wording) + ca6d57c tests/test_diskpart_retry_and_renumber.py	test written this round, runs on the mini
+FLD-A2-3	[x] c5ab157 (current_number re-resolve, 60 s waits) + ca6d57c tests/test_diskpart_retry_and_renumber.py	test written this round, runs on the mini
+FLD-A2-4	needs-run: field reports for PowerShell 26, Format-Volume 46, FULL-INSTALLER 99 and holder-naming for 80	ad4a622 + tests/test_diskpart_failure_text.py cover diskpart 19, 21, 32, 121, 1117, 1167
+RET-S1	needs-run: the dext install on a real YT6801 machine	76b4869 build notice + d47254e Mac app flow done (+ tests)
+RET-S4	needs-run: fetch IntelMausi and check its release (not fetched by this repo)	sourcing table corrected in ROUTE-ETHERNET.md
+DEP-D1	owner: engine seam step 3 (gathering_files latest.json) needs the L1 decision; kext/OpenCore rows need release sha256 downloads	5a102f9 + tests/test_components.py: components.py, gen_components.py, components.json
+DEP-D2	[x] 4a5395e + doc docs/dep-d2-d3-map-1202.md (a map of the L-items to manifest rows and their statuses; no test, a document)	the live-feed grep note stays UNVERIFIED: re-run on the mini
+DEP-D3	[x] 4a5395e + doc docs/dep-d2-d3-map-1202.md (C1, C2, C5 done; C3 apk needs Docker; C4 NuGet lock needs a .NET SDK, owner)	a map, no test
+DEP-C3	needs-run: apk pinning needs a Docker build on the mini	MacKernelSDK 3f75008 pin with a stop on mismatch is done in build_mtkwlan.sh
+CLL-L2	[x] 109989e + dfd7cca + tests (109989e has 6 test files)	UNVERIFIED on a Mac run
+CLL-L3	needs-run: bash -u dry-runs of the six scripts on the mini before adding set -u	8d833e9 + test (audit tool)
+CLL-L4	[x] d25962b + dfd7cca + their tests	
+CLL-L1	needs-run: golden-gate re-run after the phase split on the mini; the NATIVE/else block (~1150 lines) and the rest of main are not split	main() wraps and five phases done: f3c9216 70bd862 4c34b5a e00cf2f f6b09e3 c30e5d1 2927ee2 85fbbd7 aa682c6 2ec6922 53edf4c
+CLL-L5	[x] 109989e + its tests	
+CLL-L17	[x] 342a862 + its tests	
+CLL-L18	[x] e158d9d + its test	
+CLL-L11	[x] 109989e + its tests	
+CLL-L12	owner: push the branch so .github/workflows/tests.yml runs (a push is the owner's go)	workflow written (e4a4064)
+CLL-L6	needs-run: app launch on a Mac	0899db0 + others, tests incl. tests re-pointed; no Swift file over 600 lines; typecheck clean
+CLL-L7	[x] d5a2c15 + tests/state_file (Swift) and mac/tools/test_state_failures.py	5ca3fd9 classification; the hardware-map write is not unit-testable without the app
+CLL-L8	[x] e4a4064 + tests/test_style_and_ci.py	timedSession in the update path from the gate merge (aa869b2)
+CLL-L9	owner: .NET SDK yes (see SLD-L-01) before the MainForm split; Engine.LogNote also waits for it	ece3274 catch annotations + test done
+CLL-L10	owner: .NET SDK yes (see SLD-L-01) to compile the bounded WaitForExit	Engine.cs bound done; tests/test_engine_bounded_wait.py is source-level
+CLL-L13	[x] 70bc436 + its tests (14 test files touched)	
+CLL-L14	[x] 0889759 tools/README grouping; physical move deferred past Beta 8 and recorded in DEVELOPING.md (ae1e50f)	
+CLL-L15	[x] 0889759 (release-history rule, documented)	
+CLL-L16	[x] 0889759 (loader signature limitation stated, documented)	
+CLL-L19	needs-run: ruff on the mini (F/B findings) and split of stale_scan_message() (108 lines)	4f178b3 ruff.toml; e34386b + cb8c925 build() split into five helpers, tests updated
+CLL-S2	[x] 4f178b3 + e6eb984 + daec955 and their tests	
+RAU-R2	needs-run: SOF link closure on the mini (88 symbols still missing of 570) and one boot on a DSP laptop	ce69995 compile 102/102; docs/asoc-lite-todo.md lists the missing set; no runtime
+RAU-R3	[x] 4793754 + tests/test_audio_hw.py	ACP-only notice; ACP id list is only 15E2, others UNVERIFIED
+RAU-R4	[x] 4793754 + tests/test_audio_hw.py	USB audio is native; DSP and ACP notices name USB adapter, HDMI and Bluetooth; nothing to build
+RWF-S4	needs-run: Ath10kMac 0.0.96 on a macOS 26 Mac with that card	db80a5f row (T2, GPL-3.0, no mirror) + test
+RWF-S5	owner: is the new-driver-stack Wi-Fi work in Beta 8 scope? (see WIF-W6a)	no offline half that can be built and tested alone
+RWF-S6	owner: same as RWF-S5 (mt7921 driver link is incomplete)	8441ed7/920f61b PCI functions, ffd0ded firmware pin, with tests
+RPL-What	[x] read, no code	existing pieces (ThunderboltReset Apache-2.0 disabled-only, NVM patching T4) recorded in the route
+RPL-Honest	[x] read, no code	verdict recorded: TB3 per-board manual only, TB4/USB4 no route; reflected in RPL-p1401 note text
+RPL-p1401	[x] 9f597e3 + 4a6c0b6 + their tests	Thunderbolt/USB4 note with a false-positive control
+RPL-S2	needs-run: verified OpenCore 1.0.8 zip on the mini for the X99 emulated-NVRAM rule; Sniffer field name for the dual-socket rule	ed48d1d + test (X79/C600 no-AVX2 sentence; W790, C620/C621 untested sentence) is done; ASUS X299 note is covered by the bootfix ladder
+RPL-S3	owner: should WRX80/WRX90 boards be matched like TRX40 (DevirtualiseMmio on)? No boot log from such a board exists	tests/test_wrx_chipset_quirks.py b2103a1 pins the current behaviour (both quirks off); only a field report decides
+RPL-S4	[x] 286b830 + tests/test_core_ultra_dmar.py	Panther Lake in the hybrid codename list, DMAR drop, efi_rules class; open: Darwin 27 topology acceptance (no report)
+RPL-S5	needs-run: a >15-port board on macOS 27 (check the USB map holds)	no modern-target code sets XhciPortLimit (grep: only p1401/legacy.py); the route advice holds by absence
+ROM-S1	needs-run: one boot of the 27.2 kernel on a pre-AVX CPU (Penryn/Nehalem)	static census: no unguarded AVX/AVX-512/BMI found; scripts 0bc6571 + rom-s1-*-27.2.txt; selftests pass
+ROM-Route.3	needs-run: G3 lavapipe spike, an L build on a build host plus an oracle on a Mac with a working GPU	not offline-doable
+ROM-Route.4	[x] route: OCLP has no 27 plan; nothing to build	
+ROM-S3	[x] read, no code	per-model table in the route (G1 5, G3 36, none 19)
+ROM-S4	[x] read, no code	32-bit EFI / Yonah verdicts are research text; no test possible offline
+RNV-S0	informational: section of routes/ROUTE-NVIDIA-LEGACY.md, not a work item	
+RNV-S1	informational: section of routes/ROUTE-NVIDIA-LEGACY.md, not a work item	
+RNV-S2	informational: section of routes/ROUTE-NVIDIA-LEGACY.md, not a work item	
+RNV-S3	informational: section of routes/ROUTE-NVIDIA-LEGACY.md, not a work item	
+RNV-S4	informational: section of routes/ROUTE-NVIDIA-LEGACY.md, not a work item	
+RNV-N0	[x] done by lead: compile census on the mini (memory project_nouveau_n1_kc_pass_1202)	not re-run here
+RNV-N1	[x] 15b6bf8 + nouveau id arms (kmutil PASS in a 26.7.1 collection, lead)	open: GPL arm, macOS 15 link
+RNV-N6	[x] 1538638 (docs/rnv-n6-feature-diff.md); no test, a document	left: re-read at MESA_BASE, GPU family choice
+RNV-N7	owner: firmware-licence decision for legacy NVIDIA firmware (12 chips, 133 files) before it ships	0c55671 + 8 arms done; not wired
+RNV-N10	needs-run: not before N8 results (reading task over RM tag 620.85.02 HAL entry points)	route says so
+RNV-N11	needs-run: N4 first; installer and app wiring in rel/driver install.sh	15b6bf8 id class file + arms done
+RNV-S6	informational: section of routes/ROUTE-NVIDIA-LEGACY.md, not a work item	
+RNV-S7	informational: section of routes/ROUTE-NVIDIA-LEGACY.md, not a work item	
+RNV-Results	informational: section of routes/ROUTE-NVIDIA-LEGACY.md, not a work item	
+RNV-RNV-N0	informational: section of routes/ROUTE-NVIDIA-LEGACY.md, not a work item	
+RNV-RNV-N0.2	[x] result recorded in routes/ROUTE-NVIDIA-LEGACY.md (410 of 725 clean before shims); no mini run owed	
+RNV-RNV-N0.3	[x] result recorded in the route (692 of 714 clean after shims, 22 fail); no mini run owed	
+RNV-RNV-N6	informational: section of routes/ROUTE-NVIDIA-LEGACY.md, not a work item	

@@ -30,6 +30,39 @@ _NVMEFIX = (
     (re.compile(r"\bOM[38]P[DG]P[34]\b", re.I), "Kingston OM-series"),
 )
 
+# NVMe drives that panic macOS ("nvme: 3rd party NVMe controller", "Loss of MMIO space", identify or write timeouts),
+# counted from decoded field panics. Matched by the model string Windows reports, and by the controller's PCI id
+# ("VVVV-DDDD", from the scan's Storage Controllers section) for drives whose model string names nothing. Nothing here
+# is a confirmed fix: it only warns, and the build stays installable. Lexar is not listed because working Lexar models
+# exist and the panicking ones were not identified by model.
+_PANICS = (
+    (re.compile(r"\bSamsung SSD 9100 PRO\b|\b9100 PRO\b", re.I), "Samsung SSD 9100 PRO"),
+    (re.compile(r"\bSN350\b|\bWD[_ ]?Green SN350\b", re.I), "WD Green SN350"),
+    (re.compile(r"\bGAMMIX S70\b", re.I), "XPG GAMMIX S70"),
+    (re.compile(r"\bZHITAI\b|\bTiPro ?7000\b", re.I), "ZHITAI TiPro7000"),
+    (re.compile(r"\bRocket 4 Plus\b", re.I), "Sabrent Rocket 4 Plus"),
+    (re.compile(r"\bAG4512G", re.I), "GIGABYTE AG4512G"),
+    (re.compile(r"\bCT500P310", re.I), "Crucial P310"),
+    (re.compile(r"\bSSSTC CL1\b|\bCL1-8D128\b", re.I), "SSSTC CL1"),
+    (re.compile(r"\bE2M2\b", re.I), "E2M2"),
+    (re.compile(r"\bLongsys\b", re.I), "Longsys"),
+)
+_PANIC_IDS = {
+    "144D-A810": "Samsung SSD 9100 PRO",
+    "1D97-5216": "Longsys NVMe controller",
+    "1D97-1602": "Longsys NVMe controller",
+    "1CC1-5236": "XPG GAMMIX S70",
+    "1E49-0041": "ZHITAI TiPro7000",
+    "1217-8760": "E2M2",
+    "15B7-5019": "WD Green SN350",
+    "1987-5018": "Sabrent Rocket 4 Plus",
+    "1987-5016": "GIGABYTE AG4512G",
+    "C0A9-5426": "Crucial P310",
+    "1E95-9100": "SSSTC CL1",
+    "1C5C-174A": "SK hynix NVMe controller",
+    "1E81-6C14": "Ramaxel NVMe controller",
+}
+
 
 def _fixed_drives(raw_hardware):
     """(name, model) for every internal (non-USB) drive the scan recorded. USB is the install stick, never the target."""
@@ -69,6 +102,23 @@ def wants_nvmefix(raw_hardware):
     return any(_match(model, _NVMEFIX) for _, model in _fixed_drives(raw_hardware))
 
 
+def panic_drives(raw_hardware):
+    """Labels (de-duplicated) of internal drives, or NVMe controllers by PCI id, known to panic macOS."""
+    seen = []
+    for _, model in _fixed_drives(raw_hardware):
+        label = _match(model, _PANICS)
+        if label and label not in seen:
+            seen.append(label)
+    ctrls = (raw_hardware or {}).get("Storage Controllers")
+    if isinstance(ctrls, dict):
+        for props in ctrls.values():
+            did = str((props or {}).get("Device ID") or "").upper() if isinstance(props, dict) else ""
+            label = _PANIC_IDS.get(did)
+            if label and label not in seen:
+                seen.append(label)
+    return seen
+
+
 def any_supported_fixed_drive(raw_hardware):
     """True when at least one internal drive is not in the unseen set, so a build still has a target."""
     fixed = _fixed_drives(raw_hardware)
@@ -83,6 +133,10 @@ def warning(raw_hardware):
         where = "the only internal drive is" if not any_supported_fixed_drive(raw_hardware) else "an internal drive is"
         parts.append("The macOS installer does not detect " + ", ".join(unseen)
                      + " (" + where + " this family); install macOS to a different SSD if no disk appears.")
+    panics = panic_drives(raw_hardware)
+    if panics:
+        parts.append("macOS may panic with " + ", ".join(panics) + " (the NVMe driver stops with 'nvme: 3rd party NVMe "
+                     "controller'). Install macOS to a different SSD, or use another model, if the first start stops.")
     if wants_nvmefix(raw_hardware):
         parts.append("This PC has an OEM NVMe drive that can drop out under macOS power management; the build enables "
                      "NVMeFix for it.")

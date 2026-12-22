@@ -1,23 +1,23 @@
-/* sig_guest.c — a guest signal handler is a guest function: install a native entry for it, never the arm64 address.
+/* sig_guest.c — a guest signal handler is a guest FUNCTION: install a native entry for it, never the arm64 address.
    reuses: the callback pool (cb_host.c __arm2x86_cb: one native slot per guest function, cb_door runs it at __arm_sp),
      host.c a2x_late_wrapper (sigaction/signal binds land here).
-   new-because: without it, an unmodified macOS 27 sshd listener serves two connections and then never
-     accepts again, and ignores SIGTERM. `sample` on the listener: 2,559 of 2,559 samples with the native pc exactly at
+   new-because: offline ssh ruler, host 1101ab: the stock-27 sshd listener served two connections and then never
+     accepted again, and ignored SIGTERM. `sample` on the listener: 2,559 of 2,559 samples with the NATIVE pc exactly at
      guest 0x10000de98 = sshd's sigchld_handler (`mov w8,#1; adrp; str w8,[x9,#0x358]; ret`). The guest's sigaction()
-     reached native libc with the arm64 address inside struct sigaction — __arm2x86_cbarg only sees arguments, not a
+     reached native libc with the arm64 address inside struct sigaction — __arm2x86_cbarg only sees ARGUMENTS, not a
      pointer inside a struct — so the kernel jumped into arm64 bytes on a sealed code page and the fault re-ran forever.
      Any daemon with a SIGCHLD/SIGTERM/SIGHUP handler is exposed (launchd's children, sshd, cupsd, ...).
 
-   The entry (a2x_sig_entry) runs the guest handler through its callback slot on a per-thread guest signal stack:
+    THE ENTRY (a2x_sig_entry) runs the guest handler through its callback slot ON A PER-THREAD GUEST SIGNAL STACK:
       __arm_sp is only the guest's real sp while the thread is inside a native call; a signal landing mid-instruction
       would otherwise start the handler on top of live guest frames. Every interpreter thread-local a nested run can
       write is saved and restored, and errno too, so the interrupted run continues untouched.
-   Host-owned signals stay the host's: SIGSEGV, SIGBUS, SIGILL and SIGTRAP carry the code seal, guest-call recovery
+    HOST-OWNED SIGNALS STAY THE HOST'S: SIGSEGV, SIGBUS, SIGILL and SIGTRAP carry the code seal, guest-call recovery
       and the crash report. A guest asking for them is remembered (oact answers truthfully) but never installed.
       (The guest's crash handler therefore never runs: the host's report stands in for it.)
-   SA_ONSTACK is dropped: a guest sigaltstack is sized for an arm64 handler, not for the interpreter's frames.
-   The host's fault signals are removed from every mask, so the seal keeps working inside a handler.
-   Not covered: sigvec, sigset, bsd_signal, sigignore (rare); a SA_SIGINFO handler gets the native ucontext (its
+    SA_ONSTACK is dropped: a guest sigaltstack is sized for an arm64 handler, not for the interpreter's frames.
+    The host's fault signals are removed from every mask, so the seal keeps working inside a handler.
+    NOT covered: sigvec, sigset, bsd_signal, sigignore (rare); a SA_SIGINFO handler gets the NATIVE ucontext (its
       mcontext is x86 — reading registers from it is wrong; siginfo_t itself is identical on both).
    ARM2X86_NO_GUESTSIG=1 turns it off (binds go native exactly as before); ARM2X86_TRACE_SIG=1 traces installs.
 */

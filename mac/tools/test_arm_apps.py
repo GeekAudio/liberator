@@ -14,8 +14,9 @@ import tempfile
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-src = (ROOT / "Sources/ArmApps.swift").read_text()
+src = (ROOT / "Sources/ArmApps.swift").read_text() + "\n" + (ROOT / "Sources/App+Arm.swift").read_text()
 main = (ROOT / "Sources/main.swift").read_text()
+all_sources = "\n".join(p.read_text() for p in sorted((ROOT / "Sources").glob("*.swift")))
 build = (ROOT / "build.sh").read_text()
 html = (ROOT / "Resources/index.html").read_text()
 js = (ROOT / "Resources/app.js").read_text()
@@ -57,8 +58,8 @@ arm("translation is refused unless the package is installed and the check passes
 arm("the app answers the page's arm messages", 'case "arm": armAction(b)' in main)
 arm("build.sh compiles ArmApps.swift", "Sources/ArmApps.swift" in build)
 arm("Send logs copies ~/Library/Logs/NullMoth/arm into the session, where the queue redacts every file",
-    "files += self.armLogCopies(into: dir)" in main and 'logs.appendingPathComponent("arm")' in src
-    and "redact(String(decoding: bytes" in main)
+    "files += self.armLogCopies(into: dir)" in all_sources and 'logs.appendingPathComponent("arm")' in src
+    and "redact(String(decoding: bytes" in all_sources)
 arm("the page has the card and its controls",
     all(f'id="{i}"' in html for i in ("armcard", "armon", "armoff", "armchk", "armclt", "armtr", "armbar", "armcancel", "armapps")))
 ev = js.split("function armEvent(d)", 1)[1].split("\nfunction render(", 1)[0]
@@ -225,6 +226,10 @@ case "cpu":
     print(ArmApps.cpuGate(features: a[2]) ?? "OK")
 case "brewroot":
     print(ArmApps.brewRootCommand(user: a[2], arm: a[3] == "1", intel: a[4] == "1") ?? "NIL")
+case "brewstatus":
+    // a[2]: the JSON nm-arm printed ("" = none); a[3]: runCLI's reason ("" = none)
+    let s = ArmApps.brewStatusResult(json: a[2].isEmpty ? nil : try? JSONSerialization.jsonObject(with: Data(a[2].utf8)), why: a[3].isEmpty ? nil : a[3])
+    print((s["why"] as? String) ?? "OK", s["outdated"] as? Bool ?? false, s["arm"] != nil)
 case "brewargs":
     print((ArmApps.brewSetupArguments(pick: a[2], primary: a[3]) ?? ["NIL"]).joined(separator: " "))
 default: break
@@ -236,7 +241,7 @@ with tempfile.TemporaryDirectory() as d:
     (d / "stubs.swift").write_text(STUBS)
     (d / "main.swift").write_text(HARNESS)
     exe = d / "t"
-    c = subprocess.run(["xcrun", "swiftc", "-Onone", str(ROOT / "Sources/ArmApps.swift"), str(d / "stubs.swift"), str(d / "main.swift"),
+    c = subprocess.run(["xcrun", "swiftc", "-Onone", str(ROOT / "Sources/ArmApps.swift"), str(ROOT / "Sources/StateFile.swift"), str(ROOT / "Sources/SoftFail.swift"), str(d / "stubs.swift"), str(d / "main.swift"),
                         "-o", str(exe)], capture_output=True, text=True, timeout=900)
     arm("ArmApps.swift compiles", c.returncode == 0, c.stderr[-800:])
     if c.returncode:
@@ -308,6 +313,15 @@ with tempfile.TemporaryDirectory() as d:
     arm("negative control: a list that is neither the object nor an array is refused", run("list", '{"x":1}') == "NIL")
     out = cli(json.dumps({"ok": False, "why": "L7 is not in the manifest"}), "2", "remove", "L7")
     arm("a refused remove shows nm-arm's own reason", out == "could not remove L7: L7 is not in the manifest", out)
+    out = run("brewstatus", "", "nm-arm brew exited 2")
+    arm("an engine without 'brew' (usage error, no JSON) is called older than the app, not shown as an exit code",
+        out.startswith("The installed ARM translator is older than this app") and out.endswith("true false"), out)
+    out = run("brewstatus", json.dumps({"arm": {"installed": False}, "intel": {"installed": False}}), "")
+    arm("a current engine's brew status passes through untouched", out == "OK false true", out)
+    out = run("brewstatus", "", "nm-arm brew exited 1: Traceback")
+    arm("negative control: any other failure keeps its own text and is not called outdated", out == "nm-arm brew exited 1: Traceback false false", out)
+    out = run("brewstatus", "", "")
+    arm("negative control: no answer at all says so", out == "nm-arm brew status returned nothing false false", out)
     out = cli(json.dumps({"ok": True, "removed": ["L6"]}), "0", "remove", "L6")
     arm("a successful remove reports nothing wrong", out == "OK", out)
 
@@ -370,7 +384,7 @@ with tempfile.TemporaryDirectory() as d:
     out = sandboxed(run("install", str(good), sha))
     del os.environ["FAKE_RC"]
     arm("negative control: an installer that exits 4 gives its reason and no success marker",
-        "NULLMOTH_ARM_INSTALLED" not in out and "cannot run on this Mac" in out, out.strip())
+        "NULLMOTH_ARM_INSTALLED" not in out and "code generator (an Intel program) does not run on this Mac" in out, out.strip())
     arm("a quote in the SHA-256 yields no command at all", run("install", str(good), "a" * 63 + "'") == "NIL")
 
     # the uninstall line: absent package = already off; refused when not root-owned or writable by others

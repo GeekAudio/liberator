@@ -1,8 +1,11 @@
 #!/bin/bash
+# No set -u / pipefail here: the script reads optional settings and registry values that are often unset, and each
+# step already checks its own result and says what failed; an unset name must not stop a half-finished setup.
+# shellcheck disable=SC1090 # every file this script sources is chosen at run time and checked before it is read
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 B=7C436110-AB2A-4BBB-A880-FE41995C9F82
 # ipc_control_port_options=0: with AMFI relaxed, Firefox and other hardened apps crash at launch on their task control
-# port (10-10 chat: Firefox "instant crash", fixed by this argument); OpenCore Legacy Patcher sets it for the same reason.
+# port (chat: Firefox "instant crash", fixed by this argument); OpenCore Legacy Patcher sets it for the same reason.
 WANT_ARGS="nvfb=1 nvaccel=1 nvfbheads=4 -nvkmsnosmooth amfi_get_out_of_my_way=0x1 amfi=0x80 ipc_control_port_options=0"
 # The NVIDIA display card's PCI device id (4 hex digits), read from the registry.
 # Prefer a VGA controller (class 0300); fall back to a 3D controller (0302) only when no NVIDIA VGA card is present.
@@ -23,7 +26,7 @@ nv_device_id() {
 }
 # Turing (TU102/104/106/117 = 1E00-1FFF, TU116 = 2180-21FF) needs longer for GSP to settle before the display arms:
 # a GTX 1660 SUPER stuck at boot on the 0.5 s default and started with nvrmsettle=10000, as an RTX 2070 SUPER had
-# (Discord 10-11, after 1.12). Only added when the user has not chosen a value.
+# (Discord, after 1.12). Only added when the user has not chosen a value.
 NVDEV=$(nv_device_id)
 case "$NVDEV" in 1[eEfF]??|21[89a-fA-F]?) TURING=1;; *) TURING=0;; esac
 [ "$TURING" = 1 ] && WANT_ARGS="$WANT_ARGS nvrmsettle=10000"
@@ -31,12 +34,14 @@ DROP_ARGS="nv_disable=1 -wegnoegpu"          # both hide the NVIDIA card from ma
 SIP_BITS=$((0x0A43))
 TOOL_NAME="1401: Remove NVIDIA driver"; TOOL_FILE=NullMothSafe.efi
 # the same tool with Arguments "once": macOS starts one time without the driver (to reach Recovery, or to get past a bad
-# start), and the driver is back after that - OpenCore rewrites boot-args at every start. Asked for on Discord 10-11.
+# start), and the driver is back after that - OpenCore rewrites boot-args at every start. Asked for on Discord.
 ONCE_NAME="1401: Start once without NVIDIA driver"
 # Earlier versions could add a cosmetic boot logo driver (NullMothLogo.efi) to OpenCore. It is gone: an install or
 # update removes its entry and file, so the boot looks the way OpenCore and macOS draw it.
 LOGO_FILE=NullMothLogo.efi
-ST=${NULLMOTH_STATE_DIR:-/Library/NullMoth}; STATE=$ST/state
+# The state folder holds records this script reads back as root (some by sourcing them). A test may move it; root never
+# takes the folder from the environment, where a caller could point it at files of its own.
+ST=/Library/NullMoth; [ "$(/usr/bin/id -u)" = 0 ] || ST=${NULLMOTH_STATE_DIR:-/Library/NullMoth}; STATE=$ST/state
 # Log collection scope. "full" is Send logs (root: EFI partitions, panics, every log). "driver" is the subset the
 # first-login report attaches when the driver did not come up (driver state, this boot's kernel and plugin lines,
 # WindowServer crashes): it reads only what the logged-in user can read and needs no password, so it can run at login.
@@ -45,18 +50,42 @@ want() { [ "$SCOPE" = full ] || [ "$1" = driver ]; }   # want full: Send logs on
 AGENT=/Library/LaunchAgents/com.nullmoth.crashcheck.plist
 RECOVER=/Library/LaunchDaemons/com.nullmoth.recover.plist
 NATIVE=0; KNOBS=(); PROFILE=""; COLLECT=""; UPD=""; VERB=""; EFIREAD=""; PKG=""; SHA=""; CFG=""; EFI=auto; DRY=0; REMOVE=0; USBMAP=""; TOOL=""; APPBIN=""; MOUNTED=""; T=""; PKGDIR=""
+# shellcheck disable=SC2034 # --app and --card-model come from the app on every run; this script does not use them
 while [ $# -gt 0 ]; do case "$1" in
   --pkg) PKG=$2; shift;; --sha) SHA=$2; shift;; --config) CFG=$2; shift;; --efi) EFI=$2; shift;;
   --tool) TOOL=$2; shift;; --usbmap) USBMAP=$2; shift;; --app) APPBIN=$2; shift;; --dry) DRY=1;; --remove) REMOVE=1;; --verbose) VERB=$2; shift;; --update) UPD=$2; shift;; --collect-logs) COLLECT=$2; shift;;
   --efi-read) EFIREAD=$2; shift;;
-  --golden-gate) GG=$2; shift;; --v3-kit) GGKIT=$2; shift;; --confirm) GGCONFIRM=1;; --v3-install) V3I=$2; shift;; --kit-model) GGKITMODEL=1;; --card-model) GGCARDMODEL=1;; --bring-account) GGACCOUNT=$2; shift;; --gg-size) GGSIZE=$2; shift;; --v3-kit-file) GGKITFILE=$2; shift;; --report-consent) GGREPORT=1;;
-  --knob) KNOBS+=("$2"); shift;; --profile) PROFILE=$2; shift;; --gpu-test) GPUTEST=$2; shift;; --backlight) BACKLIGHT=$2; shift;; --hidpi) HIDPI=$2; shift;; --xe) XE=$2; shift;;
+  --apple-hda) AHDA=$2; shift;; --audio-path) AHDAPATH=$2; shift;; --apple-hda-folder) AHDAF=$2; shift;;
+  --golden-gate) GG=$2; shift;; --v3-kit) GGKIT=$2; shift;; --confirm) GGCONFIRM=1;; --v3-install) V3I=$2; shift;; --kit-model) GGKITMODEL=1;; --card-model) GGCARDMODEL=1;; --bring-account) GGACCOUNT=$2; shift;; --gg-size) GGSIZE=$2; shift;; --v3-kit-file) GGKITFILE=$2; shift;; --report-consent) GGREPORT=1;; --local-ai) GGAI=1;; --gg-legacy-nvidia) export GG_LEGACY_NVIDIA=1;;
+  --knob) KNOBS+=("$2"); shift;; --profile) PROFILE=$2; shift;; --gpu-test) GPUTEST=$2; shift;; --backlight) BACKLIGHT=$2; shift;; --hidpi) HIDPI=$2; shift;; --display-arg) DISPARG=$2; shift;; --xe) XE=$2; shift;; --rdna4) RDNA4=$2; shift;; --gpukit) GPUKIT=$2; shift;; --itlwm) ITLWM=$2; shift;; --hybrid) HYBRID=$2; shift;; --gpu-boost) GPUBOOST=$2; shift;; --experimental) EXPER=$2; shift;; --game-mode) GAMEMODE=$2; shift;; --code-signing) CODESIGN=$2; shift;; --ryzen-power) RYZEN=$2; shift;; --ryzen-limits) RYZENLIM=$2; shift;; --autologin-off) AUTOLOGINOFF=1;;
   *) echo "STOP unknown option $1"; echo "RESULT stop"; exit 2;; esac; shift; done
-step() { echo "STEP $*"; }; ok() { echo "OK $*"; }; note() { echo "NOTE $*"; }
+# >>> common.sh progress
+step() { echo "STEP $*"; }
+ok()   { echo "OK   $*"; }
+note() { echo "NOTE $*"; }
+# A refusal that is the running macOS's doing (a system tool is missing or cannot do what is needed) ends with code 3
+# and one line starting "SYSTEM:".
+system_stop() { echo "SYSTEM: $*"; echo "RESULT system"; exit 3; }
+# <<< common.sh progress
 KT=""
-cleanup() { for d in $MOUNTED; do diskutil unmount "$d" >/dev/null 2>&1; done; [ -n "$T" ] && rm -rf "$T"; [ -n "${KT:-}" ] && rm -rf "$KT"; [ -n "${PKGDIR:-}" ] && rm -rf "$PKGDIR"; }
+ER=""
+cleanup() { for d in $MOUNTED; do diskutil unmount "$d" >/dev/null 2>&1; done; [ -n "$T" ] && rm -rf "$T"; [ -n "${KT:-}" ] && rm -rf "$KT"; [ -n "${PKGDIR:-}" ] && rm -rf "$PKGDIR"; [ -n "${ER:-}" ] && rm -rf "$ER"; [ -n "${XRTDIR:-}" ] && rm -rf "$XRTDIR"; [ -n "${TT:-}" ] && rm -rf "$TT"; return 0; }
+# every path out of the script (a stop, a signal, a normal end) removes the working folders above and unmounts what it mounted
+trap cleanup EXIT HUP INT TERM
+# >>> common.sh stopclean
 stop() { echo "STOP $*"; cleanup; echo "RESULT stop"; exit 1; }
+# <<< common.sh stopclean
+# mirror_fw DIR LIST: fills DIR from NullMoth's mirror, which keeps every listed firmware file under its SHA-256
+# (LIST lines: "<sha256>  <path>"). GitLab and kernel.org rate-limit installs that ask for files one by one (HTTP 429),
+# so upstream is only the fallback for what the mirror lacks. A file that does not match its checksum is removed.
+mirror_fw() {
+  awk '{print $1, $2}' "$2" | xargs -P 4 -n 2 sh -c 'case "$2" in *..*|/*) exit 0;; esac; [ -f "$0/$2" ] && exit 0
+    mkdir -p "$(dirname "$0/$2")" && curl -fsL --connect-timeout 15 --max-time 120 --retry 2 -o "$0/$2" \
+      "https://nullmothsystems.com/mirror/$1" && [ "$(shasum -a 256 "$0/$2" | cut -c1-64)" = "$1" ] || rm -f "$0/$2"' "$1"
+  return 0; }
 [ "$(id -u)" = 0 ] || { [ -n "$COLLECT" ] && [ "$SCOPE" = driver ]; } || { echo "STOP needs administrator rights"; echo "RESULT stop"; exit 1; }
+# AppleHDA for macOS 26 from this Mac's own Apple-sealed macOS 15 volume (on | off | status), opt-in; its own script does it
+[ -n "${AHDA:-}" ] && { AHS="$(dirname "$0")/nullmoth-apple-hda.sh"; [ -f "$AHS" ] || { echo "STOP this build of 1401 has no AppleHDA step"; echo "RESULT stop"; exit 1; }; exec /bin/bash "$AHS" "$AHDA" --audio-path "${AHDAPATH:-}" ${AHDAF:+--from-folder "$AHDAF"}; }
 [ "$UPD" = finish ] && [ ! -f "$ST/update-pending" ] && { echo "RESULT ok"; exit 0; }
 # Prepare for Golden Gate (macOS 26 -> 27) exists only with a NullMoth v3 kit, and runs only from macOS 26. Without a
 # kit the forward steps stop here, before any disk is looked at; cancel needs none, so the way back outlives the kit.
@@ -105,13 +134,28 @@ fi
 # no disk is looked at here. dry runs both installers' dry runs only; apply runs them again for real after those pass.
 if [ -n "${V3I:-}" ]; then
   case "$V3I" in dry|apply) ;; *) echo "STOP --v3-install takes dry or apply"; echo "RESULT stop"; exit 2;; esac
-  [ -f "${GGKIT:-}/v3-kit.json" ] || { echo "STOP macOS 27 is not offered by this build of 1401. Nothing was changed"; echo "RESULT stop"; exit 1; }
   GGS="$(dirname "$0")/nullmoth-golden-gate.sh"; [ -f "$GGS" ] || { echo "STOP this build of 1401 has no Golden Gate script"; echo "RESULT stop"; exit 1; }
   # A Mac already on macOS 27 is updated from here: when the kit on it is not the one this build pins (an older
   # release's), the install first gets this build's kit, from the archive in the console user's Downloads when it is
   # there, otherwise by download. Either way it is checked against the pin. The check only says that it will.
+  # A Mac that Golden Gate moved to macOS 27 usually has no kit there at all: the kit was got on macOS 26, into that
+  # macOS's own /Library, and macOS 27 has its own data volume. A missing kit is got the same way as an older one.
   GGK="$(dirname "$0")/nullmoth-v3-kit.sh"
-  if [ -f "$GGK" ] && [ "$(/bin/bash "$GGK" status 2>/dev/null | sed -n 's/^RESULT //p')" = other ]; then
+  ggst=""; [ -f "$GGK" ] && ggst=$(/bin/bash "$GGK" status 2>/dev/null | sed -n 's/^RESULT //p')
+  if [ "$ggst" = absent ] && [ "$V3I" = dry ]; then
+    echo "NOTE there is no macOS 27 kit on this macOS yet; Install gets this build's kit first and checks it then"
+    echo "RESULT ok"; exit 0
+  fi
+  # An older release's kit is not checked either. Its own checks know nothing of this build's kit and refused what this
+  # build installs (Beta 9 on macOS 27: "the DriverKit cache ... is missing"), so Show me the changes stopped and the
+  # Install button never turned on. Install gets this build's kit, checks it against the pin, and dry-runs both of its
+  # installers before anything changes.
+  if [ "$ggst" = other ] && [ "$V3I" = dry ]; then
+    echo "NOTE the macOS 27 kit on this Mac is an older one; Install gets this build's kit first and checks it then"
+    echo "RESULT ok"; exit 0
+  fi
+  [ "$ggst" = absent ] || [ -f "${GGKIT:-}/v3-kit.json" ] || { echo "STOP macOS 27 is not offered by this build of 1401. Nothing was changed"; echo "RESULT stop"; exit 1; }
+  if [ "$ggst" = other ] || [ "$ggst" = absent ]; then
     if [ "$V3I" = apply ]; then
       echo "STEP Getting the macOS 27 kit this build of 1401 uses"
       ggf=""; ggu=$(stat -f %Su /dev/console 2>/dev/null)
@@ -120,12 +164,20 @@ if [ -n "${V3I:-}" ]; then
       [ -n "$ggh" ] && [ -n "$ggn" ] && [ -f "$ggh/Downloads/$ggn" ] && [ ! -L "$ggh/Downloads/$ggn" ] && ggf="$ggh/Downloads/$ggn"
       { if [ -n "$ggf" ]; then /bin/bash "$GGK" get --file "$ggf"; else /bin/bash "$GGK" get; fi; } | grep -v '^RESULT '
       [ "${PIPESTATUS[0]}" = 0 ] || { echo "STOP could not get this build's macOS 27 kit. Nothing on this macOS was changed"; echo "RESULT stop"; exit 1; }
+      GGKIT=/Library/NullMoth/v3-kit
     else
       echo "NOTE the macOS 27 kit on this Mac is an older one; Install gets this build's kit first"
     fi
   fi
-  if [ "$V3I" = apply ]; then /bin/bash "$GGS" local --kit "$GGKIT" --confirm; v3rc=$?; else /bin/bash "$GGS" local --kit "$GGKIT"; exit $?; fi
+  # --local-ai (the app asked and the user said yes) stages Local AI with the driver; the kit's installer says what it did.
+  if [ "$V3I" = apply ]; then /bin/bash "$GGS" local --kit "$GGKIT" ${GGAI:+--local-ai yes} --confirm; v3rc=$?; else /bin/bash "$GGS" local --kit "$GGKIT" ${GGAI:+--local-ai yes}; exit $?; fi
   [ $v3rc = 0 ] || exit $v3rc
+  # Start reports name the kit they come from. A Mac that agreed to them records this build's kit tag again, so a
+  # report after an update names the new kit, not the one macOS 27 was first set up with.
+  ggtag=$(sed -n 's/^tag //p' "$(dirname "$0")/v3-kit.pin" 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9._-')
+  if [ -n "$ggtag" ] && [ -f /Library/NullMoth/report/consent ] && [ ! -L /Library/NullMoth/report ] && [ ! -L /Library/NullMoth/report/kit-tag ]; then
+    printf '%s\n' "$ggtag" > /Library/NullMoth/report/kit-tag.new && chmod 644 /Library/NullMoth/report/kit-tag.new && mv -f /Library/NullMoth/report/kit-tag.new /Library/NullMoth/report/kit-tag
+  fi
   # The packages are on. The startup files this Mac starts macOS 27 from are renewed next, further down, once the
   # helpers that find the startup partition exist.
   V3REFRESH=1
@@ -134,6 +186,75 @@ fi
 driver_os_ok() { case "${1%%.*}" in 15|26) return 0;; esac; return 1; }
 has() { plutil -extract "$1" raw -o - "$C" >/dev/null 2>&1; }
 get() { plutil -extract "$1" raw -o - "$C" 2>/dev/null; }
+# nvlegacy_chips: the linux-firmware folder names for the Maxwell 2, Pascal and Volta NVIDIA display cards in this Mac.
+# A PCI id does not tell GM204 from GM206 with certainty, so a card's whole family is fetched (all of them are small).
+nvlegacy_chips() {
+  ioreg -r -c IOPCIDevice -l -w0 | LC_ALL=C awk -F'<|>' '/\+-o /{if (c=="03" && v=="10de") print d; c=""; v=""; d=""}
+    /"vendor-id" =/{v=substr($2,3,2) substr($2,1,2)} /"device-id" =/{d=substr($2,3,2) substr($2,1,2)}
+    /"class-code" =/{c=substr($2,5,2)} END{if (c=="03" && v=="10de") print d}' |
+  while read -r id; do
+    case "$id" in *[!0-9a-fA-F]*|'') continue;; esac
+    n=$((16#$id))
+    if { [ "$n" -ge $((16#13C0)) ] && [ "$n" -le $((16#143F)) ]; } || { [ "$n" -ge $((16#17C0)) ] && [ "$n" -le $((16#17FF)) ]; }; then
+      echo gm200 gm204 gm206
+    elif [ "$n" -ge $((16#15F0)) ] && [ "$n" -le $((16#1D7F)) ]; then echo gp100 gp102 gp104 gp106 gp107 gp108
+    elif [ "$n" -ge $((16#1D80)) ] && [ "$n" -le $((16#1DFF)) ]; then echo gv100     # GV100 ids run to 1DF6 (1DC1, 1DF0-1DF6 too)
+    fi
+  done | tr ' ' '\n' | sort -u | tr '\n' ' '
+}
+# nvlegacy_fw <staging firmware dir> <list>: NVIDIA's signed firmware for those cards, fetched on this Mac from the pinned
+# linux-firmware commit and checked file by file against the list. NVIDIA's licence allows redistribution only for open
+# source operating systems, so NullMoth never hosts these files and they never go through mirror_fw. Kepler and
+# Maxwell 1 need none, so they fetch nothing. Files that do not all arrive and match are removed: that card stays
+# display-only, and nothing else in the setup depends on it.
+nvlegacy_fw() {
+  local ft=$1 list=$2 chips commit sel n
+  chips=$(nvlegacy_chips); [ -n "${chips// /}" ] || return 0
+  [ -f "$list" ] || { note "the NVIDIA firmware list is missing from this package: the GTX 900/1000 card stays display-only"; return 0; }
+  commit=$(awk 'NR==2' "$list" | grep -oE 'raw/[0-9a-f]{40}' | cut -d/ -f2)
+  [ -n "$commit" ] || { note "the NVIDIA firmware list names no commit: the GTX 900/1000 card stays display-only"; return 0; }
+  sel="$ft/.nvlegacy.list"
+  grep -v '^#' "$list" | awk -v chips=" $chips " '{split($2, a, "/"); if ($2 ~ /^LICENSES\// || (a[1] == "nvidia" && index(chips, " " a[2] " "))) print $1 "  " $2}' > "$sel"
+  n=$(wc -l < "$sel" | tr -d ' ')
+  while read -r _ p; do
+    case "$p" in *..*|/*) continue;; esac
+    [ -f "$ft/$p" ] && continue
+    mkdir -p "$(dirname "$ft/$p")" &&
+      { curl -fsL --connect-timeout 15 --max-time 120 --retry 3 --retry-delay 2 -o "$ft/$p" "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$commit/$p" ||
+        curl -fsL --connect-timeout 15 --max-time 120 --retry 3 --retry-delay 2 -o "$ft/$p" "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/$p?id=$commit"; }
+  done < "$sel"
+  if (cd "$ft" && shasum -a 256 --strict -c --quiet < "$sel") >/dev/null 2>&1; then
+    ok "NVIDIA signed firmware for ${chips% }: $n files checked (NVIDIA's own files from linux-firmware ${commit:0:12}, licence LICENSES/LICENCE.nvidia, downloaded on this Mac)"
+  else
+    awk '{print $2}' "$sel" | while read -r p; do case "$p" in LICENSES/*) ;; *) rm -f "$ft/$p";; esac; done
+    note "the NVIDIA firmware for ${chips% } did not all arrive or match its checksum: that card stays display-only"
+  fi
+  rm -f "$sel"
+}
+# boot-args for the next start. Some Macs on macOS 26 refuse every nvram(8) write ("Error creating CFTypeRef for value
+# IONVRAM-SYNCNOW-PROPERTY", #590): the app then said "updated" and nothing changed after a restart, because OpenCore
+# only puts its config's boot-args into NVRAM when NVRAM.Delete lists boot-args. When the write is refused, the value
+# (merged with the config's own) goes into the OpenCore config and boot-args joins NVRAM.Delete, so OpenCore sets it at
+# the next start. Returns non-zero only when neither took.
+nvram_boot_args() {
+  local v=$1 a merged dlist
+  if [ -n "$v" ]; then nvram boot-args="$v" 2>/dev/null && return 0; else nvram -d boot-args 2>/dev/null && return 0; fi
+  [ -n "${C:-}" ] && [ -f "$C" ] || return 1
+  merged=" $(get NVRAM.Add.$B.boot-args) "
+  for a in $v; do case "$merged" in *" $a "*) ;; *) merged="$merged$a ";; esac; done
+  merged=$(echo $merged)
+  if has NVRAM.Add.$B.boot-args; then plutil -replace NVRAM.Add.$B.boot-args -string "$merged" "$C"
+  else plutil -insert NVRAM.Add.$B.boot-args -string "$merged" "$C"; fi || return 1
+  dlist=$(plutil -extract NVRAM.Delete.$B json -o - "$C" 2>/dev/null)
+  case "$dlist" in *'"boot-args"'*) ;;
+    "") has NVRAM.Delete || plutil -insert NVRAM.Delete -dictionary "$C" || return 1
+        plutil -insert NVRAM.Delete.$B -array "$C" 2>/dev/null; plutil -insert NVRAM.Delete.$B.0 -string boot-args "$C" || return 1;;
+    *) plutil -insert NVRAM.Delete.$B.0 -string boot-args "$C" || return 1;;
+  esac
+  plutil -lint "$C" >/dev/null || return 1
+  note "NVRAM refused the write; boot-args are in the OpenCore config now and OpenCore sets them at the next start"
+  return 0
+}
 mnt() { diskutil info "$1" 2>/dev/null | awk -F': *' '/Mount Point/{print $2}'; }
 ro_why() {      # $1 = a file; explains a failed write when macOS mounted its partition read-only
   # A 1.14.7 setup log showed "cp: ... Read-only file system", and the stop said only "could not back up". macOS mounts a
@@ -169,15 +290,85 @@ owned_amfi_from_prior_record() (
   local record=$1 expected_uuid=$2 expected_path=$3 expected_ocrel=$4 expected_sha=$5 expected_args=$6 a
   [ -n "$expected_uuid" ] && [ -f "$record" ] || exit 0
   EFI_UUID=""; CONFIG_PATH=""; OCREL=""; CONFIG_SHA_AFTER=""; ADDED_ARGS=""
+  # shellcheck disable=SC1090 # the file is chosen at run time and checked before it is sourced
   . "$record" >/dev/null 2>&1 || exit 0
   [ "$EFI_UUID" = "$expected_uuid" ] && [ "$CONFIG_PATH" = "$expected_path" ] &&
     [ "$OCREL" = "$expected_ocrel" ] && [ "$CONFIG_SHA_AFTER" = "$expected_sha" ] || exit 0
   for a in $ADDED_ARGS; do
-    case "$a" in amfi=0x80|amfi_get_out_of_my_way=0x1|gfxrst=4)
+    case "$a" in amfi=0x80|amfi_get_out_of_my_way=0x1|ipc_control_port_options=0|gfxrst=4)
       case " $expected_args " in *" $a "*) printf '%s\n' "$a";; esac;;
     esac
   done
 )
+# Code signing (AMFI) on or off for the NVIDIA driver.
+# Up to 3.2 the setup switched macOS's code-signing checks off for the whole Mac (the three boot arguments below), because
+# WindowServer may load only Apple's code. From 3.3 the driver package carries NMTrust.kext (OpenCore, after Lilu), which
+# lets macOS load the driver's own files and nothing else. It goes in in two steps, so no Mac's first start depends on it:
+#   1. installing or updating the driver places NMTrust and changes no setting: that start runs exactly as 3.2 did, and
+#      NMTrust reports through sysctl whether it found the kernel's checks and the installer's file list on this Mac;
+#   2. "--code-signing on", offered by the app only once this Mac's own running system shows that proof, takes the three
+#      arguments out again (only the ones this driver's install record owns) and records them in $CSREC; "off" puts them back.
+# SIP stays as the driver sets it: installing writes /Library/GPUBundles and /Library/KernelCollections, which SIP's
+# filesystem protection reserves (rootless.conf: KernelExtensionManagement), and the uninstaller refuses to run under it.
+AMFI_ARGS="amfi_get_out_of_my_way=0x1 amfi=0x80 ipc_control_port_options=0"
+CSREC=$ST/codesign
+nmtrust_n() { local v; v=$(sysctl -n "debug.nmtrust_$1" 2>/dev/null); case "$v" in ''|*[!0-9]*) echo 0;; *) echo "$v";; esac; }
+# NMTrust is in place in the running kernel and has the installer's list
+nmtrust_running() { [ "$(nmtrust_n routed)" = 2 ] && [ "$(nmtrust_n hashes)" -ge 1 ]; }
+# ... and has already let the driver's files through on this start (the proof asked for before switching)
+nmtrust_proven() { nmtrust_running && [ "$(nmtrust_n allowed)" -ge 1 ]; }
+# $1 = add|del, the rest = boot arguments: the OpenCore config and the running NVRAM copy
+cs_set_args() {
+  local mode=$1 a t keep new="" nv=""; shift
+  for a in $(get NVRAM.Add.$B.boot-args); do keep=1
+    [ "$mode" = del ] && for t in "$@"; do [ "$a" = "$t" ] && keep=0; done
+    [ $keep = 1 ] && new="$new $a"; done
+  [ "$mode" = add ] && for t in "$@"; do case " $new " in *" $t "*) ;; *) new="$new $t";; esac; done
+  new=${new# }
+  if has NVRAM.Add.$B.boot-args; then plutil -replace NVRAM.Add.$B.boot-args -string "$new" "$C" || return 1
+  else plutil -insert NVRAM.Add.$B.boot-args -string "$new" "$C" || return 1; fi
+  for a in $(nvram boot-args 2>/dev/null | cut -f2-); do keep=1
+    [ "$mode" = del ] && for t in "$@"; do [ "$a" = "$t" ] && keep=0; done
+    [ $keep = 1 ] && nv="$nv $a"; done
+  [ "$mode" = add ] && for t in "$@"; do case " $nv " in *" $t "*) ;; *) nv="$nv $t";; esac; done
+  nvram_boot_args "${nv# }" || note "the running boot-args could not be written; the OpenCore config has the change"
+  return 0
+}
+# $1 = add|del, the rest = boot arguments: which arguments the install record says this driver added (removal takes those out)
+cs_state_args() {
+  local mode=$1 cur a t keep new=""; shift
+  [ -f "$STATE" ] || return 0
+  cur=$( . "$STATE" >/dev/null 2>&1; echo "${ADDED_ARGS:-}")
+  for a in $cur; do keep=1
+    [ "$mode" = del ] && for t in "$@"; do [ "$a" = "$t" ] && keep=0; done
+    [ $keep = 1 ] && new="$new $a"; done
+  [ "$mode" = add ] && for t in "$@"; do case " $new " in *" $t "*) ;; *) new="$new $t";; esac; done
+  { grep -v '^ADDED_ARGS=' "$STATE"; printf '%s=%q\n' ADDED_ARGS "${new# }"; } > "$STATE.tmp" && chmod 600 "$STATE.tmp" && mv "$STATE.tmp" "$STATE"
+}
+# Code signing off again: the recorded arguments go back (config, NVRAM and the install record). $1 = why, for the log.
+# Does nothing when code signing was not switched on by this setup.
+codesign_leave() {
+  local args="" uargs="" l
+  [ -f "$CSREC" ] || return 0
+  [ -n "${C:-}" ] && [ -f "$C" ] || { note "code signing stays on: this Mac's OpenCore config was not found"; return 1; }
+  while IFS= read -r l; do case "$l" in       # only these exact lines are read, never evaluated
+    ARG=amfi_get_out_of_my_way=0x1|ARG=amfi=0x80|ARG=ipc_control_port_options=0) args="$args ${l#ARG=}";;
+    USERARG=amfi_get_out_of_my_way=0x1|USERARG=amfi=0x80|USERARG=ipc_control_port_options=0) uargs="$uargs ${l#USERARG=}";; esac; done < "$CSREC"
+  if [ -n "$args$uargs" ]; then
+    cs_set_args add $args $uargs || { note "the code-signing boot arguments could not be put back"; return 1; }
+    [ -z "$args" ] || cs_state_args add $args      # the ones this driver's install added are its own again
+    echo "CHANGE boot-args: add$args$uargs ($1)"
+  fi
+  if grep -qx 'AMFIPASS=off' "$CSREC"; then       # the arguments alone do not let the driver load: AMFIPass goes back on
+    local j=0 p
+    while p=$(get Kernel.Add.$j.BundlePath); do
+      if [ "$p" = AMFIPass.kext ] && [ "$(get Kernel.Add.$j.Enabled)" != true ]; then
+        plutil -replace Kernel.Add.$j.Enabled -bool true "$C" || { note "AMFIPass.kext could not be switched on again"; return 1; }
+        echo "CHANGE Kernel -> Add: turn AMFIPass.kext on ($1)"
+      fi; j=$((j+1)); done
+  fi
+  rm -f "$CSREC"
+}
 booted_mount() { # true when $1 is the mount point of the partition OpenCore's boot-path variable names
   # The answer is worked out once: booted_part asks diskutil about every partition.
   if [ -z "${BOOTED_PART_KNOWN:-}" ]; then BOOTED_PART_CACHE=$(booted_part 2>/dev/null) || BOOTED_PART_CACHE=""; BOOTED_PART_KNOWN=1; fi
@@ -186,10 +377,12 @@ booted_mount() { # true when $1 is the mount point of the partition OpenCore's b
 }
 ocrel_in() {    # $1 = mount point; prints where OpenCore lives on it (EFI/OC, or EFI/BOOT when OpenCore.efi is BOOTx64.efi)
   # A config made for another Mac model (a rescue stick, another machine's EFI) is never this Mac's: OpenCore sets the
-  # model macOS reports from PlatformInfo, so the config that started this Mac names hw.model. (Measured 10-07: the boot-path
+  # model macOS reports from PlatformInfo, so the config that started this Mac names hw.model. (Measured: the boot-path
   # variable was absent and a Mac Pro rescue config on a second stick was edited instead of the 1401 stick's.)
-  local d m; m=$(sysctl -n hw.model 2>/dev/null)
-  for d in EFI/OC EFI/BOOT; do
+  # OpenCore can live in another folder (a MacPro7,1 setup log, 2.5.3: boot-path \EFI\macos\OC\OpenCore.efi stopped as
+  # "no OpenCore config"); the folder OpenCore says it started from is looked at first.
+  local d m bo; m=$(sysctl -n hw.model 2>/dev/null); bo=$(boot_ocrel)
+  for d in ${bo:+"$bo"} EFI/OC EFI/BOOT; do
     [ -f "$1/$d/config.plist" ] || continue
     [ "$d" = EFI/BOOT ] && [ ! -d "$1/$d/Kexts" ] && continue
     local c="$1/$d/config.plist" cm="" k
@@ -218,7 +411,7 @@ kurl() { case $1 in
   AMFIPass.kext) echo "https://github.com/dortania/OpenCore-Legacy-Patcher/raw/main/payloads/Kexts/Acidanthera/AMFIPass-v1.4.1-RELEASE.zip 07b266145906db41f4b13a7938fbb173ea28888cc1fa65f84417f8820adc961e";;
   USBToolBox.kext) echo "https://github.com/USBToolBox/kext/releases/download/1.2.0/USBToolBox-1.2.0-RELEASE.zip c315a3a5acfd496dd97d0d19b4fbd1d487103d2fd541c5651583d4c9cebcfe07";;
   RestrictEvents.kext) echo "https://github.com/dortania/build-repo/releases/download/RestrictEvents-9265e78/RestrictEvents-1.1.7-RELEASE.zip e5a8c15adeba9251be2709899214fe7fd847f6d38fca6c09adb65e9b2af64f0a";;
-  WhateverXe.kext) echo "https://github.com/b00t0x/WhateverXe/releases/download/0.6.1/WhateverXe-0.6.1-RELEASE.zip 46c8cd684461db7f84a971e7479770c423f73d52d45addfb48242176b9eb04fc";;
+  WhateverXe.kext) echo "https://github.com/b00t0x/WhateverXe/releases/download/0.8.7/WhateverXe-0.8.7-RELEASE.zip 0d4de812b16fd5cce661383a40db1c064d31fcd612858a04536bd29d9d3773b9";;
 esac; }
 # Downloads $1 into $KT/$1.x (checked against its SHA-256) before anything is changed; stops on any failure. $2 = where it goes.
 fetch_kext() {
@@ -234,6 +427,22 @@ fetch_kext() {
   [ "$(shasum -a 256 "$KT/$k.zip" | awk '{print $1}')" = "$s" ] || stop "$k download did not match its SHA-256; nothing was changed. Try again"
   ditto -x -k "$KT/$k.zip" "$KT/$k.x" && [ -f "$KT/$k.x/$k/Contents/Info.plist" ] || stop "$k download could not be unpacked; nothing was changed"
 }
+boot_ocrel() {  # the folder OpenCore started from, read from its boot-path (EFI/macos/OC); nothing when absent or not under EFI/
+  local bp p
+  bp=$(nvram 4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:boot-path 2>/dev/null | cut -f2-)
+  case "$bp" in *\)*) ;; *) return 0;; esac
+  p=${bp##*\)}; p=${p%%\%*}; p=$(printf '%s' "$p" | tr '\\' '/')
+  while [ "${p#/}" != "$p" ]; do p=${p#/}; done
+  case "$p" in */*) p=${p%/*};; *) return 0;; esac
+  case "/$p/" in /EFI/*/) ;; *) return 0;; esac
+  case "/$p/" in */../*|*/./*|*//*) return 0;; esac
+  printf '%s\n' "$p"; }
+not_oc_model() { # true when this start's model is not a Mac model: OpenCore sets one from the config whenever it starts macOS
+  # Measured (2.7.2, model 82JQ): both configs set MacBookPro16,2 with UpdateSMBIOS on and the boot path exposed,
+  # yet macOS reported the PC's own model and OpenCore left no boot path, so this start did not go through OpenCore.
+  local m bp; m=$(sysctl -n hw.model 2>/dev/null)
+  bp=$(nvram 4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:boot-path 2>/dev/null | cut -f2-)
+  [ -n "$m" ] && [ -z "$bp" ] && ! printf '%s' "$m" | grep -qE '^[A-Za-z]+[0-9]+,[0-9]+$'; }
 booted_part() { # the partition OpenCore started this Mac from, read from OpenCore's boot-path variable
   local bp u d
   bp=$(nvram 4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:boot-path 2>/dev/null | cut -f2-)
@@ -268,7 +477,10 @@ picker_edits() {  # $1 = config.plist. Prints one "key|type|value" edit per sett
   # false by hand (chat: "Make HideAuxiliary false", "god knows why hideauxilary is set to true"). The Remove and
   # start-once entries are forced non-auxiliary below so they show regardless, but turning the hiding off is the setting
   # people actually reach for, and it also unhides Reset NVRAM and Recovery for the same user who is already stuck.
-  [ "$(plutil -extract Misc.Boot.HideAuxiliary raw -o - "$c" 2>/dev/null)" = true ] && echo "Misc.Boot.HideAuxiliary|-bool|false"
+  # An update does not undo it again (#371): once this Mac's record says an earlier run already stopped the hiding
+  # (KEEP_USER_HIDEAUX=1), HideAuxiliary=true means the user hid the entries on purpose since. The Remove entry is
+  # non-auxiliary below, so it stays reachable.
+  [ "${KEEP_USER_HIDEAUX:-0}" = 1 ] || { [ "$(plutil -extract Misc.Boot.HideAuxiliary raw -o - "$c" 2>/dev/null)" = true ] && echo "Misc.Boot.HideAuxiliary|-bool|false"; }
   # Both NullMoth tool entries must be shown (Auxiliary false) and readable (TextMode true) whatever an earlier install or
   # a 1401 base config set. An entry left Auxiliary true is hidden under HideAuxiliary even when its file is present.
   while p=$(plutil -extract Misc.Tools.$i.Path raw -o - "$c" 2>/dev/null); do
@@ -299,7 +511,8 @@ on_usb() {      # true when the partition is on an external or removable disk (a
 if [ -n "${V3REFRESH:-}" ]; then
   d=$(booted_part) || d=$(boot_esp)
   if [ -n "$d" ] && mount_efi "$d" && [ "$(ocrel_in "$MOUNT_POINT")" = EFI/OC ]; then
-    /bin/bash "$GGS" refresh --root "$MOUNT_POINT" --kit "$GGKIT" --confirm $([ -z "${GGCARDMODEL:-}" ] && echo --kit-model); v3rc=$?
+    # shellcheck disable=SC2046 # word splitting is wanted here: the value is a list of plain words
+    /bin/bash "$GGS" refresh --root "$MOUNT_POINT" --kit "$GGKIT" --confirm $([ -n "${GGKITMODEL:-}" ] && echo --kit-model); v3rc=$?
   else
     echo "NOTE the partition this Mac starts from was not found from macOS 27, so its startup files were not renewed. To renew them, start macOS 26 and run the update there"
     echo "RESULT ok"; v3rc=0
@@ -356,8 +569,19 @@ strip_native_args() {
   local a nv=""
   for a in $(nvram boot-args 2>/dev/null | cut -f2-); do case " $1 " in *" $a "*) ;; *) nv="$nv $a";; esac; done
   if [ -n "${nv# }" ]; then nvram boot-args="${nv# }"; else nvram -d boot-args; fi; }
+# Removal on an OpenCore Mac: the live NVRAM boot-args still hold what the driver needed, and -nvoff when the boot picker's
+# tool started this removal. OpenCore only rewrites them when its config lists boot-args under NVRAM Delete, and a config
+# restored from the install backup may not, so the driver's own arguments come out of NVRAM here too. The same set the
+# config edit strips; AMFI and anything else the user set stay. Never fatal: OpenCore rewrites the value when it can.
+strip_driver_nvram_args() {
+  local a nv="" cur; cur=$(nvram boot-args 2>/dev/null | cut -f2-)
+  [ -n "$cur" ] || return 0
+  for a in $cur; do case "$a" in nvfb=*|nvaccel=*|nvfbheads=*|-nvkmsnosmooth|-nvoff|nmhybrid=*) ;; *) nv="$nv $a";; esac; done
+  [ "${nv# }" != "$cur" ] || return 0
+  if [ -n "${nv# }" ]; then nvram boot-args="${nv# }"; else nvram -d boot-args; fi
+}
 
-# Every log query has its own time cap. Measured 10-12 on a 15.8.1 machine: three "--last 3d" queries took 85 s, 120 s
+# Every log query has its own time cap. Measured on a 15.8.1 machine: three "--last 3d" queries took 85 s, 120 s
 # and over 230 s, so the 180 s collection limit killed the job before the kernel log was written (36 of 94 reports since
 # 1.14.0 arrived without it). A capped query keeps what it printed and says that it was cut.
 # The whole collection also has a deadline (COLLECT_DEADLINE, epoch seconds), set below the watcher's 360 s kill: a
@@ -375,6 +599,9 @@ lshow() {  # <seconds> <log show arguments...>
   kill "$w" 2>/dev/null; wait "$w" 2>/dev/null
   return $rc
 }
+# True when less than 5 s of the collection's budget is left: a slow query then says it was not read, instead of
+# printing an empty result that reads as a clean machine.
+budget_gone() { [ -n "${COLLECT_DEADLINE:-}" ] && [ $(( COLLECT_DEADLINE - $(date +%s) )) -lt 5 ]; }
 # The same cap for any other command that can stall on a broken graphics stack (system_profiler, ioreg, kmutil): a
 # collection that waits on one of them past the watcher's limit loses every file after it.
 bounded() {  # <seconds> <command...>
@@ -395,7 +622,31 @@ bounded() {  # <seconds> <command...>
 headtail() { awk -v h="$1" -v t="$2" 'NR <= h { print; next } { r[NR % t] = $0 }
   END { if (NR > h) { s = (NR - t > h) ? NR - t + 1 : h + 1; if (s > h + 1) printf "... %d lines left out ...\n", s - h - 1
         for (i = s; i <= NR; i++) print r[i % t] } }'; }
+# A line that repeats thousands of times (one per frame: "nvScanoutInfo 85%", 1401 #16) filled the whole upload and the
+# lines around it were gone. Lines are compared with their numbers removed; a pattern seen more than 300 times keeps its
+# first 30 and last 30 lines, and one marker says how many were left out. Every other line passes in order.
+squash_repeats() { awk '{ l[NR] = $0; k = $0; gsub(/[0-9]+(\.[0-9]+)?|0x[0-9a-fA-F]+/, "#", k); key[NR] = k; n[k]++ }
+  END { for (i = 1; i <= NR; i++) { k = key[i]; seen[k]++
+          if (n[k] <= 300 || seen[k] <= 30 || seen[k] > n[k] - 30) print l[i]
+          else if (seen[k] == 31) printf "... %d similar lines left out: %s\n", n[k] - 60, substr(l[i], 1, 100) } }'; }
 # Copy newest files without splitting volume or file names at whitespace.
+# Copies one diagnostic file to stdout only when the path is a plain file: not a symbolic link, not a second hard link,
+# and the file that was opened is the one at that path. Send logs runs as root, and the crash-report folders it reads
+# (/Library/Logs/DiagnosticReports is group-writable by _analyticsusers, every user's own ~/Library/Logs/DiagnosticReports)
+# take files from accounts that are not root: a link named WindowServer-x.ips pointing at a root-only file was copied by
+# root, made readable to everyone (chmod a+rX below) and uploaded. The file is opened once and compared with what the path
+# names after the open, so a link swapped in between is refused too. An optional second argument keeps only that many
+# leading bytes. The refusal note goes to stderr: stdout is the copy.
+copy_plain() {
+  local f=$1 limit=${2:-} a b r
+  exec 7< "$f" || return 1
+  a=$(/usr/bin/stat -L -f '%i:%z:%m' /dev/fd/7 2>/dev/null); b=$(/usr/bin/stat -f '%i:%z:%m:%l:%HT' "$f" 2>/dev/null)
+  if [ -n "$a" ] && [ "$a:1:Regular File" = "$b" ]; then
+    if [ -n "$limit" ]; then /usr/bin/head -c "$limit" <&7; else /bin/cat <&7; fi; r=$?
+  else note "not collected (a link, a second hard link, or changed while read): $f" >&2; r=1; fi
+  exec 7<&-
+  return $r
+}
 collect_recent_logs() {
   local prefix=$1 limit=$2 f i; shift 2
   local recent=()
@@ -408,8 +659,8 @@ collect_recent_logs() {
     recent=("${recent[@]:0:$limit}")
   done
   for f in "${recent[@]}"; do
-    if cp "$f" "$COLLECT/$prefix-$(basename "$f")"; then n=$((n+1))
-    else note "could not copy diagnostic log: $f"; collection_errors=$((collection_errors+1)); fi
+    if copy_plain "$f" > "$COLLECT/$prefix-$(basename "$f")"; then n=$((n+1))
+    else rm -f "$COLLECT/$prefix-$(basename "$f")"; note "could not copy diagnostic log: $f"; collection_errors=$((collection_errors+1)); fi
   done
 }
 
@@ -428,7 +679,8 @@ m27_flags() { ls -lO "$1" 2>/dev/null | awk '{print $5}'; }   # the file flags c
 m27_tail() {  # <label> <path> <bytes>: the end of one log, or why it is not there
   local f="$M27_ROOT$2"
   echo "== $1 ($2)"
-  if [ ! -e "$f" ]; then echo "(not present: nothing on this Mac has written it)"
+  if [ -L "$f" ]; then echo "(a link, not a log: not read)"   # some of these names are in folders any account can write
+  elif [ ! -e "$f" ]; then echo "(not present: nothing on this Mac has written it)"
   elif [ ! -r "$f" ]; then echo "(not readable by this user: Send logs, which asks for the administrator password, reads it)"
   elif [ ! -s "$f" ]; then echo "(empty)"
   else tail -c "$3" "$f" 2>&1 || echo "(read failed)"; fi
@@ -450,12 +702,33 @@ m27_reports() {  # <folder>
   echo "== interpreter stop records ($1)"
   if [ ! -d "$d" ]; then echo "(not present: no hosted program has stopped, or this interpreter build writes none)"; echo; return 0; fi
   # read line by line: a program's name can hold a space ("Setup Assistant.log")
+  # shellcheck disable=SC2010 # these names are our own fixed file names, never user input
   ls -t "$d" 2>/dev/null | grep '\.log$' | head -n 40 | while IFS= read -r f; do
     [ -f "$d/$f" ] && [ ! -L "$d/$f" ] || continue
     echo "-- $f"; head -c 4096 "$d/$f" 2>/dev/null | grep -a -E '^(FATAL: |a2x-stop:)' | cut -c1-400
   done
+  # shellcheck disable=SC2010 # these names are our own fixed file names, never user input
   n=$(ls "$d" 2>/dev/null | grep -c '\.log$')
   echo "macos27: interpreter stop records $n"
+  echo
+}
+# Where a hung translated program was, when it never crashed: the interpreter writes the guest stack to
+# /var/tmp/a2x-reports/stack-<program>.<uid>.<pid>.log on SIGUSR2 (`killall -USR2 Dock`), in the stop records' own
+# folder: shared but sticky, so no other account can leave a file there for a privileged reader to pick up. A sample
+# of such a program names only the
+# interpreter's own dispatch address, so this is the only record of the guest side of a freeze.
+m27_hangs() {
+  local f n=0
+  echo "== interpreter guest stacks from hung programs"
+  for f in "$M27_ROOT"/var/tmp/a2x-reports/stack-*.log; do
+    [ -f "$f" ] || continue
+    n=$((n + 1)); [ "$n" -le 12 ] || continue
+    # copy_plain opens the file first and reads only through that descriptor, and only when it is a plain file with
+    # no second link: a name in a shared folder is otherwise a hard link someone else left for a root reader. Only
+    # the dump's own lines are kept, so nothing a guest wrote can reach the report as it stands.
+    echo "-- ${f##*/}"; copy_plain "$f" 4096 2>/dev/null | grep -a '^\[stack\] ' | cut -c1-400
+  done
+  [ "$n" != 0 ] || echo "(none: no program was asked for its stack with kill -USR2)"
   echo
 }
 m27_state() {
@@ -513,7 +786,7 @@ m27_state() {
   fi
   printf '%s\n' "$out" | grep -iE 'nullmoth|a2x|lilu|virtualsmc|smc|whatevergreen|restrictevents|itlwm|airport|bluetooth|bluetool|btfirmware|brcm|rtl' | cut -c1-220 | head -n 60
   for k in NVRM NVRMFB NVAccel NVRMAGDC NMXAudio; do
-    printf '%s\n' "$out" | grep -q "com\.nullmoth\.$k[[:space:]]" || echo "macos27: kext not loaded com.nullmoth.$k"
+    printf '%s\n' "$out" | grep -q "com\.nullmoth\.${k}[[:space:]]" || echo "macos27: kext not loaded com.nullmoth.$k"
   done
   n=$(printf '%s\n' "$out" | grep -ic 'a2x')
   echo "macos27: a2x kexts loaded $n"
@@ -529,12 +802,14 @@ m27_state() {
     bounded 60 shasum -a 256 "$f" 2>&1 | awk '{print "aux collection sha256 " $1}'
   else echo "macos27: aux collection MISSING (NVRMFB, NVAccel, NVRMAGDC and NMXAudio cannot load without it)"; fi
   echo "-- driver bundles in /Library/Extensions"
+  # shellcheck disable=SC2010 # these names are our own fixed file names, never user input
   ls -la "$M27_ROOT/Library/Extensions" 2>&1 | grep -E 'NVRM|NVAccel|NMX|a2x|total' | head -n 20
 
   echo; echo "== dyld shared caches (Intel programs need an x86_64 cache)"
   for d in /System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld /System/Volumes/Preboot/Cryptexes/Rosetta/System/Library/dyld /System/Library/dyld; do
     D="$M27_ROOT$d"; echo "-- $d"
     if [ ! -d "$D" ]; then echo "(not present)"; continue; fi
+    # shellcheck disable=SC2010 # these names are our own fixed file names, never user input
     ls -la "$D" 2>&1 | grep -E 'x86_64|->' | head -n 40
     for l in "$D"/*; do
       [ -L "$l" ] || continue
@@ -623,11 +898,38 @@ m27_bringup_logs() {
   m27_tail "redirect keep-alive" /var/log/a2x-keepalive.log 20000
   m27_tail "driver boot log" /var/log/nvrm-boot.log 60000
   m27_tail "driver installer log" /Library/NullMoth/golden-gate/driver/install.log 6000
+  m27_tail "Apple-driver link refusal (kmutil output)" /Library/NullMoth/golden-gate/apple-kmutil-failure.log 24000
+  m27_tail "this Mac's hardware facts" /Library/NullMoth/golden-gate/apple-hardware-facts.log 30000
   m27_reports /var/tmp/a2x-reports
+  m27_hangs
   # the bring-up lines from the kernel's own buffer (root only); the unified-log queries above keep the rest
   echo "== kernel buffer: display bring-up lines"
   if [ "$(id -u)" != 0 ]; then echo "(not readable by this user: Send logs, which asks for the administrator password, reads it)"
-  else bounded 20 dmesg 2>&1 | grep -E 'auto-go|go\([0-9]\)|rm_init_adapter|nv_get_firmware|vnode_open failed|NVAccel: headless|NVRMDisplay|0xdc0080|NVRM.*(fail|error)|stopped after' | tail -n 200; fi
+  else bounded 20 dmesg 2>&1 | grep -E 'auto-go|go\([0-9]\)|rm_init_adapter|nv_get_firmware|vnode_open failed|NVAccel: headless|NVRMDisplay|0xdc0080|NVRM.*(fail|error)|stopped after|interrupts taken during adapter start|arming source 0|no source reports MSI|PCI message controller|IOKit is not quiet|ACPI:   stuck ' | tail -n 200; fi
+}
+# Kernel page-in failures with errno 94 (field: apfs_pagein "... ino N/N ... error 94 (process)" and decmpfs "Verification
+# failed with error 94"): the log names an inode, not a file. This names the files, so a report says which ones are damaged.
+# <file of kernel log lines>; at most 3 distinct inodes, each searched on the system volume for at most 25 s.
+err94_files() {
+  local lines=$1 ino n=0
+  echo "== files named by 'error 94' page-in failures"
+  grep -c 'error 94' "$lines" 2>/dev/null | sed 's/^/error 94 lines: /'
+  grep -o 'decmpfs_pagein_compressed: .*Verification failed with error 94' "$lines" 2>/dev/null | wc -l | sed 's/^ *//; s/^/compressed-file verification failures: /'
+  grep -o 'ino [0-9]*/[0-9]* .*error 94 ([A-Za-z0-9_.-]*)' "$lines" 2>/dev/null | awk '{split($2,a,"/"); p=$NF; gsub(/[()]/,"",p); print a[1], p}' | sort -u -k1,1 | head -3 | while read -r ino proc; do
+    echo "ino $ino (read by $proc):"
+    bounded 25 find -x / -inum "$ino" -print 2>/dev/null | head -3
+  done
+}
+# Sleep and wake record (field: "PMRD: Sleep failure code 0x... 0x..." kernel lines on 3 machines, each with a different
+# code, and nothing in the uploads said what woke or held the machine). The power log names every sleep, wake, its reason,
+# the failure code and what held it awake; the last 80 lines plus the assertions are enough to read one cycle.
+sleep_wake_record() {
+  echo "== power log: sleeps, wakes, reasons and failures (last 80 lines)"
+  bounded 30 pmset -g log 2>&1 | grep -E ' Sleep  | Wake  | DarkWake  |Failure|Wake Requests|Wake reason|Sleep failure' | tail -n 80
+  echo; echo "== what is holding the Mac awake"
+  bounded 15 pmset -g assertions 2>&1 | head -n 40
+  echo; echo "== sleep settings"
+  bounded 10 pmset -g 2>&1 | head -n 40
 }
 # --- end macOS 27 sources ---
 
@@ -639,7 +941,36 @@ m27_bringup_logs() {
 # while it is mounted beside this macOS. Nothing is mounted or changed.
 # Privacy: a serial number is cut to its last 4 characters, a path under /Users loses the user's name, and of crash
 # reports only the file name and the interpreter's own lines are taken.
-gg_private() { sed -E 's#/Users/[^/[:space:]"]+#~#g'; }
+# /Users/<name> paths become ~; and the short and full names of macOS 27's accounts (GG_NAMES_LIST, one per line, read
+# as root from that volume's own directory store by gg_m27_names) become "user". The app's redaction cannot read that
+# store, so a full name on the macOS 27 volume would otherwise leave in its kernel log, errors and crash reports. The
+# names stay in this process's environment, never in a file. A name is replaced only as a whole word, like the app's
+# redaction: an account called "tim" must not turn "timeout" into "usereout".
+gg_private() {
+  if [ -n "${GG_NAMES_LIST:-}" ]; then
+    sed -E 's#/Users/[^/[:space:]"]+#~#g' | awk 'function w(c) { return c ~ /[A-Za-z0-9_-]/ }
+      BEGIN { n = split(ENVIRON["GG_NAMES_LIST"], L, "\n"); for (i = 1; i <= n; i++) if (length(L[i]) > 2) { N[++k] = L[i]; LN[k] = tolower(L[i]) } }
+      { for (i = 1; i <= k; i++) { s = $0; o = ""; pc = ""
+          while ((j = index(tolower(s), LN[i])) > 0) {   # any letter case: "JANE" is the name too
+            b = (j > 1) ? substr(s, j - 1, 1) : pc; a = substr(s, j + length(N[i]), 1)
+            if (!w(b) && !w(a)) o = o substr(s, 1, j - 1) "user"; else o = o substr(s, 1, j - 1 + length(N[i]))
+            pc = substr(N[i], length(N[i]), 1); s = substr(s, j + length(N[i])) }
+          $0 = o s }
+        print }'
+  else sed -E 's#/Users/[^/[:space:]"]+#~#g'; fi
+}
+gg_m27_names() {  # <macOS 27 data volume root> -> one name per line: each local account's short and full name
+  local p n
+  for p in "$1"/private/var/db/dslocal/nodes/Default/users/*.plist; do
+    [ -f "$p" ] && [ ! -L "$p" ] || continue
+    n=${p##*/}; n=${n%.plist}
+    case "$n" in _*|root|daemon|nobody|Guest) continue;; esac
+    printf '%s\n' "$n"
+    # the full name and each part of it: a first or last name alone identifies the person too
+    r=$(plutil -extract realname.0 raw -o - "$p" 2>/dev/null) && [ -n "$r" ] && { printf '%s\n' "$r"; printf '%s\n' "$r" | tr -cs '[:alpha:]' '\n'; }
+  done | awk 'length($0) > 2 && tolower($0) !~ /^(user|users|admin|administrator|guest|mac|macos|apple|home|test|system|default|shared|root)$/' \
+    | sort -u | awk '{ print length($0) "\t" $0 }' | sort -rn | cut -f2-   # longest first: the whole name before its parts
+}
 gg_kit() {  # <root of this macOS>
   local k="$1/Library/NullMoth/v3-kit" v
   echo "== v3 kit"
@@ -738,11 +1069,14 @@ gg_other_volume() {  # <root of this macOS>: what a macOS 27 that is not running
   pv=$(gg_read "$sys" System/Library/CoreServices/SystemVersion.plist 65536 head | plutil -extract ProductVersion raw -o - - 2>/dev/null)
   case "$pv" in 27.*) ;; *) echo "goldengate: the recorded volume does not hold macOS 27 (it says '${pv:-nothing}'); nothing of it was read"; echo; return 0;; esac
   echo "goldengate: first-start logs read from the macOS 27 volume ($pv)"
+  # shellcheck disable=SC2010 # these names are our own fixed file names, never user input
   if [ ! -L "$data/Users" ] && [ -n "$(ls "$data/Users" 2>/dev/null | grep -v -E '^(Shared|\.localized)$' | head -n 1)" ]; then echo "  accounts on it: yes"; else echo "  accounts on it: none yet (it starts at Apple's setup)"; fi
   echo "  interpreter: $([ -d "$sys/usr/libexec/a2x" ] && [ ! -L "$sys/usr/libexec/a2x" ] && echo installed || echo "NOT installed"); auxiliary collection: $(gg_read "$data" Library/KernelCollections/AuxiliaryKernelExtensions.kc 1 head >/dev/null && echo present || echo MISSING); boot and system collections: $(gg_read "$sys" System/Library/KernelCollections/SystemKernelExtensions.kc 1 head >/dev/null && echo present || echo MISSING)"
   echo
   gg_tail "system installer log" "$data" Library/NullMoth/golden-gate/install.log 12000
   gg_tail "driver installer log" "$data" Library/NullMoth/golden-gate/driver/install.log 12000
+  gg_tail "Apple-driver link refusal (kmutil output)" "$data" Library/NullMoth/golden-gate/apple-kmutil-failure.log 24000
+  gg_tail "this Mac's hardware facts" "$data" Library/NullMoth/golden-gate/apple-hardware-facts.log 30000
   gg_tail "lay-down log (copy on the new volume)" "$data" Library/NullMoth/golden-gate/laydown.log 20000
   gg_tail "kernel collection loader" "$data" private/var/log/auxkcload.log 30000
   gg_tail "redirect keep-alive" "$data" private/var/log/a2x-keepalive.log 20000
@@ -779,6 +1113,69 @@ EOF
   echo "goldengate: crash reports listed $n"
   echo
 }
+# macOS 27's own system log, read from macOS 26. A start that hung, went black or rebooted before a panic could be
+# written leaves its story only there (the platform, interpreter and driver kernel lines), and no report carried it:
+# not one upload held a macOS 27 platform line, so boot failures could not be fixed from reports. log show reads an
+# archive made of links to the volume's log folders (measured: the same 148,105 kernel lines as the real archive),
+# so nothing is copied. Bounded: the newest boot in the twelve hours before the store's newest file, under 480 KB.
+gg_archive_info() {
+  local r='<dict><key>ContinuousTime</key><integer>0</integer><key>UUID</key><string>00000000-0000-0000-0000-000000000000</string><key>WallTime</key><integer>0</integer></dict>' k
+  printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' '<plist version="1.0"><dict>'
+  printf '<key>ArchiveIdentifier</key><string>%s</string>\n' "$(uuidgen)"
+  printf '%s\n' '<key>EndTimeRef</key><dict><key>ContinuousTime</key><integer>4611686018427387904</integer><key>UUID</key><string>00000000-0000-0000-0000-000000000000</string><key>WallTime</key><integer>4102444800000000000</integer></dict>'
+  for k in HighVolume Live Persist Signpost Special; do printf '<key>%sMetadata</key><dict><key>OldestTimeRef</key>%s</dict>\n' "$k" "$r"; done
+  for k in HighVolume Persist Signpost Special; do printf '<key>%sSizeLimit</key><integer>18446744073709551615</integer>\n' "$k"; done
+  printf '%s\n' '<key>OSArchiveVersion</key><integer>6</integer>' '<key>OSLoggingSupportProject</key><string>libtrace-1966.1.1</string>' '<key>OSLoggingSupportVersion</key><real>1966.1</real>' '</dict></plist>'
+}
+gg_kernel_log() {  # <macOS 27 data volume root>
+  local db="$1/private/var/db" tmp a d newest start
+  echo "== macOS 27 kernel log: its newest start, read from its own log store"
+  if budget_gone; then echo "(not read: the collection's time budget is used up)"; return 0; fi
+  if ! gg_dir "$1" private/var/db/diagnostics || ! gg_dir "$1" private/var/db/uuidtext \
+     || [ ! -d "$db/diagnostics" ] || [ ! -d "$db/uuidtext" ]; then echo "(not read: the log store is not there or is a link)"; return 0; fi
+  tmp=$(mktemp -d /private/var/tmp/1401-m27log.XXXXXXXX) || { echo "(not read: no private folder)"; return 0; }
+  a="$tmp/m27.logarchive"; mkdir "$a" || { rm -rf "$tmp"; echo "(not read: no private folder)"; return 0; }
+  for d in "$db"/diagnostics/* "$db"/uuidtext/*; do [ -d "$d" ] && [ ! -L "$d" ] && ln -s "$d" "$a/${d##*/}"; done
+  # log show refuses an archive without its metadata ("partial or missing metadata", then a trap). The keys are the
+  # ones log collect writes; the times only bound the archive, so the widest ones read everything (measured: every
+  # kernel line of a real macOS 27 archive).
+  gg_archive_info > "$a/Info.plist" || { rm -rf "$tmp"; echo "(not read: the archive description could not be written)"; return 0; }
+  newest=$(find "$db/diagnostics/Persist" "$db/diagnostics/Special" -type f -name '*.tracev3' -exec stat -f %m {} + 2>/dev/null | sort -n | tail -n 1)
+  if [ -z "$newest" ]; then rm -rf "$tmp"; echo "(not read: the log store holds no log files)"; return 0; fi
+  start=$(date -r $((newest - 43200)) '+%Y-%m-%d %H:%M:%S')
+  # Every line carries its boot's UUID (ndjson): only the newest boot is kept, whole, which is the start that failed.
+  # A time window alone kept minutes of one subsystem's repeated lines and none of the boot (measured, 138k lines).
+  lshow 120 --archive "$a" --start "$start" --style ndjson --predicate 'process == "kernel"' 2>/dev/null \
+    | awk '
+        match($0, /"bootUUID":"[0-9A-Fa-f-]+"/) {
+          b = substr($0, RSTART + 12, RLENGTH - 13)
+          if (b != cur) { cur = b; n = 0 }
+          ts = ""; if (match($0, /"timestamp":"[^"]*"/)) ts = substr($0, RSTART + 13, 26)
+          s = ""; if (match($0, /"senderImagePath":"[^"]*"/)) { s = substr($0, RSTART + 19, RLENGTH - 20); gsub(/\\\//, "/", s); sub(/.*\//, "", s) }
+          m = ""; if (match($0, /"eventMessage":"([^"\\]|\\.)*"/)) {
+            m = substr($0, RSTART + 16, RLENGTH - 17); gsub(/\\n/, " ", m); gsub(/\\"/, "\"", m); gsub(/\\\//, "/", m) }
+          if (m ~ /NVRM-fb: kapi event type 5 *$/ || m ~ /NVRM-xnu: >os_map_kernel_space/ || m ~ /NVRM-fb: flipToMemory #/) next
+          buf[++n] = ts " (" s ") " m
+        }
+        END { if (!n) { print "(no kernel lines in the store'"'"'s last twelve hours)"; exit }
+              print "boot " cur ": " n " kernel lines"
+              # A failed start is told by its beginning, by our own components (platform, interpreter, drivers) and by
+              # its end: past 480 KB the first and last 160 KB are kept, and between them every line from our own
+              # parts up to 160 KB more. The rest of the middle is counted.
+              h = 0; tot = 0
+              for (i = 1; i <= n; i++) { tot += length(buf[i]) + 1; if (tot > 160000) break; h = i }
+              e = n + 1; tot = 0
+              for (i = n; i > h; i--) { tot += length(buf[i]) + 1; if (tot > 160000) break; e = i }
+              for (i = 1; i <= h; i++) print buf[i]
+              tot = 0; left = 0
+              for (i = h + 1; i < e; i++) {
+                if (buf[i] ~ /\((NVRM|NVAccel|A2X|a2x|NMX|NMTrust|smbios|Lilu|AMFIPass)[^)]*\) / || buf[i] ~ /\) (ACPI|A2X|a2x)/) {
+                  tot += length(buf[i]) + 1; if (tot <= 160000) { print buf[i]; continue } }
+                left++ }
+              if (left) print "(" left " lines in the middle of this boot are left out: a report file holds at most 512 KB)"
+              for (i = (e > h ? e : h + 1); i <= n; i++) print buf[i] }'
+  rm -rf "$tmp"
+}
 gg_dir() {  # <volume root> <folder below it>: true when no step down to that folder is a symbolic link
   local cur=$1 part
   local IFS=/
@@ -795,8 +1192,10 @@ gg_sources() {  # <root of this macOS>
   M27_ROOT=$1 m27_tail "lay-down log" /Library/NullMoth/golden-gate/laydown.log 40000
   gg_other_volume "$1"
 }
+
 # --- end Golden Gate sources ---
 
+phase_collect_logs() {
 if [ -n "$COLLECT" ]; then
   trap cleanup EXIT HUP INT TERM
   # "Send logs": gather what only root can read into $COLLECT for the app to upload. Read-only on the system: it
@@ -805,7 +1204,7 @@ if [ -n "$COLLECT" ]; then
   mkdir -p "$COLLECT" || { echo "RESULT stop"; exit 1; }
   # The watcher (nullmoth-log-watch) kills the whole collection at 360 s; every bounded command below stops at this
   # deadline instead, so the last file is written whole and the run ends on its own.
-  COLLECT_DEADLINE=$(( $(date +%s) + ${NULLMOTH_COLLECT_BUDGET:-320} ))
+  COLLECT_DEADLINE=$(( $(date +%s) + ${NULLMOTH_COLLECT_BUDGET:-330} ))
   # "Record flicker": 20 s of display timing taken while the user sees the flicker, before anything else runs. The
   # accelerator's zero-copy flip counters and the framebuffer's commit/flip properties every 0.25 s, the driver's
   # kernel messages, WindowServer's CPU and the refresh rate. Flicker never shows on a 60 Hz single-display test Mac,
@@ -834,11 +1233,28 @@ if [ -n "$COLLECT" ]; then
   # WindowServer can fail outside a driver frame. Include the complete recent reports
   # during an explicit Send logs request; automatic crash notifications stay selective.
   collect_recent_logs macos 3 /Library/Logs/DiagnosticReports/WindowServer*.ips /Library/Logs/DiagnosticReports/Retired/WindowServer*.ips
+  # WindowServer watchdog samples ("WindowServer_<date>_<computer>.userspace_watchdog_timeout.spin"): when WindowServer
+  # stops checking in, the watchdog samples its main thread before killing it, and that sample is the only record of
+  # what it waited on. Issue 454's samples named the driver's GSP message wait under a display call, issue 527's the
+  # shader translator at the login window, issue 410 a kernel wait every 0.6 s; none of them reached an upload, because
+  # only .ips was collected. The newest two go under fixed names (the originals carry the computer's name), and only
+  # their first 512 KB: WindowServer's own threads come first, the rest of the file is every other process.
+  ws_spin=0
+  while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    ws_spin=$((ws_spin+1))
+    if copy_plain "$f" 524288 > "$COLLECT/macos-WindowServer-watchdog-$ws_spin.spin"; then n=$((n+1))
+    else rm -f "$COLLECT/macos-WindowServer-watchdog-$ws_spin.spin"; note "could not copy diagnostic log: watchdog sample $ws_spin"; collection_errors=$((collection_errors+1)); fi
+  done < <(ls -t /Library/Logs/DiagnosticReports/WindowServer*.spin /Library/Logs/DiagnosticReports/Retired/WindowServer*.spin 2>/dev/null | head -n 2)
   want full && collect_recent_logs macos 1 /Library/Logs/DiagnosticReports/firefox*.ips /Library/Logs/DiagnosticReports/Firefox*.ips /Library/Logs/DiagnosticReports/Retired/firefox*.ips /Library/Logs/DiagnosticReports/Retired/Firefox*.ips
   want full && collect_recent_logs macos 1 /Library/Logs/DiagnosticReports/plugin-container*.ips /Library/Logs/DiagnosticReports/Retired/plugin-container*.ips
   want full && collect_recent_logs macos 1 /Library/Logs/DiagnosticReports/Blender*.ips /Library/Logs/DiagnosticReports/Retired/Blender*.ips
-  if want full; then for d in $(diskutil list | awk '/ EFI | DOS_FAT_32 | Windows_FAT_32 | Microsoft Basic Data /{print $NF}' | grep -E '^disk[0-9]+s[0-9]+$'); do
-    mount_efi "$d" || continue; mp=$MOUNT_POINT
+  # disks-efi-scan.txt: one line per candidate partition saying what was found, so a report with no EFI files says why
+  # (no candidate, a partition that would not mount, no EFI/OC folder) instead of arriving with nothing.
+  if want full; then efiscan="$COLLECT/disks-efi-scan.txt"; echo "== EFI partitions considered" > "$efiscan"
+  for d in $(diskutil list | awk '/ EFI | DOS_FAT_32 | Windows_FAT_32 | Microsoft Basic Data /{print $NF}' | grep -E '^disk[0-9]+s[0-9]+$'); do
+    if ! mount_efi "$d"; then echo "$d: did not mount ($(diskutil info "$d" 2>/dev/null | awk -F': *' '/File System Personality/{print $2}'))" >> "$efiscan"; continue; fi
+    mp=$MOUNT_POINT; before=$n
     collect_recent_logs "$d" 3 "$mp"/opencore-*.txt
     ggp=$(gg_partition "$mp" "$d" 2>&1 | gg_private); [ -z "$ggp" ] || printf '%s\n\n' "$ggp" >> "$COLLECT/golden-gate.txt"
     collect_recent_logs "$d" 5 "$mp"/panic-*.txt
@@ -858,11 +1274,23 @@ if [ -n "$COLLECT" ]; then
       n=$((n+1))
     done
     [ -d "$mp/EFI/OC" ] && { echo "== $d EFI/OC"; (cd "$mp/EFI/OC" && ls -1 Kexts Drivers ACPI Tools 2>/dev/null; ls -la OpenCore.efi 2>/dev/null); } >> "$COLLECT/$d-efi-files.txt"
-  done; fi
+    if [ -d "$mp/EFI/OC" ]; then echo "$d: OpenCore, $((n - before)) file(s) collected (configs and OpenCore logs)" >> "$efiscan"
+    elif [ -d "$mp/EFI/CLOVER" ]; then echo "$d: Clover (not read)" >> "$efiscan"
+    else echo "$d: mounted, no EFI/OC folder" >> "$efiscan"; fi
+  done
+  [ "$(wc -l < "$efiscan")" -gt 1 ] || echo "no EFI, FAT or Basic Data partition was listed by diskutil" >> "$efiscan"; fi
   for f in "$ST"/*.log "$ST/state"; do [ -f "$f" ] && cp "$f" "$COLLECT/driver-$(basename "$f").txt"; done
   { echo "macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion))   model $(sysctl -n hw.model)"
     echo "boot-args: $(nvram boot-args 2>/dev/null | cut -f2-)"; echo "SIP: $(csrutil status 2>/dev/null)"
     echo; echo "== install record"; cat "$ST/state" 2>/dev/null || echo "(none recorded)"
+    # Driver issue #484: after the update to macOS 26 the driver did not start until boot-args were edited by hand, and the
+    # upload could not say whether "Prepare for Tahoe" ran, whether its finish step ran, or what it left behind.
+    echo; echo "== macOS update record (Prepare for Tahoe)"
+    echo "running macOS major: $(sw_vers -productVersion 2>/dev/null | cut -d. -f1); set up for: $(cat "$ST/os-major" 2>/dev/null || echo '(not recorded)')"
+    if [ -f "$ST/update-pending" ]; then echo "update-pending:"; sed 's/^/  /' "$ST/update-pending"; else echo "update-pending: (none)"; fi
+    echo "update-tries: $(cat "$ST/update-tries" 2>/dev/null || echo '(none)')"; echo "update-blocked: $(cat "$ST/update-blocked" 2>/dev/null || echo '(none)')"
+    echo "finish helper: $([ -f /Library/LaunchDaemons/com.nullmoth.osupdate.plist ] && echo installed || echo absent); osupdate.log: $([ -f "$ST/osupdate.log" ] && echo "$(wc -l < "$ST/osupdate.log" | tr -d ' ') lines" || echo absent)"
+    echo "-nvoff in NVRAM boot-args: $(nvram boot-args 2>/dev/null | cut -f2- | tr ' ' '\n' | grep -qx -- -nvoff && echo yes || echo no)"
     echo; echo "== NullMoth kexts loaded"; kmutil showloaded --list-only 2>/dev/null | grep -i nullmoth
     echo; echo "== auxiliary collection"; kmutil inspect -a x86_64 -A /Library/KernelCollections/AuxiliaryKernelExtensions.kc 2>/dev/null | grep -i nullmoth
     echo; echo "== driver files"; ls -la /Library/Extensions/NV*.kext /Library/GPUBundles 2>/dev/null
@@ -872,10 +1300,14 @@ if [ -n "$COLLECT" ]; then
       [ ! -f "$f" ] || shasum -a 256 "$f"
     done
     echo; echo "== processor"; sysctl machdep.cpu.vendor machdep.cpu.brand_string machdep.cpu.family machdep.cpu.model machdep.cpu.stepping 2>&1
+    echo; echo "== BAR window, Resizable BAR, Above 4G and link power (published on the card by the driver)"
+    ioreg -r -c IOPCIDevice -l -w0 2>/dev/null | grep -E '"nvrm-(bar1-mb|bar1-firmware-mb|rebar|rebar-max-mb|above-4g|aspm)"' || echo "(not published: the driver is not running, or it is older than 2.9)"
+    echo; echo "== hybrid laptop mode"; cat "$ST/hybrid" 2>/dev/null || echo "(off)"; nvram boot-args 2>/dev/null | tr ' \t' '\n\n' | grep -E '^nmhybrid=' || true
+    kmutil showloaded --list-only 2>/dev/null | grep -i NMIntelFB || echo "(NMIntelFB not loaded)"
     echo; echo "== NVRM"; ioreg -r -n NVRM -d 1 -l 2>/dev/null | grep -E '"nvrm-'
     echo; echo "== system profile and per-system rules"; cat "$ST/system-profile.json" 2>/dev/null || echo "(none recorded)"
     sed -n '/^# --- 1401 per-system rules ---$/,/^# --- end 1401 per-system rules ---$/p' /Library/GPUBundles/nvmtl/nvrm610.conf 2>/dev/null
-    # 10-07: a second user's install failed and nothing sent named the card. The GPU model and PCI ID
+    # a second user's install failed and nothing sent named the card. The GPU model and PCI ID
     # are what decide which code path the driver takes (Turing/Ampere/Ada/Blackwell).
     echo; echo "== graphics"; system_profiler SPDisplaysDataType 2>/dev/null | grep -E "Chipset Model|Type:|Bus:|VRAM|Vendor|Device ID|Revision ID|Metal|Resolution|Display Type|Online"
     echo; echo "== NVIDIA PCI devices"; ioreg -r -c IOPCIDevice -d 1 -l 2>/dev/null | awk '
@@ -888,6 +1320,17 @@ if [ -n "$COLLECT" ]; then
     # whether it holds live surfaces, parked ones or a leak without these.
     echo; echo "== video memory"; sysctl -a 2>/dev/null | grep -E '^debug\.(nvrmfb_vram|nvaccel_vm)'
     } > "$COLLECT/driver-state.txt" 2>&1
+  # macOS 27's account names, for gg_private, before anything read from its volume is written
+  if want full && [ "$(m27_os_major)" -lt 27 ] && gg_volumes "" 2>/dev/null; then
+    GG_NAMES_LIST=$(gg_m27_names "$GG_DATA"); export GG_NAMES_LIST
+  fi
+  # The whole machine's fast part (nullmoth-probe.sh: devices, ACPI tables, kexts, services, storage, crash reports,
+  # findings) runs before the slow log queries, so a Mac whose log store is slow still sends it.
+  PROBE_OK=""
+  if want full && [ -f "$(dirname "$0")/nullmoth-probe.sh" ]; then
+    # shellcheck source=nullmoth-probe.sh
+    . "$(dirname "$0")/nullmoth-probe.sh" && PROBE_OK=1 && probe_static "$COLLECT"
+  fi
   if [ "$(m27_os_major)" -ge 27 ]; then
     m27_state > "$COLLECT/macos27-state.txt" 2>&1
     m27_bringup_logs > "$COLLECT/macos27-bringup-logs.txt" 2>&1
@@ -895,9 +1338,13 @@ if [ -n "$COLLECT" ]; then
     # On macOS 26, once Golden Gate has been started on this Mac: its steps, and what macOS 27 left on its own volume.
     gg_sources "" 2>&1 | gg_private >> "$COLLECT/golden-gate.txt"
   fi
+  # Send logs only (a full query of macOS 27's log store is too slow for the first-login report)
+  if want full && [ "$(m27_os_major)" -lt 27 ] && gg_volumes ""; then
+    gg_kernel_log "$GG_DATA" 2>&1 | gg_private > "$COLLECT/macos27-kernel-log.txt"
+  fi
   # the kernel's own words from the last boots: NVRM/NVAccel/NVRMFB print why they stopped (GSP boot, BAR, display).
   # The AMD/Intel test driver (NMXGPU, NMXAccel, amdgpu/i915/xe and DRM inside it) is in here too: before 1.14.4 none of
-  # its lines were collected, so three machines that turned it on (one an RX 7900 XTX, 10-12) told us nothing.
+  # its lines were collected, so three machines that turned it on (one an RX 7900 XTX) told us nothing.
   # A boot that hung early may not have reached the log store; a later boot's panic report then carries it.
   boot=$(sysctl -n kern.boottime | sed -E 's/.*sec = ([0-9]+),.*/\1/')
   # 2.5.3 reports from dual-boot PCs: "Wall Clock adjustment detected", then the query from the boot time ran into its
@@ -914,12 +1361,51 @@ if [ -n "$COLLECT" ]; then
     fi
     return $rc
   }
+  # One counts line for the driver's physical-memory guards (BAR-MAP-UNPRIV, PIN-CAP-REFUSED, PIN-HALF-CAP), so a report
+  # shows whether they fired without the reader scanning the log. Input: the kernel log lines, "NVRM-xnu: PHYSMAP <kind>
+  # phys 0x.. +0x<bytes> extra 0x<uid high, pid low>". Output: count, largest size in bytes and the process that made the
+  # largest one (its name only: the uid is dropped, a process that already exited is "gone").
+  physmap_summary() {
+    local out k n m pid name line="" ver
+    # "none" is only an answer when this driver counts these events at all: the sysctl exists only in builds that do
+    if ! sysctl -N debug.nvrm_physmap >/dev/null 2>&1; then
+      cat > /dev/null
+      ver=$(kmutil showloaded --list-only 2>/dev/null | sed -nE 's/.*com\.nullmoth\.NVRM[^ ]* \(([^)]*)\).*/\1/p' | head -1)
+      echo "PHYSMAP counts: not instrumented (driver ${ver:-not loaded or unknown})"; return
+    fi
+    out=$(LC_ALL=C awk '
+      function hv(h,  i,c,v) { v = 0; h = tolower(h); for (i = 1; i <= length(h); i++) { c = index("0123456789abcdef", substr(h, i, 1)) - 1; if (c < 0) return -1; v = v * 16 + c } return v }
+      /NVRM-xnu: PHYSMAP / { for (i = 1; i <= NF; i++) if ($i == "PHYSMAP") break; k = $(i + 1)
+        if (k != "BAR-MAP-UNPRIV" && k != "PIN-CAP-REFUSED" && k != "PIN-HALF-CAP") next
+        sz = 0; ex = ""; for (j = i + 2; j <= NF; j++) { if ($j ~ /^\+0x/) sz = hv(substr($j, 4)); if ($j == "extra") ex = substr($(j + 1), 3) }
+        n[k]++; if (sz >= m[k]) { m[k] = sz; pid[k] = (k == "PIN-HALF-CAP") ? "" : hv(substr(ex, length(ex) > 8 ? length(ex) - 7 : 1)) } }
+      END { for (k in n) printf "%s %d %.0f %s\n", k, n[k], m[k], pid[k] }' | sort)
+    if [ -z "$out" ]; then echo "PHYSMAP counts: none in this boot's log"; return; fi
+    while read -r k n m pid; do
+      name=""; [ -n "$pid" ] && { name=$(ps -p "$pid" -o comm= 2>/dev/null); name=${name##*/}; [ -n "$name" ] || name=gone; }
+      line="$line$k $n (max $m bytes${name:+, by $name}); "
+    done <<< "$out"
+    echo "PHYSMAP counts: ${line%; }"
+  }
   kernel_log_since_boot 45 30 2>&1 \
     | grep -v -e 'NVRM-fb: kapi event type 5$' -e 'NVRM-xnu: >os_map_kernel_space' -e 'NVRM-fb: flipToMemory #' \
              -e 'NVAccel: newVidMemory -> ' -e 'NVVidMemory::allocPhysical(.*bytes of REAL VRAM' \
-    | headtail 1500 1500 > "$COLLECT/driver-kernel-log.txt"
+    | squash_repeats | headtail 1500 1500 > "$COLLECT/driver-kernel-log.txt"
   log_status=${PIPESTATUS[0]}; echo "log show exit: $log_status" >> "$COLLECT/driver-kernel-log.txt"
-  # 1.9.0 report (10-10, 2K 165 Hz monitor stuck at 1080p 60 Hz): the 6000-line tail above was all os_map_kernel_space
+  { kernel_log_since_boot 45 30 2>&1 | grep 'NVRM-xnu: PHYSMAP ' | physmap_summary
+    # the driver's own counters (root only; nothing is printed when the driver is not loaded)
+    sysctl -n debug.nvrm_physmap 2>/dev/null | sed -n 2p | sed -E 's/^/PHYSMAP driver counters: /'; } >> "$COLLECT/driver-kernel-log.txt"
+  # Saved kernel panics carry the line "IA32_MC3_STATUS(0x40d): 0xb20000000000040e" inside the JSON panic string (read from
+  # 10 real uploads, lowercase hex). Panics are *.panic on current macOS; *.ips is counted too in case a system saves them so.
+  mc3_panic_count() { grep -l -s '0xb20000000000040e' "$1"/*.panic "$1"/*.ips 2>/dev/null | wc -l | tr -d ' '; }
+  # Machine Check census (12th/13th-gen laptops): the topology settings in force and how many saved panics carry the
+  # signature IA32_MC3_STATUS 0xb20000000000040e. Counts and settings only, no panic text.
+  { printf 'CPU topology: cores %s threads %s; ctrsmt in boot-args: %s; ' "$(sysctl -n machdep.cpu.core_count 2>/dev/null)" \
+      "$(sysctl -n machdep.cpu.thread_count 2>/dev/null)" "$(nvram boot-args 2>/dev/null | grep -o 'ctrsmt=[a-z]*' | head -1 | grep . || echo none)"
+    printf 'CpuTopologyRebuild loaded: %s; ' "$(kextstat 2>/dev/null | grep -c CpuTopologyRebuild)"
+    printf 'saved panics with MC3 0xb20000000000040e: %s\n' \
+      "$(mc3_panic_count /Library/Logs/DiagnosticReports)"; } >> "$COLLECT/driver-kernel-log.txt"
+  # 1.9.0 report (2K 165 Hz monitor stuck at 1080p 60 Hz): the 6000-line tail above was all os_map_kernel_space
   # and flipToMemory lines, so the boot-time mode list, the EDID and why each mode was or was not offered were gone.
   # Everything the display decision used, from THIS boot only, never tailed away.
   want full && { echo "== monitors (EDID as macOS sees it)"
@@ -933,7 +1419,7 @@ if [ -n "$COLLECT" ]; then
       | grep -v -e 'kapi event type 5$' -e 'flipToMemory #' | head -n 4000
   } > "$COLLECT/driver-display.txt" 2>&1
   # A boot that hung or went black never writes a panic: its kernel messages are only in the log store. Users could not
-  # send them (10-10 chat: "the logs from the kernel don't get saved to a file"), so keep the whole kernel log of the boots
+  # send them (chat: "the logs from the kernel don't get saved to a file"), so keep the whole kernel log of the boots
   # before this one, up to this boot's start: the tail is how the last failed boot ended.
   want full && { boot=$(sysctl -n kern.boottime | sed -E 's/.*sec = ([0-9]+),.*/\1/')
     echo "== kernel messages before this boot (started $(date -r "$boot" '+%Y-%m-%d %H:%M:%S'))"
@@ -941,11 +1427,23 @@ if [ -n "$COLLECT" ]; then
       --style compact --predicate 'process == "kernel"' 2>&1 \
       | grep -v -e 'NVRM-fb: kapi event type 5$' -e 'NVRM-xnu: >os_map_kernel_space' -e 'NVRM-fb: flipToMemory #' \
       | awk -v end="$(date -r "$boot" '+%Y-%m-%d %H:%M:%S')" '
-          # log show runs past --end (measured 10-10: this file ended in the current boot), so cut at the boot time here;
+          # log show runs past --end (measured: this file ended in the current boot), so cut at the boot time here;
           # a line without a timestamp belongs to the line above it
           /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] / { keep = ($1 " " substr($2, 1, 8)) < end }
-          keep' | tail -n 8000
+          # Twelve hours of kernel lines ran past the 512 KB a report file may hold: the collector cut the file and warned
+          # "reached its size limit", which users read as "not sent" (issue 39). Keep the newest lines that fit (the end
+          # is how the failed boot ended) and say how many were left out. The unified log holds no per-boot banner to
+          # cut at (measured: no "Darwin Kernel Version" line in the kernel log), so the cut is by size.
+          keep { buf[++n] = $0 }
+          END { s = 1; tot = 0
+                for (i = n; i >= 1; i--) { tot += length(buf[i]) + 1; if (tot > 500000) { s = i + 1; break } }
+                if (s > 1) print "(the first " (s - 1) " lines of this boot are left out: a report file holds at most 512 KB)"
+                for (i = s; i <= n; i++) print buf[i] }'
   } > "$COLLECT/previous-boot-kernel-log.txt" 2>&1
+  # errno 94 page-in failures in the last day, with the files their inodes name (see err94_files)
+  want full && sleep_wake_record > "$COLLECT/sleep-wake.txt" 2>&1
+  want full && { lshow 40 --last 1d --style compact --predicate 'process == "kernel" AND eventMessage CONTAINS "error 94"' > "$COLLECT/.err94-lines" 2>&1
+    err94_files "$COLLECT/.err94-lines"; rm -f "$COLLECT/.err94-lines"; } > "$COLLECT/page-in-errors.txt" 2>&1
   # Every GPU and the processor, whatever the vendor and age, supported by NullMoth or not (requested broad hardware coverage). The sections above only name NVIDIA; Intel iGPUs (HD to Xe and Arc), Radeon cards and Ryzen iGPUs
   # need the same facts: what macOS bound to them, whether Metal sees them, and what the boot loader injected.
   want full && { echo "== every display device (any vendor)"
@@ -1039,16 +1537,21 @@ if [ -n "$COLLECT" ]; then
     else echo "(no NPU, or OpenVINO not installed)"; fi
     echo; echo "== AMD: xrt-smi examine, then examine and validate on each AMD NPU, with XRT's runtime log on"
     if [ -n "$npu_pci" ] && [ -x "$NPUDIR/xrt/bin/xrt-smi" ]; then
-      ini=$(sudo -u "$console_user" mktemp -d /tmp/nullmoth-xrt.XXXXXX 2>/dev/null)/xrt.ini
-      if [ -n "$console_user" ] && [ "$ini" != /xrt.ini ]; then
-        printf '[Runtime]\nverbosity=7\nruntime_log=console\n' | sudo -u "$console_user" tee "$ini" > /dev/null
+      # The ini is written by root into a root-owned folder and only read by xrt-smi (which npu_run starts as the
+      # console user), so nobody but root can change what it says. The folder joins the script's own cleanup.
+      xrtdir=$(mktemp -d /var/tmp/nullmoth-xrt.XXXXXX) || xrtdir=
+      if [ -n "$xrtdir" ]; then
+        XRTDIR=$xrtdir; chmod 755 "$xrtdir"; ini=$xrtdir/xrt.ini
+        printf '[Runtime]\nverbosity=7\nruntime_log=console\n' > "$ini"; chmod 644 "$ini"
+      else
+        echo "(could not make a private folder for XRT's settings; running without its runtime log)"; ini=/dev/null
       fi
       npu_run 60 env XRT_INI_PATH="$ini" "$NPUDIR/xrt/bin/xrt-smi" examine
       for bdf in $("$NPUDIR/bin/nmx-npu-probe" 2>/dev/null | awk '/^  driver amdxdna/ {a=1} a && /^  pci / {print $2; a=0}'); do
         echo; echo "-- examine -d $bdf -r all"; npu_run 60 env XRT_INI_PATH="$ini" "$NPUDIR/xrt/bin/xrt-smi" examine -d "$bdf" -r all
         echo; echo "-- validate -d $bdf"; npu_run 60 env XRT_INI_PATH="$ini" "$NPUDIR/xrt/bin/xrt-smi" validate -d "$bdf"
       done
-      [ "$ini" = /xrt.ini ] || rm -rf "$(dirname "$ini")"
+      [ -n "$xrtdir" ] && rm -rf "$xrtdir"; XRTDIR=
     else echo "(XRT not installed)"; fi
     echo; echo "== NPU kernel messages since this boot"
     boot=$(sysctl -n kern.boottime | sed -E 's/.*sec = ([0-9]+),.*/\1/')
@@ -1064,7 +1567,8 @@ if [ -n "$COLLECT" ]; then
     [ "$n_npu" -lt 3 ] || break
     grep -q "/Library/NullMoth/npu/" "$ips" 2>/dev/null || continue
     # the uploader takes only plain file names
-    cp "$ips" "$COLLECT/npu-crash-$(basename "$ips" | LC_ALL=C tr -c 'A-Za-z0-9._\n-' '_')" && n_npu=$((n_npu+1))
+    npu_dst="$COLLECT/npu-crash-$(basename "$ips" | LC_ALL=C tr -c 'A-Za-z0-9._\n-' '_')"
+    if copy_plain "$ips" > "$npu_dst"; then n_npu=$((n_npu+1)); else rm -f "$npu_dst"; fi
   done
   fi
   # Release builds report failures to syslog rather than nvmtl.log. Debug builds may use either
@@ -1124,6 +1628,57 @@ if [ -n "$COLLECT" ]; then
     # set by the driver's boot-guard job when WindowServer kept dying on the NVIDIA display and the driver was turned
     # off for the next boot; the value is the number of WindowServer reports it counted
     nvram 7C436110-AB2A-4BBB-A880-FE41995C9F82:nullmoth-ws-loop 2>&1; } >> "$COLLECT/driver-state.txt"
+  # The AIR of functions the driver's translator refused (plugin: failed-air folders). It is the user's own shaders, so it
+  # travels only here, with Send logs, and is bounded: at most 24 files and 4 MB in all, plain names, no links.
+  # failed-air begin
+  FA_FILES=0; FA_BYTES=0
+  # Opens without following a link, checks the OPENED descriptor (a regular file owned by root, the account that reads it
+  # or the console user) and copies at most 512 KiB from it: nothing is trusted from an earlier stat of the path.
+  fa_read() {  # <file> <owner uid>...
+    /usr/bin/perl -e '
+      use Fcntl; my ($f, @ok) = @ARGV;
+      sysopen(my $h, $f, O_RDONLY | O_NOFOLLOW) or exit 1;
+      my @s = stat($h) or exit 1;
+      exit 1 unless -f $h && $s[7] > 0 && $s[7] <= 524288 && grep { $_ == $s[4] } (0, $<, @ok);
+      my ($buf, $n, $left) = ("", 0, 524288);
+      binmode STDOUT;
+      while ($left > 0 && ($n = sysread($h, $buf, $left < 65536 ? $left : 65536))) { print $buf; $left -= $n; }
+      exit 0;' "$@"
+  }
+  collect_failed_air() {  # <destination> <reader or empty> <console uid or empty> <folder>...
+    local dest=$1 reader=$2 cuid=$3 dir f base got
+    shift 3
+    for dir in "$@"; do
+      [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+      for f in "$dir"/*.ll; do
+        [ "$FA_FILES" -lt 24 ] || break 2
+        base=$(basename "$f" | LC_ALL=C tr -c 'A-Za-z0-9._\n-' '_')
+        # shellcheck disable=SC2024 # the file is read as the console user and written by this root script on purpose
+        if [ -n "$reader" ]; then sudo -u "$reader" /bin/bash -c "$(declare -f fa_read); fa_read \"\$@\"" _ "$f" $cuid > "$dest/failed-air-$base" 2>/dev/null
+        else fa_read "$f" $cuid > "$dest/failed-air-$base" 2>/dev/null; fi
+        got=$(stat -f %z "$dest/failed-air-$base" 2>/dev/null || echo 0)
+        if [ "$got" -le 0 ] || [ $((FA_BYTES + got)) -gt 4194304 ]; then rm -f "$dest/failed-air-$base"; continue; fi
+        FA_FILES=$((FA_FILES + 1)); FA_BYTES=$((FA_BYTES + got))
+      done
+    done
+    echo "failed-air: $FA_FILES file(s), $FA_BYTES bytes" >> "$dest/driver-state.txt"
+  }
+  # failed-air end
+  fa_user_cache=""
+  if [ "$(id -u)" = 0 ]; then
+    [ -n "$console_user" ] && [ "$console_user" != root ] && [ "$console_user" != loginwindow ] && fa_user_cache=$(sudo -u "$console_user" getconf DARWIN_USER_CACHE_DIR 2>/dev/null)
+    collect_failed_air "$COLLECT" nobody "" /Library/GPUBundles/nvmtl/failed-air
+    [ -n "$fa_user_cache" ] && collect_failed_air "$COLLECT" "$console_user" "$(id -u "$console_user" 2>/dev/null)" "${fa_user_cache%/}/nvmtl/failed-air"
+  else
+    fa_user_cache=$(getconf DARWIN_USER_CACHE_DIR 2>/dev/null)
+    collect_failed_air "$COLLECT" "" "" /Library/GPUBundles/nvmtl/failed-air "${fa_user_cache%/}/nvmtl/failed-air"
+  fi
+  # The whole machine (nullmoth-probe.sh): devices, ACPI tables, kext refusals, failed services, every crash report,
+  # the system's errors this start and the starts before, macOS 27's from macOS 26, then findings.txt over all of it.
+  if want full; then
+    if [ -n "$PROBE_OK" ]; then probe_slow "$COLLECT"
+    else echo "(this build has no nullmoth-probe.sh)" > "$COLLECT/findings.txt"; fi
+  fi
   # -h: act on a symbolic link itself, never on what it points at. Without it
   # root followed any link planted in the collection directory and made the
   # target world readable. The directory comes from --collect-logs, so it is
@@ -1132,14 +1687,251 @@ if [ -n "$COLLECT" ]; then
   if [ "$collection_errors" -gt 0 ]; then note "$collection_errors diagnostic log(s) could not be copied"; echo "RESULT partial"; exit 1; fi
   echo "RESULT ok"; exit 0
 fi
+}
 
+phase_gpu_test() {
+if [ -n "${GPUTEST:-}" ]; then
+  [ "$GPUTEST" != on ] || codesign_leave "the AMD/Intel test driver was not measured with code signing on" || stop "code signing could not be switched off for the AMD/Intel test driver; nothing else was changed"
+  # The app's "AMD / Intel GPU driver (test)": NMXGPU (amdgpu, i915 and xe for macOS) for the AMD and Intel GPUs this Mac
+  # has, opt-in per vendor with nmxamd=1 / nmxintel=1. On: the GPU firmware from linux-firmware at the commit the
+  # manifest pins, every file SHA-256 checked; the kext into /Library/Extensions; a new auxiliary kernel collection,
+  # checked to contain it; the boot argument. Off undoes each step. The "Start once without NVIDIA driver" entry
+  # (-nvoff) parks this driver too, and taking a GPU that lights the screen resets that screen, so it stays opt-in.
+  case "$GPUTEST" in on|off) ;; *) stop "--gpu-test takes on or off";; esac
+  # the cached kexts live under the running macOS; NMXAccel is built per-OS (Tahoe privatised IOAcceleratorFamily2),
+  # NMXGPU and NMXNPU are the same binaries on 15 and 26. A driver with no kexts for this macOS stops below.
+  KMAJ=$(sw_vers -productVersion); KMAJ=${KMAJ%%.*}; KD=/Library/NullMoth/kexts/$KMAJ
+  GK=$KD/NMXGPU.kext; GFW=/Library/NullMoth/firmware; EXT=/Library/Extensions
+  GA=$KD/NMXAccel.kext; GU=/Library/NullMoth/gpu-userland; GB=/Library/GPUBundles
+  GN=$KD/NMXNPU.kext
+  MAN="$(dirname "${TOOL:-/nonexistent}")/nullmoth-gpu-firmware.txt"; [ -f "$MAN" ] || MAN="$(dirname "$0")/nullmoth-gpu-firmware.txt"
+  # vendors of the display-class PCI functions present (class 03xxxx; ioreg prints vendor-id/class-code little-endian)
+  # (the two keys come in either order, so each device's pair is printed when the next device starts)
+  VENDORS=$(ioreg -r -c IOPCIDevice -l -w0 | LC_ALL=C awk -F'<|>' '/\+-o /{if (c=="03") print v; c=""; v=""}
+    /"vendor-id" =/{v=substr($2,3,2) substr($2,1,2)} /"class-code" =/{c=substr($2,5,2)} END{if (c=="03") print v}' | sort -u)
+  WANT=""; for v in $VENDORS; do case $v in 1002) WANT="$WANT -nmxamd";; 8086) WANT="$WANT -nmxintel";; esac; done
+  # NPUs: Intel's is a processing accelerator (class 12xxxx), AMD's Ryzen AI NPU a signal-processing controller (1180xx)
+  NPUS=$(ioreg -r -c IOPCIDevice -l -w0 | LC_ALL=C awk -F'<|>' 'function out(){if ((c=="12" && v=="8086") || (c=="11" && s=="80" && v=="1022")) print v}
+    /\+-o /{out(); c=""; s=""; v=""} /"vendor-id" =/{v=substr($2,3,2) substr($2,1,2)} /"class-code" =/{c=substr($2,5,2); s=substr($2,3,2)} END{out()}' | sort -u)
+  [ -n "$NPUS" ] && [ -d "$GN" ] && WANT="$WANT -nmxnpu"
+  BKC="$C.nullmoth-gputest-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKC" || stop "could not back up $C$(ro_why "$C")"
+  ga() {  # $1 = add|del, $2 = boot argument; the config and NVRAM together
+    local a new="" nv=""
+    for a in $(get NVRAM.Add.$B.boot-args); do [ "$a" = "$2" ] || new="$new $a"; done
+    [ "$1" = add ] && new="$new $2"; new=${new# }
+    if has NVRAM.Add.$B.boot-args; then plutil -replace NVRAM.Add.$B.boot-args -string "$new" "$C"; else plutil -insert NVRAM.Add.$B.boot-args -string "$new" "$C"; fi
+    for a in $(nvram boot-args 2>/dev/null | cut -f2-); do [ "$a" = "$2" ] || nv="$nv $a"; done
+    [ "$1" = add ] && nv="$nv $2"; nvram_boot_args "${nv# }" || note "could not write boot-args to NVRAM or the OpenCore config"; }
+  auxkc() {
+    K=/System/Library/Kernels/kernel; KA=(--allow-missing-kdk); [ -f "$K" ] && KA+=(--kernel "$K")
+    kmutil create -n aux --volume-root / "${KA[@]}" -B /System/Library/KernelCollections/BootKernelExtensions.kc \
+      -S /System/Library/KernelCollections/SystemKernelExtensions.kc --repository "$EXT" \
+      -A /Library/KernelCollections/AuxiliaryKernelExtensions.kc -z > "$ST/gputest-kmutil.log" 2>&1; }
+  # An Intel GPU switched off in OpenCore (disable-gpu on the iGPU, or -wegnoigpu) is not on macOS's PCI list at all:
+  # Lilu terminates its PCI device (DeviceInfo::processSwitchOff), so the scan above finds nothing, and 2.0.3 stopped with
+  # "no AMD or Intel GPU" on a Core Ultra laptop whose only GPU it was (chat photo). The test driver needs that GPU
+  # on, so "on" turns it back on (applied below, once the kernel collection took the driver) and records what it took
+  # out in $REEN, and "off" puts exactly that back.
+  # The CPU's own GPU: Intel's at 00:02.0; AMD's APU GPU (Raven Ridge and later, Steam Deck included) behind the internal
+  # bridge 00:08.1. It is looked for whenever that vendor's GPU is not visible, even when an NPU is: the Core Ultra 135U
+  # in the photo has an NPU, and an "anything found" test would have installed the NPU driver and left the GPU off.
+  REEN=/Library/NullMoth/gputest-reenabled; IGOFF=""
+  case "$(sysctl -n machdep.cpu.vendor 2>/dev/null)" in
+    GenuineIntel) IGPU="PciRoot(0x0)/Pci(0x2,0x0)"; IGV=8086; IGW=-nmxintel; IGN=Intel;;
+    AuthenticAMD) IGPU="PciRoot(0x0)/Pci(0x8,0x1)/Pci(0x0,0x0)"; IGV=1002; IGW=-nmxamd; IGN=AMD;;
+    *) IGPU=""; IGV=""; IGW=""; IGN="";;
+  esac
+  if [ "$GPUTEST" = on ] && [ -n "$IGV" ] && ! echo " $VENDORS " | grep -q " $IGV "; then
+    has "DeviceProperties.Add.$IGPU.disable-gpu" && IGOFF="disable-gpu"
+    # -wegnoigpu (WhateverGreen) switches off Intel's built-in GPU only
+    [ "$IGV" = 8086 ] && for a in $(get NVRAM.Add.$B.boot-args) $(nvram boot-args 2>/dev/null | cut -f2-); do [ "$a" = -wegnoigpu ] && IGOFF="$IGOFF -wegnoigpu"; done
+    IGOFF=$(echo $IGOFF | tr ' ' '\n' | sort -u | tr '\n' ' '); IGOFF=${IGOFF% }
+    if [ -n "$IGOFF" ]; then VENDORS="$VENDORS $IGV"; WANT="$WANT $IGW"; note "the $IGN GPU is switched off in OpenCore ($IGOFF): it is turned back on for the test driver"; fi
+  fi
+  # An AMD GPU that Apple's own drivers on this Mac list (RX 400/500, Vega, RX 5000/6000 cards Apple shipped) already
+  # runs with Metal; the test driver took such cards anyway and stopped them at attach (RX 580 and RX 6800/6900 Macs).
+  #Apple's lists are read from this Mac's kexts, so they match its macOS. Other AMD GPUs keep it.
+  if [ "$GPUTEST" = on ] && echo " $WANT " | grep -q " -nmxamd "; then
+    AMDIDS=$(ioreg -r -c IOPCIDevice -l -w0 | LC_ALL=C awk -F'<|>' '/\+-o /{if (c=="03" && v=="1002") print d; c=""; v=""; d=""}
+      /"vendor-id" =/{v=substr($2,3,2) substr($2,1,2)} /"device-id" =/{d=toupper(substr($2,3,2) substr($2,1,2))} /"class-code" =/{c=substr($2,5,2)}
+      END{if (c=="03" && v=="1002") print d}' | sort -u)
+    APPLEIDS=$(for k in /System/Library/Extensions/AMD*Controller.kext /System/Library/Extensions/AMDRadeonX*.kext; do
+      [ -f "$k/Contents/Info.plist" ] && plutil -p "$k/Contents/Info.plist" 2>/dev/null; done | grep -oE '0x[0-9A-Fa-f]{4}1002' | cut -c3-6 | tr a-f A-F | sort -u)
+    OURS=""; for d in $AMDIDS; do echo "$APPLEIDS" | grep -qx "$d" && note "AMD GPU 1002:$d runs on Apple's own driver: the test driver leaves it alone" || OURS="$OURS $d"; done
+    if [ -n "$AMDIDS" ] && [ -z "$OURS" ]; then WANT=$(echo " $WANT " | sed 's/ -nmxamd / /'); WANT=$(echo $WANT)
+      [ -n "$WANT" ] || stop "this Mac's AMD GPU already runs on Apple's own driver, with Metal; the test driver is only for GPUs macOS has no driver for. Nothing was changed"; fi
+  fi
+  if [ "$GPUTEST" = on ]; then
+    [ -n "$WANT" ] || stop "this Mac has no AMD or Intel GPU for this driver (none is on macOS's PCI list, and no disable-gpu on ${IGPU:-the processor GPU} in OpenCore to undo)"
+    # /Library/GPUBundles is SIP-restricted (rootless.conf: KernelExtensionManagement), so the Vulkan drivers cannot be
+    # copied there while SIP's filesystem protection is on: 2.6.2 downloaded the firmware and then stopped "ditto:
+    # /Library/GPUBundles/nvmtl: Operation not permitted" on an RX 7600 Mac. Checked first, before anything is changed.
+    # The NVIDIA install sets these SIP bits; a Mac with only an AMD/Intel GPU never ran it.
+    if csrutil status 2>/dev/null | grep -qE 'status: enabled\.|Filesystem Protections: enabled'; then
+      cur=$(csr_of); want=$(( cur | SIP_BITS ))
+      if [ $want != $cur ]; then
+        if has NVRAM.Add.$B.csr-active-config; then plutil -replace NVRAM.Add.$B.csr-active-config -data "$(csr_data $want)" "$C"
+        else plutil -insert NVRAM.Add.$B.csr-active-config -data "$(csr_data $want)" "$C"; fi
+        plutil -lint "$C" >/dev/null || { cp -p "$BKC" "$C"; stop "editing the config failed - the original is restored"; }
+        ok "csr-active-config $(printf '0x%04X' $cur) -> $(printf '0x%04X' $want) in OpenCore's config (backup: $BKC)"
+      fi
+      stop "SIP still protects /Library/GPUBundles, where the AMD/Intel Vulkan drivers go. The SIP setting the driver needs is in OpenCore's config now: restart once (pick macOS in OpenCore as usual), then turn the AMD/Intel driver on again. Nothing else was changed"
+    fi
+    # The AMD/Intel driver is its own product (the nmx package, not part of the NVIDIA driver). The app passes the
+    # downloaded, checksum-verified package: its AMD/Intel kexts, GPU userland and NPU files are taken from a root-owned
+    # copy every time, so turning it on again also brings a newer package's build.
+    if [ -n "$PKG" ] && [ -n "$SHA" ] && [ -f "$PKG" ]; then
+      step "Taking the AMD/Intel driver from its package"
+      PKGDIR=$(mktemp -d /var/tmp/nullmoth-pkg.XXXX) || stop "could not make a folder to check the package in"
+      cp "$PKG" "$PKGDIR/" || stop "could not copy the package for checking"
+      PK=$PKGDIR/$(basename "$PKG")
+      [ "$(shasum -a 256 "$PK" | awk '{print $1}')" = "$SHA" ] || stop "package checksum does not match - download it again"
+      tar -xzf "$PK" -C "$PKGDIR" || stop "could not unpack the package"
+      PR="$PKGDIR/pkgroot"; (cd "$PR" && shasum -a 256 --strict -c SHA256SUMS --quiet) || stop "the package's files do not match its SHA256SUMS"
+      [ -d "$PR/Library/NullMoth/kexts/$KMAJ/NMXGPU.kext" ] || stop "this AMD/Intel driver package has no build for macOS $KMAJ"
+      mkdir -p /Library/NullMoth
+      for d in gpu-userland npu; do [ ! -d "$PR/Library/NullMoth/$d" ] || { rm -rf "/Library/NullMoth/$d" && ditto "$PR/Library/NullMoth/$d" "/Library/NullMoth/$d"; } || stop "could not copy $d"; done
+      # only the AMD/Intel and NPU kexts: the NVIDIA driver's own cached accelerators in the same folder stay as they are
+      for k in NMXGPU NMXAccel NMXNPU; do for m in 15 26; do s="$PR/Library/NullMoth/kexts/$m/$k.kext"; [ -d "$s" ] || continue
+        mkdir -p "/Library/NullMoth/kexts/$m" && rm -rf "/Library/NullMoth/kexts/$m/$k.kext" && ditto "$s" "/Library/NullMoth/kexts/$m/$k.kext" || stop "could not copy $k for macOS $m"; done; done
+      chown -R root:wheel /Library/NullMoth/kexts && chmod -R go-w /Library/NullMoth/kexts
+      ok "AMD/Intel driver taken from its package"
+    fi
+    [ -d "$GK" ] || stop "the AMD/Intel driver package is not downloaded yet - download it in 1401 first"
+    [ -f "$MAN" ] || stop "this copy of the app has no GPU firmware list"
+    step "Downloading the GPU firmware (linux-firmware, every file checked)"
+    COMMIT=$(awk 'NR==2{print}' "$MAN" | grep -oE 'raw/[0-9a-f]{40}' | cut -d/ -f2); [ -n "$COMMIT" ] || stop "the GPU firmware list names no commit"
+    FT="$GFW.new"; rm -rf "$FT"; mkdir -p "$FT" || stop "cannot create $FT"
+    # Only this Mac's hardware's firmware (the list holds every vendor's: 699 AMD GPU files alone). 1.14 test: all
+    # 847 files 8 at a time drew HTTP 429 from GitLab on an NPU-only Mac that needed 3 of them.
+    FWDIRS="LICENSES/"
+    for v in $VENDORS; do case $v in 1002) FWDIRS="$FWDIRS amdgpu/";; 8086) FWDIRS="$FWDIRS i915/ xe/";; esac; done
+    for v in $NPUS; do case $v in 8086) FWDIRS="$FWDIRS intel/vpu/";; 1022) FWDIRS="$FWDIRS amdnpu/";; esac; done
+    # shasum -c reads "<sha>  <path>" (two spaces); the list has one. WAS: the list was fed as is, so every check failed
+    # and --gpu-test on could never finish (1.14 test on an NPU-only Mac)
+    FWLIST="$FT.list"
+    { grep -v '^#' "$MAN" | awk -v dirs="$FWDIRS" 'BEGIN{n=split(dirs,d," ")} {for(i=1;i<=n;i++) if (index($2,d[i])==1) {print $1 "  " $2; next}}' > "$FWLIST" \
+      && [ -s "$FWLIST" ]; } || { rm -rf "$FT" "$FWLIST"; stop "the GPU firmware list has nothing for this Mac's hardware"; }
+    # One archive per folder first: fetching hundreds of files one by one drew HTTP 429 from GitLab and 503 from
+    # kernel.org on every try (1.14.1 reports and five more, an AMD GPU needs ~700 files). Only the listed
+    # files are kept from an archive, and every file is still checked against the list below.
+    mirror_fw "$FT" "$FWLIST"
+    FA="$FT.arc"
+    for d in $FWDIRS; do
+      # a folder the mirror filled completely needs no archive
+      awk -v d="$d" 'index($2,d)==1{print $2}' "$FWLIST" | while IFS= read -r p; do [ -f "$FT/$p" ] || echo x; done | grep -q x || continue
+      rm -rf "$FA"; mkdir -p "$FA" || break
+      curl -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 120 --retry 4 --retry-delay 5 "https://gitlab.com/kernel-firmware/linux-firmware/-/archive/$COMMIT/linux-firmware-$COMMIT.tar.gz?path=${d%/}" \
+        | tar -xzf - -C "$FA" --strip-components 1 2>/dev/null || { note "folder archive for $d not available, fetching its files one by one"; continue; }
+      awk -v d="$d" 'index($2,d)==1{print $2}' "$FWLIST" | while IFS= read -r p; do
+        [ -f "$FA/$p" ] && mkdir -p "$(dirname "$FT/$p")" && mv -f "$FA/$p" "$FT/$p"; done
+    done
+    rm -rf "$FA"
+    # what is still missing: each file from GitLab, else from kernel.org's mirror of the same commit, 2 at a time;
+    # curl's retries back off on 429 and 5xx. The file is the script's $2 (macOS xargs -I refuses a command over
+    # 255 bytes, so no {} substitution). Once GitLab refuses a file (2.6.2: HTTP 403 for every file on some networks,
+    # each printed and each costing a request), the rest go straight to kernel.org.
+    awk '{print $2}' "$FWLIST" | while IFS= read -r p; do [ -f "$FT/$p" ] || printf '%s\n' "$p"; done | xargs -P 2 -n 1 sh -c 'mkdir -p "$(dirname "$0/$2")" &&
+      { { [ ! -f "$0/.gitlab-refused" ] && curl -fsL --connect-timeout 15 --max-time 300 --retry 5 --retry-delay 2 -o "$0/$2" "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$1/$2"; } ||
+        { : > "$0/.gitlab-refused"; curl -fsSL --connect-timeout 15 --max-time 300 --retry 5 --retry-delay 2 -o "$0/$2" "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/$2?id=$1"; }; }' "$FT" "$COMMIT" \
+      || { rm -rf "$FT" "$FWLIST"; stop "downloading the GPU firmware failed (network?) - nothing was changed"; }
+    rm -f "$FT/.gitlab-refused"
+    (cd "$FT" && shasum -a 256 --strict -c --quiet < "$FWLIST") >/dev/null 2>&1 || { rm -rf "$FT" "$FWLIST"; stop "a GPU firmware file did not match its checksum - nothing was changed"; }
+    # the names drivers ask for that linux-firmware publishes as links (WHENCE "Link:"), within one directory only
+    grep '^#link ' "$MAN" | while read -r _ n _ tgt; do
+      case "$n/$tgt" in *..*|/*|*//*) continue;; esac
+      case "$tgt" in */*) continue;; esac
+      [ -f "$FT/$(dirname "$n")/$tgt" ] && ln -sfh "$tgt" "$FT/$n"
+    done
+    nvlegacy_fw "$FT" "$(dirname "$MAN")/nullmoth-nvidia-legacy-firmware.txt"
+    rm -rf "$GFW" && mv "$FT" "$GFW" && chown -R root:wheel "$GFW" && chmod -R go-w,a+rX "$GFW" || stop "cannot install the GPU firmware"
+    ok "GPU firmware installed ($(wc -l < "$FWLIST" | tr -d ' ') files for this Mac, $(du -sh "$GFW" | cut -f1))"; rm -f "$FWLIST"
+    step "Installing the AMD/Intel GPU driver"
+    rm -rf "$EXT/NMXGPU.kext" && ditto "$GK" "$EXT/NMXGPU.kext" && chown -R root:wheel "$EXT/NMXGPU.kext" && chmod -R 755 "$EXT/NMXGPU.kext" || stop "cannot copy NMXGPU.kext"
+    # Metal on the AMD/Intel GPU: its accelerator (NMXAccel) and the Vulkan drivers the Metal plugin runs on it (RADV, ANV)
+    if [ -d "$GA" ] && [ -d "$GU" ]; then
+      rm -rf "$EXT/NMXAccel.kext" && ditto "$GA" "$EXT/NMXAccel.kext" && chown -R root:wheel "$EXT/NMXAccel.kext" && chmod -R 755 "$EXT/NMXAccel.kext" || stop "cannot copy NMXAccel.kext"
+      ditto "$GU" "$GB/nvmtl" && chown -R root:wheel "$GB/nvmtl" && chmod -R go-w,a+rX "$GB/nvmtl" || stop "cannot copy the AMD/Intel Vulkan drivers"
+    else
+      note "this driver package has no AMD/Intel Metal accelerator: the GPU gets a screen, apps get no Metal on it"
+    fi
+    # the NPU driver (NMXNPU: Intel NPU, AMD Ryzen AI), when this Mac has an NPU
+    if [ -n "$NPUS" ] && [ -d "$GN" ]; then
+      rm -rf "$EXT/NMXNPU.kext" && ditto "$GN" "$EXT/NMXNPU.kext" && chown -R root:wheel "$EXT/NMXNPU.kext" && chmod -R 755 "$EXT/NMXNPU.kext" || stop "cannot copy NMXNPU.kext"
+    fi
+    # AMD NPU: the validation archive xrt-smi validate runs on this NPU's family (AMD's VTD, pinned, every file checked).
+    # Only the family present is fetched (the three together are 150 MB). Without it the NPU still works, only
+    # validate cannot, so a failed download is a note, not a stop.
+    AMDNPU=$(ioreg -r -c IOPCIDevice -l -w0 | LC_ALL=C awk -F'<|>' 'function out(){if (c=="11" && s=="80" && v=="1022") print d}
+      /\+-o /{out(); c=""; s=""; v=""; d=""} /"vendor-id" =/{v=substr($2,3,2) substr($2,1,2)} /"device-id" =/{d=substr($2,3,2) substr($2,1,2)}
+      /"class-code" =/{c=substr($2,5,2); s=substr($2,3,2)} END{out()}' | sort -u)
+    VT="$(dirname "$MAN")/nullmoth-npu-tests.txt"
+    VB=/Library/NullMoth/npu/xrt/share/amdxdna/bins
+    if [ -n "$AMDNPU" ] && [ -d "$EXT/NMXNPU.kext" ] && [ -f "$VT" ]; then
+      VC=$(awk 'NR==2{print}' "$VT" | grep -oE 'VTD/[0-9a-f]{40}' | cut -d/ -f2)
+      for d in $AMDNPU; do case $d in 1502) echo phx;; 17f0) echo strx;; 17f1|17f2|17f3|1b0a|1b0b|1b0c) echo npu3;; esac; done | sort -u | while read -r fam; do
+        grep -v '^#' "$VT" | awk -v f="$fam" '$2==f || $2=="license"' | while read -r sum _ p; do
+          case "$p" in *..*|/*) continue;; esac
+          if mkdir -p "$VB" && curl -fsSL --connect-timeout 15 --max-time 300 --retry 3 -o "$VB/.dl" "https://raw.githubusercontent.com/Xilinx/VTD/$VC/$p" \
+             && [ "$(shasum -a 256 "$VB/.dl" | cut -d' ' -f1)" = "$sum" ]; then mv -f "$VB/.dl" "$VB/$(basename "$p")"
+          else rm -f "$VB/.dl"; note "could not fetch the NPU validation archive $p (xrt-smi validate needs it; the NPU works without it)"; fi
+        done
+      done
+      [ ! -d "$VB" ] || { chown -R root:wheel "$VB"; chmod -R go-w,a+rX "$VB"; }
+    fi
+    if ! auxkc || ! kmutil inspect -a x86_64 -A /Library/KernelCollections/AuxiliaryKernelExtensions.kc 2>/dev/null | grep -q com.nullmoth.NMXGPU \
+       || { [ -d "$EXT/NMXAccel.kext" ] && ! kmutil inspect -a x86_64 -A /Library/KernelCollections/AuxiliaryKernelExtensions.kc 2>/dev/null | grep -q com.nullmoth.NMXAccel; } \
+       || { [ -d "$EXT/NMXNPU.kext" ] && ! kmutil inspect -a x86_64 -A /Library/KernelCollections/AuxiliaryKernelExtensions.kc 2>/dev/null | grep -q com.nullmoth.NMXNPU; }; then
+      rm -rf "$EXT/NMXGPU.kext" "$EXT/NMXAccel.kext" "$EXT/NMXNPU.kext"; auxkc; cp -p "$BKC" "$C"; stop "the kernel collection did not take NMXGPU/NMXAccel/NMXNPU (log: $ST/gputest-kmutil.log) - removed again"
+    fi
+    for a in $WANT; do ga add "${a#-}=1"; done
+    if [ -n "$IGOFF" ]; then
+      mkdir -p /Library/NullMoth && : > "$REEN" || stop "cannot record the Intel GPU settings in $REEN"
+      if [ "${IGOFF#*disable-gpu}" != "$IGOFF" ]; then   # the value as it was (data or bool), for "off" to put back
+        plutil -extract "DeviceProperties.Add.$IGPU.disable-gpu" xml1 -o - "$C" | sed -n '/<plist/,/<\/plist>/p' | sed '1d;$d' > "$REEN.value" \
+          && [ -s "$REEN.value" ] && plutil -remove "DeviceProperties.Add.$IGPU.disable-gpu" "$C" && echo disable-gpu >> "$REEN" \
+          || { cp -p "$BKC" "$C"; stop "could not take disable-gpu off the $IGN GPU - the original config is restored"; }
+      fi
+      [ "${IGOFF#*-wegnoigpu}" != "$IGOFF" ] && { ga del -wegnoigpu; echo -wegnoigpu >> "$REEN"; }
+      ok "$IGN GPU turned back on in OpenCore ($(tr '\n' ' ' < "$REEN"| sed 's/ $//') removed; Turn it off puts it back)"
+    fi
+    # the drivers' boot guards: an attach that never returned parks the driver until on/off clears this
+    nvram -d nullmoth-npu-attaching 2>/dev/null; nvram -d nullmoth-gpu-attaching 2>/dev/null
+  else
+    step "Removing the AMD/Intel GPU driver"
+    ga del nmxamd=1; ga del nmxintel=1; ga del nmxnpu=1
+    # an Intel or AMD GPU that "on" turned back on goes back off exactly as it was
+    if [ -f "$REEN" ]; then
+      if grep -qx disable-gpu "$REEN" && [ -s "$REEN.value" ] && ! has "DeviceProperties.Add.$IGPU.disable-gpu"; then
+        has "DeviceProperties.Add.$IGPU" || plutil -insert "DeviceProperties.Add.$IGPU" -dictionary "$C"
+        plutil -insert "DeviceProperties.Add.$IGPU.disable-gpu" -xml "$(cat "$REEN.value")" "$C" || note "could not put disable-gpu back on the $IGN GPU"
+      fi
+      grep -qx -- -wegnoigpu "$REEN" && ga add -wegnoigpu
+      ok "$IGN GPU switched off in OpenCore again, as it was before the test driver ($(tr '\n' ' ' < "$REEN" | sed 's/ $//'))"
+      rm -f "$REEN" "$REEN.value"
+    fi
+    nvram -d nullmoth-npu-attaching 2>/dev/null; nvram -d nullmoth-gpu-attaching 2>/dev/null
+    if [ -d "$EXT/NMXGPU.kext" ] || [ -d "$EXT/NMXAccel.kext" ] || [ -d "$EXT/NMXNPU.kext" ]; then
+      rm -rf "$EXT/NMXGPU.kext" "$EXT/NMXAccel.kext" "$EXT/NMXNPU.kext" && auxkc || note "the kernel collection rebuild reported an error (log: $ST/gputest-kmutil.log)"
+    fi
+    # the AMD/Intel Vulkan drivers come out of nvmtl by the names the cache holds; NVK's files are never touched
+    if [ -d "$GU" ]; then (cd "$GU" && find . -type f) | while read -r f; do rm -f "$GB/nvmtl/${f#./}"; done; rmdir "$GB/nvmtl/share/libdrm" "$GB/nvmtl/share" 2>/dev/null; fi
+    rm -rf "$GFW" /Library/NullMoth/npu/xrt/share/amdxdna/bins
+  fi
+  plutil -lint "$C" >/dev/null || { cp -p "$BKC" "$C"; stop "editing the config failed - the original is restored"; }
+  ok "AMD/Intel GPU driver $GPUTEST - takes effect at the next restart"; cleanup; echo "RESULT ok"; exit 0
+fi
+}
+
+phase_remove_driver() {
 if [ $REMOVE = 1 ]; then
   step "Removing the NullMoth driver"
   if [ -f "$STATE" ]; then
+    # shellcheck disable=SC1090 # the file is chosen at run time and checked before it is sourced
     . "$STATE" || stop "the install record is invalid - nothing changed"
   else
     # A driver installed from the 1401 stick, by hand, or by an app whose record was lost has no install record, and
-    # removal used to stop here (1.8 log 10-10), leaving the user with a driver they could not take out. Without a
+    # removal used to stop here (1.8 log), leaving the user with a driver they could not take out. Without a
     # record nothing is restored from a backup: the driver's own settings come out of the OpenCore config this Mac
     # started from (or the one selected), and the uninstaller removes its files.
     CONFIG_SHA_AFTER=""; ADDED_ARGS=""; REMOVED_ARGS=""; CONFIG_BACKUP_REL=""
@@ -1171,7 +1963,7 @@ if [ $REMOVE = 1 ]; then
   # The boot picker's "Remove driver" runs this at the next start, before anything has mounted the EFI partition, so a
   # record holding only a config path (/Volumes/EFI/...) or a partition that is no longer attached stopped here and the
   # driver stayed off but installed, start after start (1.6-1.9 recover logs: "the recorded config is missing", "could
-  # not mount the recorded OpenCore partition"; Discord 10-11). The partition OpenCore started this Mac from is the one
+  # not mount the recorded OpenCore partition"; Discord). The partition OpenCore started this Mac from is the one
   # whose picker asked for the removal, so it is used instead.
   if [ -z "$C" ] && [ -z "$CFG" ] && [ "$EFI" = auto ] && { [ -n "${EFI_UUID:-}" ] || [ -n "${CONFIG_PATH:-}" ]; }; then
     note "the recorded OpenCore config was not found; using the partition this Mac started from"
@@ -1185,7 +1977,7 @@ if [ $REMOVE = 1 ]; then
   if [ -n "$C" ]; then
     [ -f "$C" ] && plutil -lint "$C" >/dev/null || stop "the OpenCore config is missing or invalid - nothing changed"
     # The backup is used only when the config is unchanged since the install; otherwise the driver's settings are taken
-    # out of the current config in place. A missing backup stopped removal outright (user reports 10-08), although the
+    # out of the current config in place. A missing backup stopped removal outright (user reports), although the
     # in-place path below needs no backup at all - so it is a note, and that path runs.
     [ -f "$MP/${CONFIG_BACKUP_REL:-}" ] || note "the recorded OpenCore backup is not on this partition; the driver's settings are removed from the current config instead"
   fi
@@ -1211,7 +2003,7 @@ if [ $REMOVE = 1 ]; then
       done
       args=$(get NVRAM.Add.$B.boot-args); new=""
       for a in $args; do
-        case "$a" in nvfb=*|nvaccel=*|nvfbheads=*|-nvkmsnosmooth|-nvoff) continue;; esac
+        case "$a" in nvfb=*|nvaccel=*|nvfbheads=*|-nvkmsnosmooth|-nvoff|nmhybrid=*) continue;; esac
         # AMFI settings may belong to another driver or an earlier system setup.
         # Remove shared settings only when the install record owns the token.
         case " $ADDED_ARGS " in *" $a "*) ;; *) new="$new $a";; esac
@@ -1221,13 +2013,31 @@ if [ $REMOVE = 1 ]; then
         case " $new " in *" $a "*) ;; *) new="$new $a";; esac
       done
       plutil -replace NVRAM.Add.$B.boot-args -string "${new# }" "$C" || stop "could not stage boot arguments - nothing changed"
-      if [ "$(csr_of)" = "${NEW_CSR:-x}" ]; then plutil -replace NVRAM.Add.$B.csr-active-config -data "$(csr_data "$OLD_CSR")" "$C" || stop "could not stage the recorded SIP setting - nothing changed"; fi
+      if [ "$(csr_of)" = "${NEW_CSR:-x}" ]; then plutil -replace NVRAM.Add.$B.csr-active-config -data "$(csr_data "${OLD_CSR:-}")" "$C" || stop "could not stage the recorded SIP setting - nothing changed"; fi
       if [ -n "${OLD_SBM:-}" ] && [ "$(get Misc.Security.SecureBootModel)" = Disabled ]; then plutil -replace Misc.Security.SecureBootModel -string "$OLD_SBM" "$C" || stop "could not stage SecureBootModel - nothing changed"; fi
       i=$(tool_index); if [ -n "$i" ]; then plutil -remove Misc.Tools.$i "$C" || stop "could not stage removal of the picker tool - nothing changed"; fi
       # the start-once entry goes with the driver (it only switches the driver off), and so does a boot logo entry an
       # earlier version added
       i=$(once_index); if [ -n "$i" ]; then plutil -remove Misc.Tools.$i "$C" || stop "could not stage removal of the start-once entry - nothing changed"; fi
-      i=$(logo_index); if [ -n "$i" ]; then plutil -remove UEFI.Drivers.$i "$C" || stop "could not stage removal of the boot logo entry - nothing changed"; rm -f "$MP/$OCREL/Drivers/$LOGO_FILE"; fi
+      # NMTrust goes with the driver it lets through (with no driver its list is empty and it changes nothing, but it is ours)
+      ti=""; j=0; while p=$(get Kernel.Add.$j.BundlePath); do [ "$p" = NMTrust.kext ] && ti=$j; j=$((j+1)); done
+      # Files in the EFI are deleted only once the staged config is published (EFIDEL, below): $C is a staged copy here,
+      # and a file deleted now would be missing from under the live config if the uninstaller then stopped (OpenCore
+      # complains about a missing kext at every start, and stops on a missing driver).
+      EFIDEL=()
+      if [ -n "$ti" ]; then plutil -remove Kernel.Add.$ti "$C" || stop "could not stage removal of NMTrust - nothing changed"
+        EFIDEL+=("$(dirname "$ORIGINAL_CONFIG")/Kexts/NMTrust.kext"); fi
+      # Code signing was switched on here: the arguments that were the user's own before go back (the driver's own do
+      # not: the driver is leaving). The record itself goes after the config is published.
+      if [ -f "$CSREC" ]; then
+        ua=""; while IFS= read -r l; do case "$l" in
+          USERARG=amfi_get_out_of_my_way=0x1|USERARG=amfi=0x80|USERARG=ipc_control_port_options=0) ua="$ua ${l#USERARG=}";; esac; done < "$CSREC"
+        if [ -n "$ua" ]; then cur=" $(get NVRAM.Add.$B.boot-args) "
+          for a in $ua; do case "$cur" in *" $a "*) ;; *) cur="$cur$a ";; esac; done
+          plutil -replace NVRAM.Add.$B.boot-args -string "$(echo $cur)" "$C" || stop "could not stage your own boot arguments - nothing changed"
+        fi
+      fi
+      i=$(logo_index); if [ -n "$i" ]; then plutil -remove UEFI.Drivers.$i "$C" || stop "could not stage removal of the boot logo entry - nothing changed"; EFIDEL+=("$MP/$OCREL/Drivers/$LOGO_FILE"); fi
       # put the boot picker back the way it was before install, when this install changed it (SET_*) and nothing has
       # changed it away from our value since. An empty recorded value means the key was absent before, so remove it.
       restore_boot() {  # $1 key, $2 type, $3 our-target, $4 owned(0/1), $5 recorded-old
@@ -1249,9 +2059,12 @@ if [ $REMOVE = 1 ]; then
     # (1.0.0's could not remove the driver when no other kext was installed)
     UN="$(cd "$(dirname "$0")" && pwd)/nullmoth-uninstall.sh"; [ -x "$UN" ] || UN=$ST/uninstall.sh
     [ -x "$UN" ] || stop "no uninstaller in $ST"
-    [ "$UN" != "$ST/uninstall.sh" ] && cp "$UN" "$ST/uninstall.sh" 2>/dev/null
-    "$UN" "${DRIVER_BACKUP:-}" 2>&1 | sed 's/^/NOTE /'
+    [ "$UN" != "$ST/uninstall.sh" ] && { cp "$UN" "$ST/uninstall.sh" 2>/dev/null || note "could not keep a copy of the uninstaller in $ST"; }
+    NM_REMOVE_VIA="the Liberator app (Remove)" "$UN" "${DRIVER_BACKUP:-}" 2>&1 | sed 's/^/NOTE /'
     rc=${PIPESTATUS[0]}; [ "$rc" = 0 ] || stop "the driver uninstaller failed (exit $rc)"
+    # Game Mode is part of what the app installs: removing the driver removes it too (it restores what it changed)
+    [ -f "$(dirname "$0")/nullmoth-gamemode-service.sh" ] && /bin/bash "$(dirname "$0")/nullmoth-gamemode-service.sh" remove 2>&1 | sed 's/^/NOTE /' || true
+    rm -rf "$ST/hybrid" "$ST/kexts/NMIntelFB.kext"   # hybrid laptop mode goes with the driver (its kext and boot argument are removed above)
     ok "driver files removed and the kernel collection rebuilt"
     # With the driver gone the Mac falls back to the Intel iGPU or the firmware framebuffer, but WindowServer still has
     # the resolution, refresh rate and arrangement it saved while the NVIDIA card drove the screen; re-applying a mode
@@ -1269,8 +2082,13 @@ if [ $REMOVE = 1 ]; then
   if [ -n "$C" ]; then
     mv -f "$C" "$ORIGINAL_CONFIG" || stop "could not publish OpenCore removal settings; recovery remains available"
     C=$ORIGINAL_CONFIG
+    for x in ${EFIDEL[@]+"${EFIDEL[@]}"}; do rm -rf "$x"; done      # nothing names these files any more
+    rm -f "$CSREC"
     rm -f "$MP/${OCREL:-EFI/OC}/Tools/$TOOL_FILE" || stop "could not remove the picker tool; recovery remains available"
     ok "OpenCore removal settings published"
+    if [ "${NATIVE:-0}" != 1 ]; then
+      strip_driver_nvram_args && ok "the driver's boot-args are out of this Mac's NVRAM" || note "could not clear the driver's boot-args from NVRAM; OpenCore rewrites them at the next start"
+    fi
   fi
   if [ "${NATIVE:-0}" = 1 ]; then
     strip_native_args "$ADDED_ARGS" || stop "could not take the driver's boot-args out of NVRAM (the driver files are already removed)"
@@ -1285,61 +2103,323 @@ if [ $REMOVE = 1 ]; then
   remove_nvram_hook
   ok "done - restart to finish"; cleanup; echo "RESULT ok"; exit 0
 fi
+}
 
-# Preparation is for an upgrade from macOS 15. On macOS 26, parking the driver would
-# leave update-pending waiting for a major-version change that cannot happen.
-if [ "$UPD" = prepare ]; then
-  PREPARE_MAJOR=$(sw_vers -productVersion); PREPARE_MAJOR=${PREPARE_MAJOR%%.*}
-  [ "$PREPARE_MAJOR" = 15 ] || stop "Tahoe preparation requires macOS 15; this Mac already runs macOS $PREPARE_MAJOR. Use the normal driver install or update."
+phase_xe_graphics() {
+if [ -n "${XE:-}" ]; then
+  [ "$XE" != on ] || codesign_leave "WhateverXe was not measured with code signing on" || stop "code signing could not be switched off for WhateverXe; nothing else was changed"
+  # Intel Xe graphics through WhateverXe (b00t0x, BSD-3), for the Tiger Lake, Alder Lake and Raptor Lake GPUs it accepts.
+  # WhateverXe needs two things from its author that NullMoth does not redistribute: the WhateverXe Graphics package
+  # (Apple's Intel graphics drivers, adapted and re-signed) and AMFIAnchor with its injector, the Lilu plugin that
+  # trusts the package's signing CA while AMFI stays on. All are downloaded here, on this Mac, from the author's own
+  # GitHub at pinned versions, each checked against its SHA-256; there is no mirror for them. WhateverXe's own rules apply: Lilu first, WhateverGreen off, SIP at least 0x803, and the package
+  # installed only after a start with WhateverXe loaded. So "on" runs twice: the first adds the kexts to OpenCore and
+  # asks for a restart, the second installs the graphics package. "Off" undoes exactly what "on" recorded.
+  case "$XE" in on|off) ;; *) stop "--xe takes on or off";; esac
+  XS=$ST/xe-state; KX="$(dirname "$C")/Kexts"; XG=85767abfcebaa200b4fee22a1a198d08c9bdb1b0
+  XPKG_URL=https://github.com/b00t0x/WhateverXe-Graphics/releases/download/v0.4.6/WhateverXe-Graphics-0.4.6.pkg
+  XPKG_SHA=70d5045937c3d34dabf6c5b7faf001bec904f6c64b6c1d4d0d350bea62200933
+  XANC_URL=https://github.com/b00t0x/AMFIAnchor/releases/download/0.1.2/AMFIAnchor-0.1.2-Release.zip
+  XANC_SHA=7c4f416bf97e599cf9fe85347ad55a3c454e0eb9944a439a1b04ad16e8beb8bd
+  # the injector is a codeless kext (one Info.plist carrying the signing anchor); the release zip does not hold it, so it
+  # is read from the author's repository at the same tag and checked the same way
+  XINJ_URL=https://raw.githubusercontent.com/b00t0x/AMFIAnchor/0.1.2/Injectors/AMFIAnchorInjector.kext/Contents/Info.plist
+  XINJ_SHA=787000ebd869d2654d169098daa6e8dac646caf29b842695833f9d5847e2ec68
+  XUNI_URL=https://raw.githubusercontent.com/b00t0x/WhateverXe-Graphics/$XG/uninstall.sh
+  XUNI_SHA=7fe12e97ea090a39fcae4ca1ed6be3871c1516125ce9c02913afb0a7431ff1d4
+  kix() { local i=0 p; while p=$(get Kernel.Add.$i.BundlePath); do [ "$p" = "$1" ] && { echo $i; return; }; i=$((i+1)); done; }
+  upstream() {  # $1 url, $2 sha256, $3 file: the author's GitHub only, never a mirror
+    [ -n "$KT" ] || KT=$(mktemp -d) || stop "could not create a download folder"
+    curl -fsSL --connect-timeout 20 --speed-limit 1024 --speed-time 120 --retry 2 --retry-delay 3 -o "$KT/$3" "$1" \
+      || stop "$3 could not be downloaded from its author ($1). Check the internet connection and try again"
+    [ "$(shasum -a 256 "$KT/$3" | awk '{print $1}')" = "$2" ] || stop "$3 did not match its SHA-256; nothing was changed. Try again"; }
+  xe_pkg_in() { pkgutil --pkgs 2>/dev/null | grep -q '^org\.b00t0x\.WhateverXe\.'; }
+  # $3 = executable ("-" for a codeless kext), $4/$5 = MinKernel/MaxKernel (empty = no limit)
+  ent() { local x="Contents/MacOS/${1%.kext}"; [ "$3" = - ] && x=""
+    printf '{"Arch":"x86_64","BundlePath":"%s","Comment":"%s","Enabled":true,"ExecutablePath":"%s","MaxKernel":"%s","MinKernel":"%s","PlistPath":"Contents/Info.plist"}' "$1" "$2" "$x" "$5" "$4"; }
+  if [ "$XE" = on ]; then
+    [ "$(sysctl -n machdep.cpu.vendor 2>/dev/null)" = GenuineIntel ] || stop "Intel Xe graphics needs an Intel processor"
+    # the processor GPU at 00:02.0 (class 03): the IDs WhateverXe 0.8.7 selects a backend for (docs/device-selection.md)
+    XID=$(ioreg -r -c IOPCIDevice -l -w0 | LC_ALL=C awk -F'<|>' '/\+-o /{if (c=="03" && v=="8086") print d; c=""; v=""; d=""}
+      /"vendor-id" =/{v=substr($2,3,2) substr($2,1,2)} /"device-id" =/{d=toupper(substr($2,3,2) substr($2,1,2))} /"class-code" =/{c=substr($2,5,2)}
+      END{if (c=="03" && v=="8086") print d}' | head -1)
+    [ -n "$XID" ] || stop "macOS does not see the Intel GPU (it may be switched off in OpenCore with disable-gpu or -wegnoigpu)"
+    # shellcheck disable=SC2194 # membership test: the fixed list is the case word and the value is the pattern
+    case " 9A40 9A49 9A59 9A60 9A68 9A70 9A78 9AC0 9AC9 9AD9 9AF8 46D0 46D1 46D2 46D3 46D4 4626 4628 462A 46A0 46A1 46A2 46A3 46A6 46A8 46AA 46B0 46B1 46B2 46B3 46C0 46C1 46C2 46C3 A720 A7A0 A7A8 A7AA A7AB A721 A7A1 A7A9 A7AC A7AD 4680 4682 4688 468A 468B 4690 4692 4693 A780 A781 A782 A783 A788 A789 A78A A78B " in
+      *" $XID "*) ;; *) stop "this Intel GPU (8086:$XID) is not one WhateverXe supports (Tiger Lake, Alder Lake and Raptor Lake Xe graphics)";; esac
+    # WhateverXe 0.8.7 runs on Sequoia 15.8 and later and on Tahoe 26.7 and later; its Graphics package stops before
+    # macOS 27 (tools/policy.json: Tahoe "before": "27"), and the test below refuses 27 too
+    XV=$(sw_vers -productVersion); XM=${XV%%.*}; XN=${XV#*.}; XN=${XN%%.*}
+    # its Graphics package's own policy (v0.4.6 tools/policy.json): Sequoia 15.8 up to (not) 15.9, Tahoe 26.7 up to (not) 27
+    { [ "$XM" = 15 ] && [ "$XN" = 8 ]; } || { [ "$XM" = 26 ] && [ "$XN" -ge 7 ]; } || stop "WhateverXe needs macOS 15.8 (not 15.9 or later), or 26.7 or later before 27 (this Mac has $XV)"
+    # one Intel GPU driver at a time: the AMD/Intel test driver (NMXGPU) takes the same GPU
+    for a in $(get NVRAM.Add.$B.boot-args) $(nvram boot-args 2>/dev/null | cut -f2-); do
+      [ "$a" = -nmxintel ] && stop "the AMD / Intel test driver is on for this Intel GPU - turn it off first"; done
+    if kmutil showloaded --list-only 2>/dev/null | grep -q 'org\.b00t0x\.WhateverXe '; then
+      # An older WhateverXe in OpenCore (0.6 / 0.7 / 0.8.0 ...) is updated to the pinned 0.8.7 first: the graphics package
+      # pinned here is the one made for 0.8.7, and in the first-login reports most iGPU-only Macs without Metal ran an
+      # older WhateverXe (Raptor Lake 0.6.1: 1 of 9 with Metal; 0.8.6 on Alder and Tiger Lake: 16 of 16).
+      XLV=$(kmutil showloaded --list-only 2>/dev/null | sed -n 's/.*org\.b00t0x\.WhateverXe (\([0-9.]*\)).*/\1/p' | head -1)
+      if [ -n "$XLV" ] && [ "$XLV" != 0.8.7 ] && [ -d "$KX/WhateverXe.kext" ]; then
+        step "Updating WhateverXe $XLV to 0.8.7 in OpenCore (the graphics package is made for 0.8.7)"
+        fetch_kext WhateverXe.kext "$KX"
+        XOLD="$KX/.WhateverXe-$XLV.nullmoth-old"; rm -rf "$XOLD"
+        mv "$KX/WhateverXe.kext" "$XOLD" || stop "could not set the old WhateverXe aside$(ro_why "$KX")"
+        ditto "$KT/WhateverXe.kext.x/WhateverXe.kext" "$KX/WhateverXe.kext" \
+          || { rm -rf "$KX/WhateverXe.kext"; mv "$XOLD" "$KX/WhateverXe.kext"; stop "could not put WhateverXe 0.8.7 into the EFI - the old one is back"; }
+        echo "CHANGE Kexts: WhateverXe $XLV -> 0.8.7 (the old one is kept at $XOLD)"
+        ok "WhateverXe updated to 0.8.7 - restart, then turn Intel Xe graphics on again to install its graphics package"
+        cleanup; echo "RESULT ok"; exit 0
+      fi
+      # second run: WhateverXe is loaded, so the graphics package goes in now
+      step "Installing WhateverXe Graphics (from its author, SHA-256 checked)"
+      upstream "$XPKG_URL" "$XPKG_SHA" WhateverXe-Graphics.pkg
+      installer -pkg "$KT/WhateverXe-Graphics.pkg" -target / > "$ST/xe-installer.log" 2>&1 || stop "the WhateverXe Graphics installer failed (log: $ST/xe-installer.log)"
+      xe_pkg_in || stop "the WhateverXe Graphics package did not record its install (log: $ST/xe-installer.log)"
+      ok "Intel Xe graphics installed - restart to use it"; cleanup; echo "RESULT ok"; exit 0
+    fi
+    [ -f "$XS" ] && { ok "WhateverXe is already in OpenCore's config - restart, then turn Intel Xe graphics on again to install its graphics package"; cleanup; echo "RESULT ok"; exit 0; }
+    step "Adding WhateverXe to OpenCore"
+    fetch_kext WhateverXe.kext "$KX"
+    upstream "$XANC_URL" "$XANC_SHA" AMFIAnchor.zip
+    ditto -x -k "$KT/AMFIAnchor.zip" "$KT/anc.x"
+    XANC_DIR=$(ls -d "$KT"/anc.x/*/AMFIAnchor.kext 2>/dev/null | head -1)
+    [ -n "$XANC_DIR" ] && [ -f "$XANC_DIR/Contents/Info.plist" ] || stop "AMFIAnchor could not be unpacked; nothing was changed"
+    upstream "$XINJ_URL" "$XINJ_SHA" AMFIAnchorInjector.plist
+    li=$(kix Lilu.kext); [ -n "$li" ] && [ -d "$KX/Lilu.kext" ] || stop "WhateverXe needs Lilu, and this OpenCore config has none"
+    BKC="$C.nullmoth-xe-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKC" || stop "could not back up $C$(ro_why "$C")"; ok "backed up the config to $BKC"
+    rec="BKC=$BKC"; fail=0
+    plutil -replace Kernel.Add.$li.Enabled -bool true "$C" || fail=1
+    # WhateverXe straight after Lilu, then AMFIAnchor and its injector (both Lilu plugins; AMFI stays on). An AMFIPass
+    # the user already has (for OCLP) is left as it is: it loads after the anchor. Older setups replaced it with the
+    # WhateverXe build of AMFIPass; "off" still undoes that from the state file.
+    [ -d "$KX/WhateverXe.kext" ] && rm -rf "$KX/WhateverXe.kext"
+    ditto "$KT/WhateverXe.kext.x/WhateverXe.kext" "$KX/WhateverXe.kext" || fail=1
+    [ -n "$(kix WhateverXe.kext)" ] || plutil -insert Kernel.Add.$((li + 1)) -json "$(ent WhateverXe.kext 'Intel Xe graphics (WhateverXe)')" "$C" || fail=1
+    echo "CHANGE Kernel -> Add: WhateverXe.kext (after Lilu)"
+    ai=$(kix AMFIAnchor.kext)
+    if [ -n "$ai" ]; then
+      [ "$(get Kernel.Add.$ai.Enabled)" = true ] || { plutil -replace Kernel.Add.$ai.Enabled -bool true "$C" || fail=1; rec="$rec
+ANC_ENABLED=1"; }
+    else
+      rm -rf "$KX/AMFIAnchor.kext"; ditto "$XANC_DIR" "$KX/AMFIAnchor.kext" || fail=1
+      plutil -insert Kernel.Add.$(( $(kix WhateverXe.kext) + 1 )) -json "$(ent AMFIAnchor.kext 'AMFIAnchor (loads the WhateverXe signing anchor, AMFI stays on)' '' 20.0.0 25.99.99)" "$C" || fail=1; rec="$rec
+ANC_ADDED=1"
+      echo "CHANGE Kernel -> Add: AMFIAnchor.kext (after WhateverXe)"
+    fi
+    ji=$(kix AMFIAnchorInjector.kext)
+    if [ -n "$ji" ]; then
+      [ "$(get Kernel.Add.$ji.Enabled)" = true ] || { plutil -replace Kernel.Add.$ji.Enabled -bool true "$C" || fail=1; rec="$rec
+INJ_ENABLED=1"; }
+    else
+      rm -rf "$KX/AMFIAnchorInjector.kext"; mkdir -p "$KX/AMFIAnchorInjector.kext/Contents" && cp "$KT/AMFIAnchorInjector.plist" "$KX/AMFIAnchorInjector.kext/Contents/Info.plist" || fail=1
+      plutil -insert Kernel.Add.$(( $(kix AMFIAnchor.kext) + 1 )) -json "$(ent AMFIAnchorInjector.kext 'AMFIAnchorInjector (the WhateverXe signing anchor)' - 20.0.0 25.99.99)" "$C" || fail=1; rec="$rec
+INJ_ADDED=1"
+      echo "CHANGE Kernel -> Add: AMFIAnchorInjector.kext (after AMFIAnchor)"
+    fi
+    wi=$(kix WhateverGreen.kext)
+    if [ -n "$wi" ] && [ "$(get Kernel.Add.$wi.Enabled)" = true ]; then
+      plutil -replace Kernel.Add.$wi.Enabled -bool false "$C" || fail=1; rec="$rec
+WEG_OFF=1"
+      echo "CHANGE Kernel -> Add: WhateverGreen.kext off (WhateverXe replaces it; it comes back with off)"
+    fi
+    # WhateverXe's required boot arguments (its README): only the ones not already there are added, and only those go with "off"
+    xa=" $(get NVRAM.Add.$B.boot-args) "
+    for a in -allow3d -disablegfxfirmware; do case "$xa" in *" $a "*) ;; *) xa="$xa$a "; rec="$rec\nARG=$a"; echo "CHANGE boot-args: add $a (WhateverXe needs it)";; esac; done
+    xa=$(echo $xa)
+    if has NVRAM.Add.$B.boot-args; then plutil -replace NVRAM.Add.$B.boot-args -string "$xa" "$C" || fail=1
+    else plutil -insert NVRAM.Add.$B.boot-args -string "$xa" "$C" || fail=1; fi
+    cur=$(csr_of); want=$(( cur | 0x803 ))
+    if [ "$want" != "$cur" ]; then
+      if has NVRAM.Add.$B.csr-active-config; then plutil -replace NVRAM.Add.$B.csr-active-config -data "$(csr_data $want)" "$C" || fail=1
+      else plutil -insert NVRAM.Add.$B.csr-active-config -data "$(csr_data $want)" "$C" || fail=1; fi
+      rec="$rec
+CSR_OLD=$cur
+CSR_NEW=$want"; echo "CHANGE csr-active-config $(printf '0x%04X' $cur) -> $(printf '0x%04X' $want) (WhateverXe needs at least 0x803)"
+    fi
+    if [ $fail = 1 ] || ! plutil -lint "$C" >/dev/null; then
+      cp -p "$BKC" "$C"; rm -rf "$KX/WhateverXe.kext"
+      case "$rec" in *ANC_ADDED=1*) rm -rf "$KX/AMFIAnchor.kext";; esac
+      case "$rec" in *INJ_ADDED=1*) rm -rf "$KX/AMFIAnchorInjector.kext";; esac
+      stop "editing the config failed - the original is restored"
+    fi
+    mkdir -p "$ST" && printf '%b\n' "$rec" > "$XS" || stop "could not record the change in $XS"
+    ok "WhateverXe added to OpenCore - restart (pick macOS in OpenCore as usual), then turn Intel Xe graphics on again to install its graphics package"
+    cleanup; echo "RESULT ok"; exit 0
+  fi
+  # off
+  [ -f "$XS" ] || xe_pkg_in || stop "Intel Xe graphics is not on"
+  if xe_pkg_in; then
+    step "Removing WhateverXe Graphics (its author's uninstall script, SHA-256 checked)"
+    upstream "$XUNI_URL" "$XUNI_SHA" xe-uninstall.sh
+    /bin/bash "$KT/xe-uninstall.sh" > "$ST/xe-uninstall.log" 2>&1 || stop "WhateverXe Graphics removal failed (log: $ST/xe-uninstall.log)"
+    ok "WhateverXe Graphics removed"
+  fi
+  if [ -f "$XS" ]; then
+    BKC=""; AMFI_KEPT=""; AMFI_ADDED=""; AMFI_ENABLED=""; ANC_ADDED=""; ANC_ENABLED=""; INJ_ADDED=""; INJ_ENABLED=""; WEG_OFF=""; CSR_OLD=""; CSR_NEW=""; XARGS=""
+    # one key=value per line; only these keys are read, never evaluated
+    while IFS= read -r l; do case "$l" in
+      BKC=*) BKC=${l#BKC=};; AMFI_KEPT=1) AMFI_KEPT=1;; AMFI_ADDED=1) AMFI_ADDED=1;; AMFI_ENABLED=1) AMFI_ENABLED=1;;
+      ANC_ADDED=1) ANC_ADDED=1;; ANC_ENABLED=1) ANC_ENABLED=1;; INJ_ADDED=1) INJ_ADDED=1;; INJ_ENABLED=1) INJ_ENABLED=1;;
+      WEG_OFF=1) WEG_OFF=1;; CSR_OLD=[0-9]*) CSR_OLD=${l#CSR_OLD=};; CSR_NEW=[0-9]*) CSR_NEW=${l#CSR_NEW=};;
+      ARG=-allow3d|ARG=-disablegfxfirmware) XARGS="$XARGS ${l#ARG=}";; esac; done < "$XS"
+    BKO="$C.nullmoth-xeoff-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKO" || stop "could not back up $C$(ro_why "$C")"; fail=0
+    i=$(kix WhateverXe.kext); [ -n "$i" ] && { plutil -remove Kernel.Add.$i "$C" || fail=1; }; rm -rf "$KX/WhateverXe.kext"
+    # the anchor loader and its injector: removed when this setup added them, switched back off when it only enabled them
+    i=$(kix AMFIAnchorInjector.kext)
+    if [ "$INJ_ADDED" = 1 ]; then [ -n "$i" ] && { plutil -remove Kernel.Add.$i "$C" || fail=1; }; rm -rf "$KX/AMFIAnchorInjector.kext"
+    elif [ "$INJ_ENABLED" = 1 ] && [ -n "$i" ]; then plutil -replace Kernel.Add.$i.Enabled -bool false "$C" || fail=1; fi
+    i=$(kix AMFIAnchor.kext)
+    if [ "$ANC_ADDED" = 1 ]; then [ -n "$i" ] && { plutil -remove Kernel.Add.$i "$C" || fail=1; }; rm -rf "$KX/AMFIAnchor.kext"
+    elif [ "$ANC_ENABLED" = 1 ] && [ -n "$i" ]; then plutil -replace Kernel.Add.$i.Enabled -bool false "$C" || fail=1; fi
+    i=$(kix AMFIPass.kext)
+    if [ "$AMFI_ADDED" = 1 ]; then [ -n "$i" ] && { plutil -remove Kernel.Add.$i "$C" || fail=1; }; rm -rf "$KX/AMFIPass.kext"
+    elif [ "$AMFI_KEPT" = 1 ] && [ -d "$KX/AMFIPass.kext.nullmoth-xe" ]; then rm -rf "$KX/AMFIPass.kext"; mv "$KX/AMFIPass.kext.nullmoth-xe" "$KX/AMFIPass.kext" || fail=1
+      [ "$AMFI_ENABLED" = 1 ] && [ -n "$i" ] && { plutil -replace Kernel.Add.$i.Enabled -bool false "$C" || fail=1; }; fi
+    i=$(kix WhateverGreen.kext); [ "$WEG_OFF" = 1 ] && [ -n "$i" ] && { plutil -replace Kernel.Add.$i.Enabled -bool true "$C" || fail=1; }
+    if [ -n "$XARGS" ]; then xa=""; for a in $(get NVRAM.Add.$B.boot-args); do case " $XARGS " in *" $a "*) ;; *) xa="$xa $a";; esac; done
+      plutil -replace NVRAM.Add.$B.boot-args -string "${xa# }" "$C" || fail=1; fi
+    # SIP goes back only when nothing else changed it since
+    [ -n "$CSR_NEW" ] && [ "$(csr_of)" = "$CSR_NEW" ] && { plutil -replace NVRAM.Add.$B.csr-active-config -data "$(csr_data "$CSR_OLD")" "$C" || fail=1; }
+    if [ $fail = 1 ] || ! plutil -lint "$C" >/dev/null; then cp -p "$BKO" "$C"; stop "editing the config failed - it is as it was (backup: $BKO)"; fi
+    rm -f "$XS"; ok "WhateverXe taken out of OpenCore (backup: $BKO)"
+  fi
+  ok "Intel Xe graphics off - restart to finish"; cleanup; echo "RESULT ok"; exit 0
 fi
+}
 
-# "--update prepare" with a package is the one-button Tahoe path: install or update the driver first, then prepare.
-INSTALL_THEN_PREPARE=0; [ "$UPD" = prepare ] && [ -n "$PKG" ] && INSTALL_THEN_PREPARE=1
-# the app's test-driver switch runs setup without a package; 1.14 sent it through the package check
-# ("STOP package not found:", 4 uploads in the first hour of 1.14), so the switch did not work
-if [ -z "$USBMAP" ] && [ -z "$VERB" ] && [ -z "$EFIREAD" ] && [ -z "${GPUTEST:-}" ] && [ -z "${BACKLIGHT:-}" ] && [ -z "${HIDPI:-}" ] && [ -z "${GG:-}" ] && { [ -z "$UPD" ] || [ $INSTALL_THEN_PREPARE = 1 ]; }; then
-# This driver is built for macOS 15 and 26 only and never installs anywhere else, whatever the app's page allowed (the
-# app refuses too, and the kexts refuse to start on any other Darwin).
-driver_os_ok "$(sw_vers -productVersion 2>/dev/null)" || stop "the driver is built for macOS 15 and 26; this Mac runs macOS $(sw_vers -productVersion 2>/dev/null). Nothing was changed"
-step "Checking the driver package"
-[ -f "$PKG" ] || stop "package not found: $PKG"
-# the app's copy is writable by the user: hash and unpack a root-owned copy, so it cannot be swapped after the check
-PKGDIR=$(mktemp -d /var/tmp/nullmoth-pkg.XXXX) || stop "could not make a folder to check the package in"
-if ! cperr=$(cp "$PKG" "$PKGDIR/" 2>&1); then
-  # nine 1.13-1.15 uploads: the app (and its package) sat on an external drive and macOS's privacy protection for
-  # removable volumes refused the read ("Operation not permitted"); the stop said "checksum does not match, download it
-  # again", which could never help
-  case "$cperr" in *"Operation not permitted"*)
-    stop "macOS did not let the installer read the driver package on $(df "$PKG" 2>/dev/null | awk 'NR==2{print $NF}') (privacy protection for external drives). Move the 1401 app to the Applications folder on this Mac and try again" ;;
+phase_update() {
+if [ -n "$UPD" ]; then
+  # A macOS upgrade boots Apple's installer and then the new macOS before our driver matches it. Measured on the
+  # RTX 5060: the installer's screen freezes with the full BAR, and with the driver loaded on the small BAR the screen
+  # sticks. So "prepare" parks the driver (-nvoff) and puts the installer settings back (small BAR, firmware framebuffer);
+  # the first start of the new macOS runs "finish" from the LaunchDaemon: the matching NVAccel, a new kernel collection,
+  # the driver settings back, one restart.
+  MAJ=$(sw_vers -productVersion); MAJ=${MAJ%%.*}; PEND="$ST/update-pending"
+  args_set() {  # $1 = add|del, $2 = boot argument; edits the config and NVRAM together
+    local a new="" cur nv=""
+    for a in $(get NVRAM.Add.$B.boot-args); do [ "$a" = "$2" ] || new="$new $a"; done
+    [ "$1" = add ] && new="$new $2"; new=${new# }
+    if has NVRAM.Add.$B.boot-args; then plutil -replace NVRAM.Add.$B.boot-args -string "$new" "$C"; else plutil -insert NVRAM.Add.$B.boot-args -string "$new" "$C"; fi
+    cur=$(nvram boot-args 2>/dev/null | cut -f2-); for a in $cur; do [ "$a" = "$2" ] || nv="$nv $a"; done
+    [ "$1" = add ] && nv="$nv $2"; nvram_boot_args "${nv# }" || note "could not write boot-args to NVRAM or the OpenCore config"; }
+  setq() { if has "$1"; then plutil -replace "$1" -integer "$2" "$C"; else plutil -insert "$1" -integer "$2" "$C"; fi; }
+  backup() { BKC="$C.nullmoth-update-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKC" || stop "could not back up $C$(ro_why "$C")"; }
+  do_prepare() {
+    step "Preparing this Mac for the macOS 26 Tahoe update"
+    ls /Library/NullMoth/kexts/*/NVAccel.kext >/dev/null 2>&1 || stop "this Mac still has driver 1.0, which has no macOS 26 kexts"
+    backup
+    # finish puts back this machine's own BAR settings, not fixed values: a fixed resize hung some firmware (1.14.7)
+    bar0=$(get UEFI.Quirks.ResizeGpuBars); abar0=$(get Booter.Quirks.ResizeAppleGpuBars)
+    setq UEFI.Quirks.ResizeGpuBars -1; setq Booter.Quirks.ResizeAppleGpuBars 0
+    bi=$(bidx); [ -n "$bi" ] && plutil -replace Kernel.Block.$bi.Enabled -bool false "$C"
+    args_set add -nvoff
+    plutil -lint "$C" >/dev/null || { cp -p "$BKC" "$C"; stop "editing the config failed - the original is restored"; }
+    # the partition (by its UUID, which survives disk renumbering) and folder of the config changed here: finish and
+    # cancel must change back this one, not whatever detection picks on that run
+    cpart=$(diskutil info "$EFI" 2>/dev/null | awk -F': *' '/Partition UUID/{print $2}')
+    printf 'FROM=%s\nBAR0=%s\nABAR0=%s\nCFGPART=%s\nCFGREL=%s\n' "$MAJ" "$bar0" "$abar0" "$cpart" "$OCREL" > "$PEND"
+    cat > /Library/LaunchDaemons/com.nullmoth.osupdate.plist <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.nullmoth.osupdate</string>
+<key>ProgramArguments</key><array><string>/bin/bash</string><string>-c</string><string>/bin/bash $ST/nullmoth-setup.sh --update finish &gt;&gt; $ST/osupdate.log 2&gt;&amp;1</string></array>
+<key>RunAtLoad</key><true/>
+</dict></plist>
+PL
+    # a plist launchd cannot parse never runs, and the driver would stay parked on the new macOS
+    plutil -lint /Library/LaunchDaemons/com.nullmoth.osupdate.plist >/dev/null || {
+      cp -p "$BKC" "$C"; rm -f "$PEND" /Library/LaunchDaemons/com.nullmoth.osupdate.plist; args_set del -nvoff
+      stop "the update helper's launchd file is not valid; the config is restored and nothing was changed for the update"; }
+    chmod 644 /Library/LaunchDaemons/com.nullmoth.osupdate.plist; chown root:wheel /Library/LaunchDaemons/com.nullmoth.osupdate.plist
+    cp "$0" "$ST/nullmoth-setup.sh" 2>/dev/null || note "could not keep a copy of this script in $ST"; chmod 755 "$ST/nullmoth-setup.sh"
+    ok "driver parked (-nvoff), installer screen settings set - now update macOS from System Settings"
+    ok "after the update, the first start sets the driver up for the new macOS and restarts once by itself"; }
+  case "$UPD" in
+  prepare)
+    if [ $INSTALL_THEN_PREPARE = 1 ]; then :   # handled after the install below
+    else do_prepare; cleanup; echo "RESULT ok"; exit 0; fi;;
+  finish|cancel)
+    # Cancel on a Mac the Tahoe preparation never ran on (no pending file, driver not parked) has nothing to put back.
+    # It used to rebuild for the running macOS and stop "this driver has no kexts for macOS 15" on Macs with no cached
+    # accelerators (2 Sequoia setups on 2.5.4), as if the update had broken something.
+    if [ "$UPD" = cancel ] && [ ! -f "$PEND" ] && ! { get NVRAM.Add.$B.boot-args; nvram boot-args 2>/dev/null | cut -f2-; } | tr ' ' '\n' | grep -qx -- -nvoff; then
+      ok "the Tahoe preparation was not started on this Mac - nothing to cancel"; cleanup; echo "RESULT ok"; exit 0
+    fi
+    # -nvoff with no pending update: something else parked the driver (an update prepared by an older 1401, or -nvoff
+    # typed into the config after a black screen). Only -nvoff comes out; the BAR and block settings below are the
+    # pending file's to put back, and with no file they would be fixed defaults, not this Mac's own values.
+    if [ "$UPD" = cancel ] && [ ! -f "$PEND" ]; then
+      step "Turning the NVIDIA driver back on"; backup
+      args_set del -nvoff
+      plutil -lint "$C" >/dev/null || { cp -p "$BKC" "$C"; stop "editing the config failed - the original is restored"; }
+      ok "-nvoff removed from boot-args (backup: $BKC) - restart to start the driver"; cleanup; echo "RESULT ok"; exit 0
+    fi
+    # shellcheck disable=SC1090 # the file is chosen at run time and checked before it is sourced
+    . "$PEND" 2>/dev/null
+    # Change back the config "prepare" changed. Prepare's install step can switch the model (iMacPro1,1 to MacPro7,1)
+    # while the running Mac still reports the old one, so detection run before the next restart can reject the internal
+    # config and pick a 1401 stick instead: cancel then reports success and the driver stays parked.
+    if [ -n "${CFGPART:-}" ] && [ -n "${CFGREL:-}" ]; then
+      if mount_efi "$CFGPART" && [ -f "$MOUNT_POINT/$CFGREL/config.plist" ]; then
+        [ "$MOUNT_POINT/$CFGREL/config.plist" = "$C" ] || note "using the OpenCore config the Tahoe preparation changed ($MOUNT_POINT/$CFGREL), not $C"
+        C="$MOUNT_POINT/$CFGREL/config.plist"
+      else
+        stop "the OpenCore partition the Tahoe preparation changed (partition $CFGPART) is not connected - plug in the disk or stick it is on, then try again"
+      fi
+    fi
+    # A Mac that was prepared for Tahoe and never updated would wait here on every start, with the driver parked, for
+    # as long as it stays on macOS 15. After two weeks with no macOS installer on the disk the update is treated as
+    # abandoned: the settings come back exactly as "cancel" puts them back, and the driver starts on the next restart.
+    if [ "$UPD" = finish ] && [ "${FROM:-}" = "$MAJ" ] && [ "$MAJ" = 15 ]; then
+      pend_now=$(date +%s); pend_mod=$(stat -f %m "$PEND" 2>/dev/null || echo "$pend_now")
+      if [ $((pend_now - pend_mod)) -gt 1209600 ] && [ ! -d "/macOS Install Data" ] && ! ls -d /Applications/Install\ macOS*.app >/dev/null 2>&1; then
+        note "prepared for the macOS 26 update more than two weeks ago and still on macOS $MAJ with no installer on this Mac - turning the driver back on"
+        UPD=cancel
+      fi
+    fi
+    if [ "$UPD" = finish ] && [ "${FROM:-}" = "$MAJ" ] && [ "$MAJ" = 15 ]; then echo "$(date) still on macOS $MAJ - waiting for the update"; cleanup; echo "RESULT ok"; exit 0; fi
+    step "Setting the driver up for macOS $MAJ"; backup   # only once the update has happened: no backup per waiting boot
+    if [ -d "/Library/NullMoth/kexts/$MAJ/NVAccel.kext" ]; then
+      rm -rf /Library/Extensions/NVAccel.kext && ditto "/Library/NullMoth/kexts/$MAJ/NVAccel.kext" /Library/Extensions/NVAccel.kext
+      chown -R root:wheel /Library/Extensions/NV*.kext; chmod -R go-w /Library/Extensions/NV*.kext
+      K=/System/Library/Kernels/kernel; KARG=(--allow-missing-kdk); [ -f "$K" ] && KARG+=(--kernel "$K")
+      kmutil create -n aux --volume-root / "${KARG[@]}" -B /System/Library/KernelCollections/BootKernelExtensions.kc \
+        -S /System/Library/KernelCollections/SystemKernelExtensions.kc --repository /Library/Extensions \
+        -A /Library/KernelCollections/AuxiliaryKernelExtensions.kc -z > "$ST/osupdate-kmutil.log" 2>&1
+      INS=$(kmutil inspect -a x86_64 -A /Library/KernelCollections/AuxiliaryKernelExtensions.kc 2>/dev/null)
+      for k in NVRM NVAccel NVRMFB NVRMAGDC; do echo "$INS" | grep -q "com.nullmoth.$k" || {
+        # Retry on the next two starts; after that the driver is turned back on anyway. The boot guard switches it
+        # off again by itself if it cannot bring the display up, so a failed collection build no longer keeps a Mac
+        # parked forever with no way to see why.
+        tries=$(cat "$ST/update-tries" 2>/dev/null || echo 0); tries=$((tries + 1)); echo "$tries" > "$ST/update-tries"
+        echo "com.nullmoth.$k missing from the new kernel collection (try $tries), see $ST/osupdate-kmutil.log" > "$ST/update-blocked"
+        if [ "$tries" -lt 3 ]; then cp -p "$BKC" "$C"; stop "com.nullmoth.$k is not in the new kernel collection - the driver stays parked for now, another try at the next start (log: $ST/osupdate-kmutil.log)"; fi
+        note "com.nullmoth.$k still missing after $tries tries - turning the driver back on; the boot guard turns it off again if it cannot start"; break; }; done
+      echo "$MAJ" > "$ST/os-major"; ok "macOS $MAJ kernel collection built with all four NullMoth kexts"
+    else
+      cp -p "$BKC" "$C"; stop "this driver has no kexts for macOS $MAJ - it stays parked; install a driver that supports macOS $MAJ"
+    fi
+    setq UEFI.Quirks.ResizeGpuBars "${BAR0:-13}"; setq Booter.Quirks.ResizeAppleGpuBars "${ABAR0:--1}"
+    bi=$(bidx); [ -n "$bi" ] && plutil -replace Kernel.Block.$bi.Enabled -bool true "$C"
+    args_set del -nvoff
+    plutil -lint "$C" >/dev/null || { cp -p "$BKC" "$C"; stop "editing the config failed - the original is restored"; }
+    rm -f "$PEND" "$ST/update-tries" "$ST/update-blocked" /Library/LaunchDaemons/com.nullmoth.osupdate.plist
+    ok "driver settings restored for macOS $MAJ"
+    cleanup; echo "RESULT ok"
+    [ "$UPD" = finish ] && { sleep 2; /sbin/shutdown -r now; }
+    exit 0;;
+  *) stop "--update takes prepare, finish or cancel";;
   esac
-  stop "could not copy the package for checking: $cperr"
 fi
-PKG=$PKGDIR/$(basename "$PKG")
-got=$(shasum -a 256 "$PKG" | awk '{print $1}')
-[ "$got" = "$SHA" ] || stop "package checksum $got does not match $SHA - download it again"
-ok "package matches its SHA-256"
-# The driver installs with the package's own install.sh, uninstall.sh and runtime checker: the package is the one
-# whose SHA-256 was just checked against the pin, so they are exactly the driver's own, for this driver version (an app
-# that carried its own copies was tied to one driver version).
-[ -n "$TOOL" ] && [ -f "$TOOL" ] || stop "the boot-picker tool is missing from the app"
-# This must precede EFI discovery/copy, SIP edits and driver staging.
-T=$(mktemp -d /var/tmp/nullmoth.XXXX) || stop "could not create runtime preflight directory"
-tar -xzf "$PKG" -C "$T" || stop "could not unpack the package for runtime compatibility checking"
-RUNTIME_PREFLIGHT="$T/pkgroot/nullmoth-runtime-check.sh"
-[ -x "$RUNTIME_PREFLIGHT" ] || stop "the package has no runtime compatibility checker"
-# 2.6.5 setup logs (5, 10-31): "runtime payload requires macOS 15.5.0; this system is older" with no word on which macOS
-# this Mac runs, so a report could not tell 15.4 from 14.x. The stop names it.
-/bin/bash "$RUNTIME_PREFLIGHT" "$T/pkgroot" "$(sw_vers -productVersion)" || stop "the userland runtime cannot load on macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion 2>/dev/null)); EFI and driver files were not changed"
-rm -rf "$T"; T=""
-fi
+}
 
-# A Mac Pro (2019) started by Apple's firmware takes its own short path (NVRAM boot-args, no OpenCore) and rejoins at
-# "Installing the driver"; everything in the else branch edits an OpenCore config.
-[ -z "$CFG" ] && [ "$EFI" = auto ] && native_macpro && NATIVE=1
+phase_native() {
 if [ $NATIVE = 1 ]; then
   step "Setting up a Mac Pro (2019) started by Apple's firmware"
   note "experimental: this Mac has no OpenCore, so the driver's settings go in this Mac's own NVRAM boot-args"
-  [ -z "$UPD$USBMAP$VERB$EFIREAD${GPUTEST:-}${BACKLIGHT:-}${HIDPI:-}${XE:-}" ] || \
+  [ -z "$UPD$USBMAP$VERB$EFIREAD${GPUTEST:-}${BACKLIGHT:-}${HIDPI:-}${DISPARG:-}${XE:-}${RDNA4:-}${ITLWM:-}${HYBRID:-}${RYZEN:-}${GPUBOOST:-}${EXPER:-}${GAMEMODE:-}${CODESIGN:-}${GPUKIT:-}$([ "${AUTOLOGINOFF:-0}" = 1 ] && echo x)" ] || \
     stop "that option changes an OpenCore config, and this Mac Pro starts without one; macOS 26 runs on it as it is. Nothing was changed"
   # Apple's firmware loads only Apple-signed kernel extensions while SIP is on, and NVRAM boot-args cannot be set.
   csrutil status 2>/dev/null | grep -q 'status: disabled\.' || \
@@ -1359,6 +2439,7 @@ if [ $NATIVE = 1 ]; then
     OLD_STATE="$ST/state.before-install"; HAD_STATE=0
     if [ -f "$STATE" ]; then cp -p "$STATE" "$OLD_STATE" || stop "could not preserve the existing recovery record"; HAD_STATE=1
       # a reinstall finds its own arguments already set: the ones the first install added stay recorded as added
+      # shellcheck disable=SC1090 # the file is chosen at run time and checked before it is sourced
       for a in $( . "$OLD_STATE" >/dev/null 2>&1; [ "${NATIVE:-0}" = 1 ] && echo "$ADDED_ARGS"); do
         case " $ADDED " in *" $a "*) ;; *) ADDED="$ADDED $a";; esac; done
     fi
@@ -1386,7 +2467,7 @@ else
     fi
     n=$(echo $found | wc -w | tr -d ' ')
     if [ "$n" = 0 ]; then
-      # 10-07 (an iMac20,1): the stop said only "no OpenCore config" - not whether the Mac runs Clover or
+      # (an iMac20,1): the stop said only "no OpenCore config" - not whether the Mac runs Clover or
       # whether a config for ANOTHER model was there. Say what each partition holds, so the user (and the report) can tell.
       clover=""; for d in $(diskutil list | awk '/ EFI | DOS_FAT_32 | Windows_FAT_32 | Microsoft Basic Data /{print $NF}' | grep -E '^disk[0-9]+s[0-9]+$'); do
         mount_efi "$d" || { echo "NOTE $d: could not be mounted"; continue; }; mp=$MOUNT_POINT
@@ -1396,22 +2477,24 @@ else
             cm=$(plutil -extract "$k" raw -o - "$c" 2>/dev/null); [ -n "$cm" ] && break; done
           echo "NOTE $d: OpenCore config ${c#$mp/} for ${cm:-no model set}"; done; done
       nvram 4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:opencore-version >/dev/null 2>&1 || echo "NOTE OpenCore did not start this Mac (no opencore-version in NVRAM)"
-      # 10-10 (iMacPro1,1, MacBookPro16,1, iMac20,2): this stop printed no NOTE at all - no partition was even listed. Show
+      # (iMacPro1,1, MacBookPro16,1, iMac20,2): this stop printed no NOTE at all - no partition was even listed. Show
       # what macOS sees, so the next report names the cause: where OpenCore says it started from, and every partition.
       echo "NOTE boot-path: $(nvram 4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:boot-path 2>/dev/null | cut -f2- | head -c 300)"
       diskutil list 2>&1 | grep -E '^ +[0-9]+:|^/dev/' | head -n 40 | sed 's/^/NOTE disks: /'
       [ -n "$clover" ] && ! nvram 4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:opencore-version >/dev/null 2>&1 && \
         stop "this Mac starts with Clover, not OpenCore - the NVIDIA driver's settings are made for OpenCore. Make an OpenCore setup (1401 on Windows builds one), start from it, then run this again"
-      # 10-12 (seven Macs, 1401 Mac 1.10 to 1.14.5): the stick's config was there and plutil answered "Code=257" (no
+      # (seven Macs, 1401 Mac 1.10 to 1.14.5): the stick's config was there and plutil answered "Code=257" (no
       # permission). macOS checks its Removable Volumes privacy setting against the 1401 app even for this root shell,
       # so a stick's files cannot be opened until the user allows it. Say that, not "no OpenCore config".
       denied=""; for d in $(diskutil list | awk '/ EFI | DOS_FAT_32 | Windows_FAT_32 | Microsoft Basic Data /{print $NF}' | grep -E '^disk[0-9]+s[0-9]+$'); do
         mount_efi "$d" || continue; mp=$MOUNT_POINT
         for c in "$mp/EFI/OC/config.plist" "$mp/EFI/BOOT/config.plist"; do
           [ -e "$c" ] && ! head -c 1 "$c" >/dev/null 2>&1 && { denied="$denied $d"; break; }; done; done
-      # six of the 10-12 reports: OpenCore's boot path was a USB device (the 1401 stick) that was no longer connected
+      # six of the reports: OpenCore's boot path was a USB device (the 1401 stick) that was no longer connected
       nvram 4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:boot-path 2>/dev/null | grep -q 'USB(' && [ -z "$denied" ] && \
         stop "this Mac started OpenCore from a USB stick that is not connected now - plug that stick back in (the one you start the Mac from), then try again"
+      not_oc_model && [ -z "$denied" ] && \
+        stop "this start did not go through OpenCore: macOS reports the PC's own model ($(sysctl -n hw.model)), not the Mac model an OpenCore config sets, and OpenCore left no boot path. Restart, choose the OpenCore entry (the disk or stick OpenCore is on) in the PC's boot menu, start macOS from the OpenCore menu, then run this again"
       [ -n "$denied" ] && stop "macOS is not letting 1401 read the OpenCore config on$denied. Open System Settings > Privacy & Security > Files & Folders, turn on Removable Volumes for 1401 (or add 1401 under Full Disk Access), then try again"
       stop "no OpenCore config for this Mac ($(sysctl -n hw.model)) on any connected disk - plug in the disk or USB stick OpenCore started from, then try again (the NOTE lines above show what each partition holds)"
     fi
@@ -1444,7 +2527,7 @@ else
         [ "$ondisk" -gt 1 ] && found=${match# }
       fi
     fi
-    # Still two or more (user reports 10-10, Mac 1.5 and 1.6: disk0s1 + disk2s1, neither config's serial matched): OpenCore
+    # Still two or more (user reports, Mac 1.5 and 1.6: disk0s1 + disk2s1, neither config's serial matched): OpenCore
     # deletes and rewrites boot-args from its config at every start (NVRAM > Delete + Add), so the running boot-args are
     # the started config's own, word for word. A candidate whose config sets exactly these boot-args and this Mac's model
     # is the one that started it - when only one does.
@@ -1461,19 +2544,19 @@ else
       fi
     fi
     # Only ONE OpenCore partition is connected, and OpenCore started this Mac (it writes opencore-version every boot):
-    # then that partition is the one (Mac 1.7 logs 10-10: "NOTE candidate disk0s2" alone, still stopped and asked).
+    # then that partition is the one (Mac 1.7 logs: "NOTE candidate disk0s2" alone, still stopped and asked).
     if [ "$BOOT_BOUND" != 1 ] && [ "$(echo $found | wc -w | tr -d ' ')" = 1 ] && \
        nvram 4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:opencore-version >/dev/null 2>&1; then
       found=${found# }; BOOT_BOUND=1; ok "OpenCore started this Mac and $found holds the only OpenCore on any connected disk"
     fi
     if [ "$BOOT_BOUND" != 1 ]; then
       for d in $found; do echo "NOTE candidate $d"; done
-      # 2.6.5 setup logs NM-FEPPPTQZ, NM-M3G4YM2Z (three candidates) stopped here with no boot-path, so nothing said why
+      # 2.6.5 setup logs (three candidates) stopped here with no boot-path, so nothing said why
       # the partition OpenCore names was not matched. The boot-path and each candidate's identity follow the candidate
       # list on their own lines (the app reads "NOTE candidate <disk>" lines as the choices it offers).
       echo "NOTE boot-path: $(nvram 4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:boot-path 2>/dev/null | cut -f2- | head -c 300)"
       for d in $found; do echo "NOTE partition $d: $(diskutil info "$d" 2>/dev/null | awk -F': *' '/Partition UUID|Partition Offset|Disk Size|Device Location|Protocol/{printf "%s=%s; ", $1, $2}' | sed 's/^ *//; s/   */ /g' | head -c 300)"; done
-      # Mac 1.9/1.10 logs 10-10 (5 uploads, one candidate each): OpenCore hides boot-path and its version when
+      # Mac 1.9/1.10 logs (5 uploads, one candidate each): OpenCore hides boot-path and its version when
       # Misc > Security > ExposeSensitiveData lacks bits 0x1/0x2, so nothing proves which partition started the Mac, and
       # editing one that did not would install the driver without its settings or the removal tool. Say how to fix it.
       nvram 4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:opencore-version >/dev/null 2>&1 || \
@@ -1520,7 +2603,9 @@ if [ -n "$EFIREAD" ]; then
   ER=$(mktemp -d /private/var/tmp/nullmoth-efiread.XXXXXX) || stop "could not make a private folder for the EFI copy"
   cp "$C" "$ER/config.plist" || { rm -rf "$ER"; stop "could not copy $C"; }
   # the newest log that lists the ACPI tables: OpenCore can leave a pre-sized file of zeros for a start it never wrote to
-  oclog=""; for f in $(ls -t "$MP"/opencore-*.txt 2>/dev/null); do grep -aq "OCA: Found" "$f" && { oclog=$f; break; }; done
+  oclog=""
+  # shellcheck disable=SC2045 # the folder holds our own fixed file names
+  for f in $(ls -t "$MP"/opencore-*.txt 2>/dev/null); do grep -aq "OCA: Found" "$f" && { oclog=$f; break; }; done
   [ -n "$oclog" ] && cp "$oclog" "$ER/opencore.txt"
   on_usb "$EFI" && echo stick > "$ER/scope" || echo installed > "$ER/scope"
   echo "$EFI" > "$ER/partition"
@@ -1537,15 +2622,17 @@ if [ -n "${GG:-}" ]; then
   # was found above. "prepare" is the app's button: every check first, then the staged copy beside EFI/OC.
   [ "$OCREL" = EFI/OC ] || stop "Golden Gate needs the OpenCore config at EFI/OC; this one is at $OCREL. Nothing was changed"
   GGS="$(dirname "$0")/nullmoth-golden-gate.sh"; [ -f "$GGS" ] || stop "this build of 1401 has no Golden Gate script"
-  # The stage step keeps the model the kit sets: the one its reference configuration has started macOS 27 with. The
-  # model for the card's generation (--card-model) has not started macOS 27 on a real PC yet, so it is not the default.
-  gg() { /bin/bash "$GGS" "$1" --root "$MP" ${GGKIT:+--kit "$GGKIT"} ${GGCONFIRM:+--confirm} $([ "$1" = stage ] && [ -z "${GGCARDMODEL:-}" ] && echo --kit-model) ${GGACCOUNT:+--bring-account "$GGACCOUNT"} $([ "$1" = installer ] && [ -n "${GGSIZE:-}" ] && echo "--size-gb $GGSIZE") $([ "$1" = finish ] && echo "--report $([ -n "${GGREPORT:-}" ] && echo yes || echo no) --kit-tag $(sed -n 's/^tag //p' "$HERE/v3-kit.pin" 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9._-')") | grep -v '^RESULT '; return "${PIPESTATUS[0]}"; }
+  # The stage step gives the PC the model for its kind of machine (a desktop the Mac Studio the kit already sets; a
+  # laptop a MacBook Air or Pro). --kit-model keeps the model the kit sets instead: the second attempt when macOS 27
+  # does not start with the kind-of-machine model.
+  # shellcheck disable=SC2046 # word splitting is wanted here: the value is a list of plain words
+  gg() { /bin/bash "$GGS" "$1" --root "$MP" ${GGKIT:+--kit "$GGKIT"} ${GGCONFIRM:+--confirm} $([ "$1" = stage ] && [ -n "${GGKITMODEL:-}" ] && echo --kit-model) ${GGACCOUNT:+--bring-account "$GGACCOUNT"} $([ "$1" = installer ] && [ -n "${GGSIZE:-}" ] && echo "--size-gb $GGSIZE") $([ "$1" = finish ] && echo "--report $([ -n "${GGREPORT:-}" ] && echo yes || echo no) --kit-tag $(sed -n 's/^tag //p' "$(dirname "$0")/v3-kit.pin" 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9._-') --local-ai $([ -n "${GGAI:-}" ] && echo yes || echo no)") | grep -v '^RESULT '; return "${PIPESTATUS[0]}"; }
   if [ "$GG" = all ]; then
     # Every step in order, each only if the one before it passed. What an earlier run already did is not done
     # again: startup files that are staged stay, kernel collections that are made are judged as they are, and a
     # macOS 27 that is already on its volumes is not laid down a second time. The switch of startup files is last,
     # and the app asked the user about it before this run started.
-    ggst=$(/bin/bash "$GGS" status --root "$MP" 2>/dev/null | sed -n 's/^OK Golden Gate state: //p')
+    ggst=$(/bin/bash "$GGS" status --root "$MP" 2>/dev/null | sed -n 's/^OK *Golden Gate state: //p')
     ggrc=0
     # Startup files staged from an older kit are made again from this one. Without this an update of the app renewed
     # the packages on macOS 27 and left the older kit's startup files (its platform driver, its kernel patches) in
@@ -1599,7 +2686,7 @@ if [ -n "$VERB" ]; then
   cur=$(nvram boot-args 2>/dev/null | cut -f2-); nv=""
   for a in $cur; do [ "$a" = -v ] || nv="$nv $a"; done
   [ "$VERB" = on ] && nv="$nv -v"; nv=${nv# }
-  nvram boot-args="$nv" && ok "NVRAM boot-args: $nv" || note "could not write NVRAM boot-args; the config change still applies"
+  nvram_boot_args "$nv" && ok "boot-args: $nv" || note "could not write boot-args to NVRAM or the OpenCore config"
   ok "verbose startup $VERB - takes effect at the next restart"; cleanup; echo "RESULT ok"; exit 0
 fi
 
@@ -1618,14 +2705,14 @@ if [ -n "${BACKLIGHT:-}" ]; then
   plutil -lint "$C" >/dev/null || { cp -p "$BKC" "$C"; stop "editing the config failed - the original is restored"; }
   nv=""; for a in $(nvram boot-args 2>/dev/null | cut -f2-); do [ "$a" = nvrmacpibl=1 ] || nv="$nv $a"; done
   [ "$BACKLIGHT" = on ] && nv="$nv nvrmacpibl=1"
-  nvram boot-args="${nv# }" || note "could not write NVRAM boot-args; the config change still applies"
+  nvram_boot_args "${nv# }" || note "could not write boot-args to NVRAM or the OpenCore config"
   ok "built-in screen brightness $BACKLIGHT - takes effect at the next restart"; cleanup; echo "RESULT ok"; exit 0
 fi
 
 if [ -n "${HIDPI:-}" ]; then
   # The app's "HiDPI (Retina) modes": boot-arg nvfbhidpi=1 lets NVRMFB back a "looks like" mode with a desktop up to
   # twice the panel's size; without it such a desktop is larger than the scanout allocation and the mode reverts (GH
-  # #221; the driver has had it since 2.0.5). Chat 10-28: 1920x1080 HiDPI on a 2560x1440 panel would not stick, even
+  # #221; the driver has had it since 2.0.5). Chat: 1920x1080 HiDPI on a 2560x1440 panel would not stick, even
   # through BetterDisplay, and nothing in the app turned it on. Opt-in: the doubled desktop costs video memory.
   case "$HIDPI" in on|off) ;; *) stop "--hidpi takes on or off";; esac
   step "Turning HiDPI modes $HIDPI"
@@ -1637,375 +2724,816 @@ if [ -n "${HIDPI:-}" ]; then
   plutil -lint "$C" >/dev/null || { cp -p "$BKC" "$C"; stop "editing the config failed - the original is restored"; }
   nv=""; for a in $(nvram boot-args 2>/dev/null | cut -f2-); do [ "$a" = nvfbhidpi=1 ] || nv="$nv $a"; done
   [ "$HIDPI" = on ] && nv="$nv nvfbhidpi=1"
-  nvram boot-args="${nv# }" || note "could not write NVRAM boot-args; the config change still applies"
+  nvram_boot_args "${nv# }" || note "could not write boot-args to NVRAM or the OpenCore config"
   ok "HiDPI modes $HIDPI - takes effect at the next restart"; cleanup; echo "RESULT ok"; exit 0
 fi
 
-if [ -n "${XE:-}" ]; then
-  # Intel Xe graphics through WhateverXe (b00t0x, BSD-3), for the Tiger Lake, Alder Lake and Raptor Lake GPUs it accepts.
-  # WhateverXe needs two things from its author that NullMoth does not redistribute: the WhateverXe Graphics package
-  # (Apple's Intel graphics drivers, adapted and re-signed) and the AMFIPass build signed for it. Both are downloaded
-  # here, on this Mac, from the author's own GitHub at pinned versions, each checked against its SHA-256; there is no
-  # mirror for them. WhateverXe's own rules apply: Lilu first, WhateverGreen off, SIP at least 0x803, and the package
-  # installed only after a start with WhateverXe loaded. So "on" runs twice: the first adds the kexts to OpenCore and
-  # asks for a restart, the second installs the graphics package. "Off" undoes exactly what "on" recorded.
-  case "$XE" in on|off) ;; *) stop "--xe takes on or off";; esac
-  XS=$ST/xe-state; KX="$(dirname "$C")/Kexts"; XG=b4d3889206a609e29e991a833d8d91c2d110a661
-  XPKG_URL=https://github.com/b00t0x/WhateverXe-Graphics/releases/download/v0.3.2/WhateverXe-Graphics-0.3.2.pkg
-  XPKG_SHA=7ac6c7149248c483efbd93555294d587a93d81392421f3af8a4f5b1b5fcc0101
-  XAMFI_URL=https://github.com/b00t0x/WhateverXe-Graphics/raw/$XG/extras/AMFIPass-v1.4.1-Mod-RELEASE.zip
-  XAMFI_SHA=71f41de42e355d2a83e6f093ef34a5b24d0a9c9a9085830b2317f1b874f56250
-  XUNI_URL=https://raw.githubusercontent.com/b00t0x/WhateverXe-Graphics/$XG/uninstall.sh
-  XUNI_SHA=aad40b6bd2a25b72584f7343a06bb532feab33b3611ac70b1a22731946acbc8b
-  kix() { local i=0 p; while p=$(get Kernel.Add.$i.BundlePath); do [ "$p" = "$1" ] && { echo $i; return; }; i=$((i+1)); done; }
-  upstream() {  # $1 url, $2 sha256, $3 file: the author's GitHub only, never a mirror
-    [ -n "$KT" ] || KT=$(mktemp -d) || stop "could not create a download folder"
-    curl -fsSL --connect-timeout 20 --max-time 900 --retry 2 --retry-delay 3 -o "$KT/$3" "$1" \
-      || stop "$3 could not be downloaded from its author ($1). Check the internet connection and try again"
-    [ "$(shasum -a 256 "$KT/$3" | awk '{print $1}')" = "$2" ] || stop "$3 did not match its SHA-256; nothing was changed. Try again"; }
-  xe_pkg_in() { pkgutil --pkgs 2>/dev/null | grep -q '^org\.b00t0x\.WhateverXe\.'; }
-  ent() { printf '{"Arch":"x86_64","BundlePath":"%s","Comment":"%s","Enabled":true,"ExecutablePath":"Contents/MacOS/%s","MaxKernel":"","MinKernel":"","PlistPath":"Contents/Info.plist"}' "$1" "$2" "${1%.kext}"; }
-  if [ "$XE" = on ]; then
-    [ "$(sysctl -n machdep.cpu.vendor 2>/dev/null)" = GenuineIntel ] || stop "Intel Xe graphics needs an Intel processor"
-    # the processor GPU at 00:02.0 (class 03): the IDs WhateverXe 0.6.1 selects a backend for (docs/device-selection.md)
-    XID=$(ioreg -r -c IOPCIDevice -l -w0 | LC_ALL=C awk -F'<|>' '/\+-o /{if (c=="03" && v=="8086") print d; c=""; v=""; d=""}
+if [ -n "${DISPARG:-}" ]; then
+  # The settings panel's display settings (HDR, colour depth, refresh and the rest) are boot arguments of the driver.
+  # The panel wrote them to NVRAM alone, and a config that lists boot-args under NVRAM.Delete, as every config built
+  # here does, has OpenCore put its own line back at each start: the setting was gone after the restart it asked for.
+  # So the config's line is changed, as the HiDPI and brightness switches do. <name>=<value> sets one; <name>= takes
+  # it out. Only the driver's own names are taken.
+  DK=${DISPARG%%=*}; DV=""; case "$DISPARG" in *=*) DV=${DISPARG#*=};; *) stop "--display-arg takes <name>=<value>, or <name>= to take the setting out";; esac
+  printf '%s' "$DK" | grep -Eq '^nv[a-z0-9]{2,24}$' || stop "--display-arg takes one of the driver's own display settings. Nothing was changed"
+  [ -z "$DV" ] || printf '%s' "$DV" | grep -Eq '^[A-Za-z0-9_.,:/@-]{1,48}$' || stop "that value for $DK holds characters a boot argument cannot. Nothing was changed"
+  step "Display setting $DK"
+  BKC="$C.nullmoth-display-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKC" || stop "could not back up $C$(ro_why "$C")"
+  new=""; for a in $(get NVRAM.Add.$B.boot-args); do case "$a" in "$DK"|"$DK="*) ;; *) new="$new $a";; esac; done
+  [ -n "$DV" ] && new="$new $DK=$DV"; new=${new# }
+  if has NVRAM.Add.$B.boot-args; then plutil -replace NVRAM.Add.$B.boot-args -string "$new" "$C"
+  else plutil -insert NVRAM.Add.$B.boot-args -string "$new" "$C"; fi
+  plutil -lint "$C" >/dev/null || { cp -p "$BKC" "$C"; stop "editing the config failed - the original is restored"; }
+  nv=""; for a in $(nvram boot-args 2>/dev/null | cut -f2-); do case "$a" in "$DK"|"$DK="*) ;; *) nv="$nv $a";; esac; done
+  [ -n "$DV" ] && nv="$nv $DK=$DV"
+  nvram_boot_args "${nv# }" || note "could not write boot-args to NVRAM; the OpenCore config has the change"
+  ok "$DK ${DV:+set to $DV}${DV:-taken out} - takes effect at the next restart"; cleanup; echo "RESULT ok"; exit 0
+fi
+
+phase_xe_graphics
+
+if [ -n "${RDNA4:-}" ]; then
+  [ "$RDNA4" != on ] || codesign_leave "AMDRadeonRDNA4 was not measured with code signing on" || stop "code signing could not be switched off for AMDRadeonRDNA4; nothing else was changed"
+  # AMD RDNA 4 (RX 9070 family) through AMDRadeonRDNA4 (RX4Darwin, BSD-3), release 0.5.0, fetched here from its author's
+  # GitHub only, checked against the SHA-256 their SHA256SUMS lists. Its own efi.sh does the OpenCore side and installs the
+  # package (Metal driver bundle, daemons, user-space programs); it keeps the old config.plist in EFI/rdna4-backups and has
+  # its own "remove". 1401 adds what efi.sh leaves to the user: SIP's Filesystem Protections off (csr bit 0x2).
+  case "$RDNA4" in on|off) ;; *) stop "--rdna4 takes on or off";; esac
+  RS=$ST/rdna4-state; [ "$OCREL" = EFI/OC ] || stop "AMDRadeonRDNA4's installer expects EFI/OC on the EFI partition"
+  R4_URL=https://github.com/RX4Darwin/AMDRadeonRDNA4.kext/releases/download/v0.5.0/AMDRadeonRDNA4-0.5.0-RELEASE.zip
+  R4_SHA=8b3b51b125231d5bcc130a32ecf791d2b9598e5a7c00b9cc8f478c6cd0dbcbff
+  r4_pkg_in() { pkgutil --pkgs 2>/dev/null | grep -q '^com\.rx4darwin\.AMDRadeonRDNA4\.'; }
+  if [ "$RDNA4" = on ]; then
+    # the GPU at class 03 from AMD with a Navi 48 id (RX 9070 XT, RX 9070, RX 9070 GRE) or Navi 44 (RX 9060, experimental)
+    RID=$(ioreg -r -c IOPCIDevice -l -w0 | LC_ALL=C awk -F'<|>' '/\+-o /{if (c=="03" && v=="1002") print d; c=""; v=""; d=""}
       /"vendor-id" =/{v=substr($2,3,2) substr($2,1,2)} /"device-id" =/{d=toupper(substr($2,3,2) substr($2,1,2))} /"class-code" =/{c=substr($2,5,2)}
-      END{if (c=="03" && v=="8086") print d}' | head -1)
-    [ -n "$XID" ] || stop "macOS does not see the Intel GPU (it may be switched off in OpenCore with disable-gpu or -wegnoigpu)"
-    case " 9A40 9A49 9A60 9A68 9A70 9A78 46D0 46D1 46D2 46D3 46D4 46A3 46A6 46A8 46AA 46B3 46C3 A7A0 A7A1 A7A8 A7A9 A7AA A7AB A7AC A7AD 4680 4682 4688 468A 468B 4690 4692 4693 A780 A781 A782 A783 A788 A789 A78A A78B " in
-      *" $XID "*) ;; *) stop "this Intel GPU (8086:$XID) is not one WhateverXe supports (Tiger Lake, Alder Lake and Raptor Lake Xe graphics)";; esac
-    # WhateverXe 0.6.1 runs on Sequoia 15.8 and later and on Tahoe 26.7 and later
-    XV=$(sw_vers -productVersion); XM=${XV%%.*}; XN=${XV#*.}; XN=${XN%%.*}
-    { [ "$XM" = 15 ] && [ "$XN" -ge 8 ]; } || { [ "$XM" = 26 ] && [ "$XN" -ge 7 ]; } || stop "WhateverXe needs macOS 15.8 or later, or 26.7 or later (this Mac has $XV)"
-    # one Intel GPU driver at a time: the AMD/Intel test driver (NMXGPU) takes the same GPU
-    for a in $(get NVRAM.Add.$B.boot-args) $(nvram boot-args 2>/dev/null | cut -f2-); do
-      [ "$a" = -nmxintel ] && stop "the AMD / Intel test driver is on for this Intel GPU - turn it off first"; done
-    if kmutil showloaded --list-only 2>/dev/null | grep -q 'org\.b00t0x\.WhateverXe '; then
-      # second run: WhateverXe is loaded, so the graphics package goes in now
-      step "Installing WhateverXe Graphics (from its author, SHA-256 checked)"
-      upstream "$XPKG_URL" "$XPKG_SHA" WhateverXe-Graphics.pkg
-      installer -pkg "$KT/WhateverXe-Graphics.pkg" -target / > "$ST/xe-installer.log" 2>&1 || stop "the WhateverXe Graphics installer failed (log: $ST/xe-installer.log)"
-      xe_pkg_in || stop "the WhateverXe Graphics package did not record its install (log: $ST/xe-installer.log)"
-      ok "Intel Xe graphics installed - restart to use it"; cleanup; echo "RESULT ok"; exit 0
+      END{if (c=="03" && v=="1002") print d}' | grep -E '^(7550|7551|7590)$' | head -1)
+    [ -n "$RID" ] || stop "this Mac has no AMD RDNA 4 card AMDRadeonRDNA4 handles (1002:7550, 1002:7551, or 1002:7590 experimentally)"
+    RV=$(sw_vers -productVersion); RM=${RV%%.*}
+    case "$RM" in 15|26) ;; 27) note "AMDRadeonRDNA4 0.5.0 was tested by its author on macOS 15 and 26, not 27: its kernel imports all resolve on 27.2 (checked offline), the rest is untested there";;
+      *) stop "AMDRadeonRDNA4 0.5.0 is made for macOS 15 and 26 (and offered on 27 untested); this Mac has $RV";; esac
+    [ -n "$KT" ] || KT=$(mktemp -d) || stop "could not create a download folder"
+    step "Downloading AMDRadeonRDNA4 0.5.0 from its author (SHA-256 checked)"
+    curl -fsSL --connect-timeout 20 --speed-limit 1024 --speed-time 120 --retry 2 --retry-delay 3 -o "$KT/r4.zip" "$R4_URL" \
+      || stop "AMDRadeonRDNA4 could not be downloaded from its author ($R4_URL). Check the internet connection and try again"
+    [ "$(shasum -a 256 "$KT/r4.zip" | awk '{print $1}')" = "$R4_SHA" ] || stop "the AMDRadeonRDNA4 download did not match its SHA-256; nothing was changed"
+    ditto -x -k "$KT/r4.zip" "$KT/r4" || stop "the AMDRadeonRDNA4 release could not be unpacked; nothing was changed"
+    R4D="$KT/r4/AMDRadeonRDNA4-0.5.0-RELEASE"
+    [ -f "$R4D/efi.sh" ] && [ -d "$R4D/AMDRadeonRDNA4.kext" ] && [ -f "$R4D/AMDRadeonRDNA4-0.5.0.pkg" ] || stop "the AMDRadeonRDNA4 release is missing a part; nothing was changed"
+    step "Adding AMDRadeonRDNA4 to OpenCore and installing its package (its author's efi.sh)"
+    /bin/sh "$R4D/efi.sh" install --efi "$MP" --kext "$R4D/AMDRadeonRDNA4.kext" --pkg "$R4D/AMDRadeonRDNA4-0.5.0.pkg" > "$ST/rdna4-install.log" 2>&1 \
+      || { tail -5 "$ST/rdna4-install.log"; stop "AMDRadeonRDNA4's installer stopped (log: $ST/rdna4-install.log); its own backup is in EFI/rdna4-backups"; }
+    r4_pkg_in || stop "the AMDRadeonRDNA4 package did not record its install (log: $ST/rdna4-install.log)"
+    rec="EFI=$MP"; cur=$(csr_of); want=$(( cur | 0x3 ))
+    if [ "$want" != "$cur" ]; then
+      if has NVRAM.Add.$B.csr-active-config; then plutil -replace NVRAM.Add.$B.csr-active-config -data "$(csr_data $want)" "$C" || stop "could not set csr-active-config"
+      else plutil -insert NVRAM.Add.$B.csr-active-config -data "$(csr_data $want)" "$C" || stop "could not set csr-active-config"; fi
+      rec="$rec
+CSR_OLD=$cur"; echo "CHANGE csr-active-config $(printf '0x%04X' $cur) -> $(printf '0x%04X' $want) (its Metal bundle lives in /Library/GPUBundles)"
     fi
-    [ -f "$XS" ] && { ok "WhateverXe is already in OpenCore's config - restart, then turn Intel Xe graphics on again to install its graphics package"; cleanup; echo "RESULT ok"; exit 0; }
-    step "Adding WhateverXe to OpenCore"
-    fetch_kext WhateverXe.kext "$KX"
-    upstream "$XAMFI_URL" "$XAMFI_SHA" AMFIPass-Mod.zip
-    ditto -x -k "$KT/AMFIPass-Mod.zip" "$KT/amfi.x" && [ -f "$KT/amfi.x/AMFIPass.kext/Contents/Info.plist" ] || stop "AMFIPass (WhateverXe build) could not be unpacked; nothing was changed"
-    li=$(kix Lilu.kext); [ -n "$li" ] && [ -d "$KX/Lilu.kext" ] || stop "WhateverXe needs Lilu, and this OpenCore config has none"
-    BKC="$C.nullmoth-xe-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKC" || stop "could not back up $C$(ro_why "$C")"; ok "backed up the config to $BKC"
-    rec="BKC=$BKC"; fail=0
-    plutil -replace Kernel.Add.$li.Enabled -bool true "$C" || fail=1
-    # WhateverXe straight after Lilu; AMFIPass after it (a Lilu plugin too). An AMFIPass already there is kept aside and
-    # comes back with "off": WhateverXe's graphics stack is signed for the modified build only.
-    [ -d "$KX/WhateverXe.kext" ] && rm -rf "$KX/WhateverXe.kext"
-    ditto "$KT/WhateverXe.kext.x/WhateverXe.kext" "$KX/WhateverXe.kext" || fail=1
-    [ -n "$(kix WhateverXe.kext)" ] || plutil -insert Kernel.Add.$((li + 1)) -json "$(ent WhateverXe.kext 'Intel Xe graphics (WhateverXe)')" "$C" || fail=1
-    echo "CHANGE Kernel -> Add: WhateverXe.kext (after Lilu)"
-    if [ -d "$KX/AMFIPass.kext" ]; then
-      mv "$KX/AMFIPass.kext" "$KX/AMFIPass.kext.nullmoth-xe" || fail=1; rec="$rec
-AMFI_KEPT=1"
-      echo "CHANGE Kexts: AMFIPass.kext -> the WhateverXe build (yours kept as AMFIPass.kext.nullmoth-xe)"
+    mkdir -p "$ST" && printf '%b\n' "$rec" > "$RS" || stop "could not record the change in $RS"
+    ok "AMD RDNA 4 graphics installed - restart to use it. If a start hangs, boot once with rdna4-off=1 and send the report"
+    cleanup; echo "RESULT ok"; exit 0
+  fi
+  # off. A state file with BKC= came from the 0.4.0 flow (kext and config edited here, package by installer): undo exactly
+  # what it recorded. Anything else is a 0.5.0 install: its own remove, then its package's files.
+  if [ -f "$RS" ] && grep -q '^BKC=' "$RS"; then
+  KX="$(dirname "$C")/Kexts"
+  RUNI=/Library/GPUBundles/AMDRadeonRDNA4MTLDriver.bundle/Contents/Resources/uninstall.sh
+    [ -f "$RS" ] || r4_pkg_in || stop "AMDRadeonRDNA4 is not on"
+    if r4_pkg_in; then
+      step "Removing the AMDRadeonRDNA4 user-space driver (its own uninstall script)"
+      [ -f "$RUNI" ] && /bin/sh "$RUNI" > "$ST/rdna4-uninstall.log" 2>&1 || stop "AMDRadeonRDNA4 removal failed (log: $ST/rdna4-uninstall.log)"
+      ok "AMDRadeonRDNA4 user-space driver removed"
     fi
-    ditto "$KT/amfi.x/AMFIPass.kext" "$KX/AMFIPass.kext" || fail=1
-    ai=$(kix AMFIPass.kext)
-    if [ -n "$ai" ]; then
-      [ "$(get Kernel.Add.$ai.Enabled)" = true ] || { plutil -replace Kernel.Add.$ai.Enabled -bool true "$C" || fail=1; rec="$rec
-AMFI_ENABLED=1"; }
-    else
-      plutil -insert Kernel.Add.$(( $(kix WhateverXe.kext) + 1 )) -json "$(ent AMFIPass.kext 'AMFIPass (WhateverXe build)')" "$C" || fail=1; rec="$rec
-AMFI_ADDED=1"
-      echo "CHANGE Kernel -> Add: AMFIPass.kext"
+    if [ -f "$RS" ]; then
+      BKC=""; WEG_OFF=""; CSR_OLD=""; CSR_NEW=""; RARGS=""
+      # one key=value per line; only these keys are read, never evaluated
+      while IFS= read -r l; do case "$l" in
+        BKC=*) BKC=${l#BKC=};; WEG_OFF=1) WEG_OFF=1;; CSR_OLD=[0-9]*) CSR_OLD=${l#CSR_OLD=};; CSR_NEW=[0-9]*) CSR_NEW=${l#CSR_NEW=};;
+        ARG=amfi_get_out_of_my_way=0x1) RARGS="$RARGS ${l#ARG=}";; esac; done < "$RS"
+      BKO="$C.nullmoth-rdna4off-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKO" || stop "could not back up $C$(ro_why "$C")"; fail=0
+      i=$(kix AMDRadeonRDNA4.kext); [ -n "$i" ] && { plutil -remove Kernel.Add.$i "$C" || fail=1; }; rm -rf "$KX/AMDRadeonRDNA4.kext"
+      i=$(kix WhateverGreen.kext); [ "$WEG_OFF" = 1 ] && [ -n "$i" ] && { plutil -replace Kernel.Add.$i.Enabled -bool true "$C" || fail=1; }
+      if [ -n "$RARGS" ]; then ra=""; for a in $(get NVRAM.Add.$B.boot-args); do case " $RARGS " in *" $a "*) ;; *) ra="$ra $a";; esac; done
+        plutil -replace NVRAM.Add.$B.boot-args -string "${ra# }" "$C" || fail=1; fi
+      # SIP goes back only when nothing else changed it since
+      [ -n "$CSR_NEW" ] && [ "$(csr_of)" = "$CSR_NEW" ] && { plutil -replace NVRAM.Add.$B.csr-active-config -data "$(csr_data "$CSR_OLD")" "$C" || fail=1; }
+      if [ $fail = 1 ] || ! plutil -lint "$C" >/dev/null; then cp -p "$BKO" "$C"; stop "editing the config failed - it is as it was (backup: $BKO)"; fi
+      rm -f "$RS"; ok "AMDRadeonRDNA4 taken out of OpenCore (backup: $BKO)"
     fi
-    wi=$(kix WhateverGreen.kext)
-    if [ -n "$wi" ] && [ "$(get Kernel.Add.$wi.Enabled)" = true ]; then
-      plutil -replace Kernel.Add.$wi.Enabled -bool false "$C" || fail=1; rec="$rec
-WEG_OFF=1"
-      echo "CHANGE Kernel -> Add: WhateverGreen.kext off (WhateverXe replaces it; it comes back with off)"
-    fi
-    # WhateverXe's required boot arguments (its README): only the ones not already there are added, and only those go with "off"
-    xa=" $(get NVRAM.Add.$B.boot-args) "
-    for a in -allow3d -disablegfxfirmware; do case "$xa" in *" $a "*) ;; *) xa="$xa$a "; rec="$rec\nARG=$a"; echo "CHANGE boot-args: add $a (WhateverXe needs it)";; esac; done
-    xa=$(echo $xa)
-    if has NVRAM.Add.$B.boot-args; then plutil -replace NVRAM.Add.$B.boot-args -string "$xa" "$C" || fail=1
-    else plutil -insert NVRAM.Add.$B.boot-args -string "$xa" "$C" || fail=1; fi
-    cur=$(csr_of); want=$(( cur | 0x803 ))
+    ok "AMDRadeonRDNA4 off - restart to finish"; cleanup; echo "RESULT ok"; exit 0
+  fi
+  [ -f "$RS" ] || r4_pkg_in || stop "AMD RDNA 4 graphics is not on"
+  step "Removing AMDRadeonRDNA4"
+  [ -n "$KT" ] || KT=$(mktemp -d) || stop "could not create a download folder"
+  curl -fsSL --connect-timeout 20 --speed-limit 1024 --speed-time 120 --retry 2 -o "$KT/r4.zip" "$R4_URL" && [ "$(shasum -a 256 "$KT/r4.zip" | awk '{print $1}')" = "$R4_SHA" ] \
+    && ditto -x -k "$KT/r4.zip" "$KT/r4" || stop "AMDRadeonRDNA4's remover could not be fetched from its author; nothing was changed"
+  /bin/sh "$KT/r4/AMDRadeonRDNA4-0.5.0-RELEASE/efi.sh" remove --efi "$MP" > "$ST/rdna4-remove.log" 2>&1 || stop "its OpenCore removal failed (log: $ST/rdna4-remove.log)"
+  for id in $(pkgutil --pkgs 2>/dev/null | grep '^com\.rx4darwin\.AMDRadeonRDNA4\.'); do
+    # The receipt's paths are relative to the package's install location. A file is removed only when every folder
+    # above it is a real directory owned by root: rm follows a folder that is a link, and a folder a user owns (under
+    # /usr/local, say) can be turned into one that points root's rm at a file of the same name elsewhere.
+    loc=$(pkgutil --pkg-info "$id" 2>/dev/null | sed -n 's/^location: //p'); loc=${loc#/}; loc=${loc%/}
+    pkgutil --only-files --files "$id" 2>/dev/null | while IFS= read -r f; do
+      p="/${loc:+$loc/}$f"; d=$(dirname "$p"); okp=1
+      while [ -n "$d" ] && [ "$d" != / ] && [ "$d" != . ]; do
+        if [ ! -d "$d" ] || [ -L "$d" ] || [ "$(stat -f %u "$d" 2>/dev/null)" != 0 ]; then okp=0; break; fi
+        d=$(dirname "$d"); done
+      if [ $okp = 1 ]; then rm -f "$p"; else note "left in place (a folder above it is not root's own): $p"; fi
+    done
+    pkgutil --forget "$id" >/dev/null 2>&1; done
+  rm -rf /Library/GPUBundles/AMDRadeonRDNA4MTLDriver.bundle
+  for l in /Library/LaunchDaemons/org.rdna4.*.plist; do [ -f "$l" ] && { launchctl bootout system "$l" 2>/dev/null; rm -f "$l"; }; done
+  CSR_OLD=$(sed -n 's/^CSR_OLD=\([0-9]*\)$/\1/p' "$RS" 2>/dev/null | head -1)
+  if [ -n "$CSR_OLD" ]; then plutil -replace NVRAM.Add.$B.csr-active-config -data "$(csr_data $CSR_OLD)" "$C" || note "csr-active-config could not be put back"; fi
+  rm -f "$RS"; ok "AMD RDNA 4 graphics removed - restart"; cleanup; echo "RESULT ok"; exit 0
+fi
+
+if [ -n "${GPUKIT:-}" ]; then
+  # Older graphics cards Apple's current drivers dropped: AMD GCN 1-3 (Radeon HD 7000, R7/R9 200/300), NVIDIA Kepler
+  # (GTX 600/700), NVIDIA Maxwell/Pascal (GTX 750 to 1080 Ti) and Intel HD 4000 to Iris Pro 6200. Each kit (driver repo
+  # package/<kit>, docs there) rebuilds Apple's own last driver for the card from Apple's installer, here on this Mac, and
+  # installs it under /Library: never the sealed system volume. The kit scripts come from NullMoth's mirror, pinned by
+  # SHA-256; each kit downloads Apple's installer itself and checks it against its own pin. Its installer refuses a Mac
+  # without the card, checks every file, and builds a test kernel collection before it places anything. "on" needs about
+  # 25 GB free while it runs (Apple's installer is about 12 GB); macOS then asks to approve the kexts, then restart.
+  # "off" runs the kit's own uninstall. Maxwell/Pascal gets the kernel side here; Metal on those cards also needs the
+  # legacy Vulkan driver the NullMoth driver package will carry.
+  GK=${GPUKIT%%:*}; GO=${GPUKIT#*:}
+  case "$GK" in amdgcn|kepler|legacyrm|inteligpu) ;; *) stop "--gpukit takes amdgcn, kepler, legacyrm or inteligpu";; esac
+  case "$GO" in on|off) ;; *) stop "--gpukit takes <kit>:on or <kit>:off";; esac
+  GKURL=https://nullmothsystems.com/mirror/1eed56393faf57a257585360d82b11b7bbce860e04bc3cfb069b3363a4a5a1ac
+  GKSHA=1eed56393faf57a257585360d82b11b7bbce860e04bc3cfb069b3363a4a5a1ac
+  GKSIZE=195693
+  GKD=$ST/gpukits; GKS=$GKD/$GK-set; GKR=$ST/gpukit-$GK-efi
+  # The kit's kexts load from /Library/Extensions and its Metal bundles into WindowServer, neither Apple-signed: OpenCore
+  # must start macOS with SIP letting unsigned and unapproved kexts load (0xA03, the NullMoth driver's own value, so macOS
+  # asks for no approval) and AMFI letting the bundles load (AMFIPass, or amfi_get_out_of_my_way=0x1). Set here, recorded
+  # line by line in $GKR, and put back by "off" only where nothing else changed it since.
+  gk_efi_on() {
+    local cur want bargs rec="" fail=0 BKO p
+    [ -n "${C:-}" ] && [ -f "$C" ] || stop "this Mac's OpenCore config was not found, so the $GK drivers could not be let load; nothing was changed"
+    BKO="$C.nullmoth-gpukit-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKO" || stop "could not back up $C$(ro_why "$C")"
+    cur=$(csr_of); want=$(( cur | 0xA03 ))
     if [ "$want" != "$cur" ]; then
       if has NVRAM.Add.$B.csr-active-config; then plutil -replace NVRAM.Add.$B.csr-active-config -data "$(csr_data $want)" "$C" || fail=1
       else plutil -insert NVRAM.Add.$B.csr-active-config -data "$(csr_data $want)" "$C" || fail=1; fi
-      rec="$rec
-CSR_OLD=$cur
-CSR_NEW=$want"; echo "CHANGE csr-active-config $(printf '0x%04X' $cur) -> $(printf '0x%04X' $want) (WhateverXe needs at least 0x803)"
+      rec="${rec}CSR_OLD=$cur\nCSR_NEW=$want\n"; echo "CHANGE csr-active-config $(printf '0x%04X' $cur) -> $(printf '0x%04X' $want) (the $GK drivers are not Apple-signed)"
     fi
-    if [ $fail = 1 ] || ! plutil -lint "$C" >/dev/null; then
-      cp -p "$BKC" "$C"; rm -rf "$KX/WhateverXe.kext"
-      [ -d "$KX/AMFIPass.kext.nullmoth-xe" ] && { rm -rf "$KX/AMFIPass.kext"; mv "$KX/AMFIPass.kext.nullmoth-xe" "$KX/AMFIPass.kext"; }
-      case "$rec" in *AMFI_ADDED=1*) rm -rf "$KX/AMFIPass.kext";; esac
-      stop "editing the config failed - the original is restored"
-    fi
-    mkdir -p "$ST" && printf '%b\n' "$rec" > "$XS" || stop "could not record the change in $XS"
-    ok "WhateverXe added to OpenCore - restart (pick macOS in OpenCore as usual), then turn Intel Xe graphics on again to install its graphics package"
+    # WindowServer loads Metal bundles Apple did not sign only with BOTH the AMFI boot arguments and AMFIPass's
+    # library-validation bypass. Measured on the NVIDIA driver, whose bundle is in the same position: AMFIPass off with
+    # the arguments gave "mapping process is a platform binary, but mapped file is not" and a black screen (1.9.0 logs);
+    # AMFIPass on without the arguments gave "Library Validation failed: Rejecting ..." and no WindowServer (12-07).
+    # So the kit asks for all of it, as the NVIDIA setup does; ipc_control_port_options=0 keeps hardened apps (Firefox)
+    # from crashing while AMFI is relaxed.
+    bargs=" $(get NVRAM.Add.$B.boot-args) "
+    local a k n ki j
+    for a in $AMFI_ARGS; do case "$bargs" in *" $a "*) ;; *) bargs="$bargs$a "; rec="${rec}ARG=$a\n"
+      echo "CHANGE boot-args: add $a (the $GK Metal bundles are not Apple-signed)";; esac; done
+    for k in Lilu.kext AMFIPass.kext; do
+      n=${k%.kext}; ki=""; j=0; while p=$(get Kernel.Add.$j.BundlePath); do [ "$p" = "$k" ] && ki=$j; j=$((j+1)); done
+      if [ ! -d "$GKK/$k" ]; then ditto "$KT/$k.x/$k" "$GKK/$k" || fail=1; echo "CHANGE Kexts: add $k (downloaded, SHA-256 checked)"; fi
+      if [ -z "$ki" ]; then
+        j="{\"Arch\":\"Any\",\"BundlePath\":\"$k\",\"Comment\":\"$n (NullMoth $GK drivers)\",\"Enabled\":true,\"ExecutablePath\":\"Contents/MacOS/$n\",\"MaxKernel\":\"\",\"MinKernel\":\"\",\"PlistPath\":\"Contents/Info.plist\"}"
+        # Lilu loads before every plugin, so it goes first; AMFIPass is a Lilu plugin and goes at the end
+        if [ "$k" = Lilu.kext ]; then plutil -insert Kernel.Add.0 -json "$j" "$C" || fail=1
+        else plutil -insert Kernel.Add -json "$j" -append "$C" || fail=1; fi
+        echo "CHANGE Kernel -> Add: add $k (the $GK Metal bundles cannot load without it)"
+      elif [ "$(get Kernel.Add.$ki.Enabled)" != true ]; then
+        plutil -replace Kernel.Add.$ki.Enabled -bool true "$C" || fail=1
+        echo "CHANGE Kernel -> Add: turn $k on (the $GK Metal bundles cannot load without it)"
+      fi
+    done
+    bargs=$(echo $bargs)
+    if has NVRAM.Add.$B.boot-args; then plutil -replace NVRAM.Add.$B.boot-args -string "$bargs" "$C" || fail=1
+    else plutil -insert NVRAM.Add.$B.boot-args -string "$bargs" "$C" || fail=1; fi
+    if [ $fail = 1 ] || ! plutil -lint "$C" >/dev/null; then cp -p "$BKO" "$C"; stop "editing the config failed - it is as it was (backup: $BKO)"; fi
+    # The record keeps what an earlier run wrote (a second run changes nothing and used to replace it with an empty one,
+    # so "off" had nothing to put back). It is $GKR.pending until the kit itself is installed: the app reads $GKR as
+    # "this kit is on".
+    { [ ! -f "$GKR" ] || cat "$GKR"; [ ! -f "$GKR.pending" ] || cat "$GKR.pending"; printf '%b' "$rec"; } > "$GKR.new" \
+      && mv -f "$GKR.new" "$GKR.pending" || stop "could not record the change in $GKR.pending"
+  }
+  gk_efi_off() {
+    local CSR_OLD="" CSR_NEW="" GARGS="" l a xa="" fail=0 BKO
+    local GKREC="$GKR"; [ ! -f "$GKR.pending" ] || GKREC="$GKR.pending"      # the pending one holds everything the other does
+    [ -f "$GKREC" ] && [ -n "${C:-}" ] && [ -f "$C" ] || return 0
+    while IFS= read -r l; do case "$l" in       # only these keys are read, never evaluated
+      CSR_OLD=[0-9]*) CSR_OLD=${l#CSR_OLD=};; CSR_NEW=[0-9]*) CSR_NEW=${l#CSR_NEW=};;
+      ARG=amfi_get_out_of_my_way=0x1|ARG=amfi=0x80|ARG=ipc_control_port_options=0) GARGS="$GARGS ${l#ARG=}";; esac; done < "$GKREC"
+    BKO="$C.nullmoth-gpukitoff-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKO" || stop "could not back up $C$(ro_why "$C")"
+    if [ -n "$GARGS" ]; then for a in $(get NVRAM.Add.$B.boot-args); do case " $GARGS " in *" $a "*) ;; *) xa="$xa $a";; esac; done
+      plutil -replace NVRAM.Add.$B.boot-args -string "${xa# }" "$C" || fail=1; fi
+    [ -n "$CSR_NEW" ] && [ "$(csr_of)" = "$CSR_NEW" ] && { plutil -replace NVRAM.Add.$B.csr-active-config -data "$(csr_data "$CSR_OLD")" "$C" || fail=1; }
+    if [ $fail = 1 ] || ! plutil -lint "$C" >/dev/null; then cp -p "$BKO" "$C"; stop "editing the config failed - it is as it was (backup: $BKO)"; fi
+    rm -f "$GKR" "$GKR.pending"
+  }
+  mkdir -p "$GKD" && chown root:wheel "$GKD" && chmod 755 "$GKD" || stop "could not create $GKD"
+  # downloads here follow the house rule (tests/test_curl_timeouts.py): a small file gets an overall cap of at most
+  # 300 s, a large one (Python, a driver release) only stall detection, so a slow link that is still moving finishes
+  step "Fetching the $GK kit from NullMoth's mirror (SHA-256 checked)"
+  curl -fsSL --connect-timeout 20 --max-time 300 --retry 2 -o "$GKD/kits.tgz.part" "$GKURL" \
+    || stop "the kit could not be downloaded ($GKURL). Check the internet connection and try again"
+  [ "$(stat -f %z "$GKD/kits.tgz.part")" = "$GKSIZE" ] && [ "$(shasum -a 256 "$GKD/kits.tgz.part" | awk '{print $1}')" = "$GKSHA" ] \
+    || { rm -f "$GKD/kits.tgz.part"; stop "the kit did not match its SHA-256; nothing was changed"; }
+  rm -rf "$GKD/kits" && mkdir -p "$GKD/kits" && tar -xzf "$GKD/kits.tgz.part" -C "$GKD/kits" && rm -f "$GKD/kits.tgz.part" \
+    || stop "the kit could not be unpacked; nothing was changed"
+  GKI="$GKD/kits/package/$GK/install-$GK.sh"
+  [ -f "$GKI" ] || stop "the kit package has no install-$GK.sh; nothing was changed"
+  if [ "$GO" = off ]; then
+    step "Removing the $GK drivers (the kit's own uninstall)"
+    /bin/bash "$GKI" --uninstall > "$ST/gpukit-$GK-uninstall.log" 2>&1 || { tail -5 "$ST/gpukit-$GK-uninstall.log"; stop "the kit's uninstall stopped (log: $ST/gpukit-$GK-uninstall.log)"; }
+    gk_efi_off
+    rm -rf "$GKS"; ok "the $GK drivers were removed - restart"; cleanup; echo "RESULT ok"; exit 0
+  fi
+  # the app offers a kit only for a card it is for (the panel's ids); the kit's installer checks the card and macOS again
+  [ -n "${C:-}" ] && [ -f "$C" ] || stop "this Mac's OpenCore config was not found, so the $GK drivers could not be let load; nothing was changed"
+  # The build reads only the driver files out of Apple's installer (under 1 GB); the whole installer (about 12 GB, 25 GB
+  # of room) is the kit's own fallback, which stops cleanly with its log when the disk is too small for it.
+  free=$(df -g / | awk 'NR==2 {print $4}'); [ "${free:-0}" -ge 5 ] || stop "the $GK kit needs about 5 GB free on the startup disk while it builds (this Mac has ${free:-?} GB); nothing was changed"
+  # what OpenCore must load for these bundles (see gk_efi_on) is fetched now, before the long build: a download that
+  # fails stops here with nothing changed
+  GKK="$(dirname "$C")/Kexts"; [ -d "$GKK" ] || stop "this Mac's OpenCore has no Kexts folder beside its config; nothing was changed"
+  for k in Lilu.kext AMFIPass.kext; do [ -d "$GKK/$k" ] || fetch_kext $k "$GKK"; done
+  # These drivers were not measured with code signing on: if it was switched on here, it goes off again first (its own
+  # record puts the arguments back as they were, so the kit's record below does not claim them).
+  codesign_leave "the $GK drivers were not measured with code signing on" || stop "code signing could not be switched off for the $GK drivers; nothing else was changed"
+  # OpenCore's settings first. The kit's installer writes /Library/GPUBundles and the kernel collection, which SIP's
+  # filesystem protection reserves: on a Mac that started with it on, the installer could only fail at its last step,
+  # after the whole download and build, and every retry did the same. The setting is written now and takes a restart.
+  step "Setting OpenCore up for the $GK drivers"
+  gk_efi_on
+  if csrutil status 2>/dev/null | grep -qE 'status: enabled\.|Filesystem Protections: enabled'; then
+    ok "OpenCore is set up for the $GK drivers, and nothing was installed yet: this start still has SIP protecting the driver folders. Restart, then press Install again"
+    cleanup; echo "RESULT ok"; exit 0
+  fi
+  case "$GK" in amdgcn) GKB=amdgcn_build.sh;; kepler) GKB=kepler_build.sh;; legacyrm) GKB=legacyrm_build.sh;; inteligpu) GKB=intel_build.sh;; esac
+  GKX=(); [ "$GK" = legacyrm ] && GKX=(--bridge "$GKD/kits/package/legacyrm/NVRMLegacy.kext")
+  # The kit's scripts need Python, which macOS does not ship without the Command Line Tools (an interactive install).
+  # A self-contained CPython (python-build-standalone, PSF licence) is fetched from its authors' release, pinned by size
+  # and SHA-256, and used only for the kit build.
+  GKPY_URL=https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.12.16%2B20261201-x86_64-apple-darwin-install_only_stripped.tar.gz
+  GKPY_SHA=67787e702e1deee0e5b718668371b122ae3df669298890c47a5a1b03874b1607
+  GKPY_SIZE=25006269
+  if [ ! -x "$GKD/python/bin/python3" ]; then
+    step "Fetching the Python the kit's build uses (25 MB, SHA-256 checked)"
+    # its authors' release first, then the same bytes from NullMoth's mirror (some networks block GitHub downloads);
+    # the size and SHA-256 below are checked whichever source answered
+    curl -fsSL --connect-timeout 20 --speed-limit 1024 --speed-time 120 --retry 2 -o "$GKD/py.tgz.part" "$GKPY_URL" \
+      || curl -fsSL --connect-timeout 20 --speed-limit 1024 --speed-time 120 --retry 2 -o "$GKD/py.tgz.part" "https://nullmothsystems.com/mirror/$GKPY_SHA" \
+      || stop "Python for the kit could not be downloaded ($GKPY_URL). Check the internet connection and try again"
+    [ "$(stat -f %z "$GKD/py.tgz.part")" = "$GKPY_SIZE" ] && [ "$(shasum -a 256 "$GKD/py.tgz.part" | awk '{print $1}')" = "$GKPY_SHA" ] \
+      || { rm -f "$GKD/py.tgz.part"; stop "Python for the kit did not match its SHA-256; nothing was changed"; }
+    rm -rf "$GKD/python" && tar -xzf "$GKD/py.tgz.part" -C "$GKD" && rm -f "$GKD/py.tgz.part" || stop "Python for the kit could not be unpacked"
+  fi
+  "$GKD/python/bin/python3" -I -c 'import lzma, zlib, hashlib, plistlib' 2>/dev/null || stop "Python for the kit does not run on this Mac"
+  export KIT_PY="$GKD/python/bin/python3"
+  step "Building the $GK drivers from Apple's installer (downloads only the driver files, under 1 GB; this takes a while)"
+  rm -rf "$GKS"
+  /bin/bash "$GKD/kits/package/$GK/$GKB" --dest "$GKS" ${GKX[@]+"${GKX[@]}"} > "$ST/gpukit-$GK-build.log" 2>&1 \
+    || { tail -5 "$ST/gpukit-$GK-build.log"; stop "the $GK build stopped (log: $ST/gpukit-$GK-build.log); nothing was installed"; }
+  step "Installing the $GK drivers (the kit checks every file and test-links them first)"
+  /bin/bash "$GKI" "$GKS" > "$ST/gpukit-$GK-install.log" 2>&1 \
+    || { tail -5 "$ST/gpukit-$GK-install.log"; stop "the $GK installer stopped (log: $ST/gpukit-$GK-install.log)"; }
+  tail -2 "$ST/gpukit-$GK-install.log"
+  [ ! -f "$GKR.pending" ] || mv -f "$GKR.pending" "$GKR" || stop "the $GK drivers are installed, but their record $GKR could not be written"
+  [ -f "$GKR" ] || : > "$GKR"      # nothing needed changing in OpenCore: the app still reads this file as "the kit is on"
+  ok "the $GK drivers are installed - restart to start them. If the Mac does not reach the desktop afterwards: hold Shift while it starts (Safe Mode leaves these drivers out), open 1401 and remove them under Older graphics card drivers"
+  cleanup; echo "RESULT ok"; exit 0
+fi
+
+if [ -n "${ITLWM:-}" ]; then
+  # ForbiddenItlwm (AirDrop over Intel Wi-Fi, GPL-2.0, by retropineaple) in place of AirportItlwm, opt-in. Its release and the
+  # BTLEAdvFixup plugin of the same release are downloaded here, on this Mac, from the author's GitHub at a pinned version
+  # and checked against their SHA-256; nothing is mirrored. Offered only on a macOS version its author lists (the pin table
+  # is p1401/forbidden_itlwm.py; a test keeps the two in step). The config is edited on a copy and replaced in one step,
+  # everything changed is recorded, and "off" puts the config back byte for byte (or, if the config changed since, undoes
+  # exactly the recorded edits).
+  case "$ITLWM" in on|off) ;; *) stop "--itlwm takes on or off";; esac
+  IS=$ST/itlwm-state; KX="$(dirname "$C")/Kexts"
+  ITZ_BASE=https://github.com/retropineaple/ForbiddenItlwm/releases/download/v0.7.0-beta.1
+  itlwm_offer() {   # $1 = product version, $2 = build; sets the zip names and SHA-256s when this macOS is one the author lists
+    local fam=""
+    case "$1" in
+      26.7|26.7.1|26.7.2|26.7.3) fam=Tahoe;;
+      26.7.4) [ "$2" = 25G422 ] && fam=Tahoe;;
+      15.8|15.8.1|15.8.2|15.8.3|15.7.3|15.7.4|15.7.8|15.7.9) fam=Sequoia;;
+    esac
+    case "$fam" in
+      Tahoe) ITZ_FW=ForbiddenItlwm-0.7.0-beta.1-Tahoe.zip; ITZ_FSHA=5e70597b3656c8abb84991058fb28266a7cb6ebe3c224b551103d1f472d34c65
+             ITZ_BT=BTLEAdvFixup-0.9.9-Tahoe.zip; ITZ_BSHA=d2fcfc8e201d64ec148035d07ea577f36d6265714026ff757f74e9f800c9ae62;;
+      Sequoia) ITZ_FW=ForbiddenItlwm-0.7.0-beta.1-Sequoia.zip; ITZ_FSHA=5a60af6695d5686f8b09ec8ab577669e6a8e965cd712d295a807fa61cb0d8190
+             ITZ_BT=BTLEAdvFixup-0.9.9-Sequoia.zip; ITZ_BSHA=73c914cdfe294c0939467a017a028659452e866226ff150d1cead5531449bcbe;;
+      *) return 1;;
+    esac
+  }
+  kix() { local i=0 p; while p=$(get Kernel.Add.$i.BundlePath); do [ "$p" = "$1" ] && { echo $i; return; }; i=$((i+1)); done; }
+  ent() { printf '{"Arch":"x86_64","BundlePath":"%s","Comment":"%s","Enabled":true,"ExecutablePath":"Contents/MacOS/%s","MaxKernel":"","MinKernel":"","PlistPath":"Contents/Info.plist"}' "$1" "$2" "${1%.kext}"; }
+  swap_in() { mv -f "$1" "$2" || stop "could not replace $2 - it is as it was (backup: ${BKC:-none})"; }   # $1 = edited copy, $2 = the real config
+  REAL=$C
+  if [ "$ITLWM" = on ]; then
+    RV=$(sw_vers -productVersion); RBV=$(sw_vers -buildVersion)
+    itlwm_offer "$RV" "$RBV" || stop "ForbiddenItlwm is offered only on macOS 26.7 to 26.7.3, 26.7.4 build 25G422, 15.8 to 15.8.3 and 15.7.3, 15.7.4, 15.7.8, 15.7.9 (the versions its author lists); this Mac has $RV ($RBV). Nothing was changed"
+    if [ -f "$IS" ]; then ok "ForbiddenItlwm is already on - restart if you have not since turning it on"; cleanup; echo "RESULT ok"; exit 0; fi
+    [ -z "$(kix ForbiddenItlwm.kext)" ] || stop "this OpenCore config already lists ForbiddenItlwm, not from here; nothing was changed"
+    ai=""; i=0; while p=$(get Kernel.Add.$i.BundlePath); do
+      case "$p" in AirportItlwm*.kext|itlwm.kext) ai=$i; AIRPATH=$p; break;; esac; i=$((i+1)); done
+    [ -n "$ai" ] || stop "this OpenCore config has no AirportItlwm or itlwm Wi-Fi kext, so there is nothing for ForbiddenItlwm to replace; nothing was changed"
+    li=$(kix Lilu.kext); [ -n "$li" ] && [ -d "$KX/Lilu.kext" ] || stop "BTLEAdvFixup needs Lilu, and this OpenCore config has none; nothing was changed"
+    step "Downloading ForbiddenItlwm 0.7.0-beta.1 and BTLEAdvFixup 0.9.9 (from their author, SHA-256 checked)"
+    [ -n "${KT:-}" ] || KT=$(mktemp -d) || stop "could not create a download folder"
+    for pair in "$ITZ_FW $ITZ_FSHA" "$ITZ_BT $ITZ_BSHA"; do
+      read -r zf zs <<< "$pair"
+      curl -fsSL --connect-timeout 20 --speed-limit 1024 --speed-time 120 --retry 2 --retry-delay 3 -o "$KT/$zf" "$ITZ_BASE/$zf" \
+        || stop "$zf could not be downloaded from its author ($ITZ_BASE/$zf). Check the internet connection and try again"
+      [ "$(shasum -a 256 "$KT/$zf" | awk '{print $1}')" = "$zs" ] || stop "$zf did not match its SHA-256; nothing was changed. Try again"
+      ditto -x -k "$KT/$zf" "$KT/x-${zf%.zip}" || stop "$zf could not be unpacked; nothing was changed"
+    done
+    FK=$(find "$KT/x-${ITZ_FW%.zip}" -maxdepth 2 -name ForbiddenItlwm.kext -type d | head -1)
+    BK=$(find "$KT/x-${ITZ_BT%.zip}" -maxdepth 2 -name BTLEAdvFixup.kext -type d | head -1)
+    [ -n "$FK" ] && [ -n "$BK" ] && [ -f "$FK/Contents/Info.plist" ] && [ -f "$BK/Contents/Info.plist" ] || stop "the ForbiddenItlwm download has no kext; nothing was changed"
+    BKC="$C.nullmoth-itlwm-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKC" || stop "could not back up $C$(ro_why "$C")"; ok "backed up the config to $BKC"
+    AIRWAS=$(get Kernel.Add.$ai.Enabled)
+    NEW="$REAL.nullmoth-itlwm-new"; cp -p "$REAL" "$NEW" || stop "could not make a working copy of $REAL"; C=$NEW; fail=0
+    plutil -replace Kernel.Add.$ai.Enabled -bool false "$C" || fail=1
+    plutil -insert Kernel.Add.$((li + 1)) -json "$(ent ForbiddenItlwm.kext 'Intel Wi-Fi with AirDrop (ForbiddenItlwm)')" "$C" || fail=1
+    plutil -insert Kernel.Add.$((li + 1)) -json "$(ent BTLEAdvFixup.kext 'Bluetooth LE advertising for ForbiddenItlwm (BTLEAdvFixup)')" "$C" || fail=1
+    echo "CHANGE Kernel -> Add: $AIRPATH off; BTLEAdvFixup.kext and ForbiddenItlwm.kext on (after Lilu)"
+    ra=" $(get NVRAM.Add.$B.boot-args) "; ARGADD=""
+    case "$ra" in *" -btleadv "*) ;; *) ra="${ra}-btleadv "; ARGADD=-btleadv; echo "CHANGE boot-args: add -btleadv (the Bluetooth plugin's switch)";; esac
+    ra=$(echo $ra)
+    if has NVRAM.Add.$B.boot-args; then plutil -replace NVRAM.Add.$B.boot-args -string "$ra" "$C" || fail=1
+    else plutil -insert NVRAM.Add.$B.boot-args -string "$ra" "$C" || fail=1; fi
+    if [ $fail = 1 ] || ! plutil -lint "$C" >/dev/null; then rm -f "$NEW"; C=$REAL; stop "editing the config failed - it is as it was"; fi
+    KDONE=""
+    for k in "$FK" "$BK"; do n=$(basename "$k"); rm -rf "${KX:?}/$n"; ditto "$k" "$KX/$n" && KDONE="$KDONE $n" || { for d in $KDONE; do rm -rf "${KX:?}/$d"; done; rm -f "$NEW"; C=$REAL; stop "could not copy $n into $KX - the config is as it was"; }; done
+    swap_in "$NEW" "$REAL"; C=$REAL
+    POST=$(shasum -a 256 "$C" | awk '{print $1}')
+    mkdir -p "$ST" && printf 'BKC=%s\nPOST=%s\nAIRPATH=%s\nAIRWAS=%s\nARGADD=%s\n' "$BKC" "$POST" "$AIRPATH" "$AIRWAS" "$ARGADD" > "$IS.tmp" && mv -f "$IS.tmp" "$IS" \
+      || stop "could not record the change in $IS (undo by hand: restore $BKC)"
+    ok "ForbiddenItlwm on in place of $AIRPATH - restart to use it. To undo: setup --itlwm off (or restore $BKC)"
     cleanup; echo "RESULT ok"; exit 0
   fi
   # off
-  [ -f "$XS" ] || xe_pkg_in || stop "Intel Xe graphics is not on"
-  if xe_pkg_in; then
-    step "Removing WhateverXe Graphics (its author's uninstall script, SHA-256 checked)"
-    upstream "$XUNI_URL" "$XUNI_SHA" xe-uninstall.sh
-    /bin/bash "$KT/xe-uninstall.sh" > "$ST/xe-uninstall.log" 2>&1 || stop "WhateverXe Graphics removal failed (log: $ST/xe-uninstall.log)"
-    ok "WhateverXe Graphics removed"
+  [ -f "$IS" ] || stop "ForbiddenItlwm is not on"
+  BKC=""; POST=""; AIRPATH=""; AIRWAS=""; ARGADD=""
+  # one key=value per line; only these keys are read, never evaluated
+  while IFS= read -r l; do case "$l" in
+    BKC=*) BKC=${l#BKC=};; POST=*) POST=${l#POST=};; AIRPATH=*) AIRPATH=${l#AIRPATH=};; AIRWAS=*) AIRWAS=${l#AIRWAS=};; ARGADD=*) ARGADD=${l#ARGADD=};; esac; done < "$IS"
+  NEW="$REAL.nullmoth-itlwm-new"
+  if [ -n "$POST" ] && [ -f "$BKC" ] && [ "$(shasum -a 256 "$C" | awk '{print $1}')" = "$POST" ]; then
+    # nothing changed the config since: the saved original goes back, byte for byte
+    cp -p "$BKC" "$NEW" || stop "could not copy the backup $BKC"; swap_in "$NEW" "$REAL"
+  else
+    cp -p "$REAL" "$NEW" || stop "could not make a working copy of $REAL"; C=$NEW; fail=0
+    for n in ForbiddenItlwm.kext BTLEAdvFixup.kext; do i=$(kix $n); [ -n "$i" ] && { plutil -remove Kernel.Add.$i "$C" || fail=1; }; done
+    i=$(kix "$AIRPATH"); [ -n "$i" ] && [ "$AIRWAS" = true ] && { plutil -replace Kernel.Add.$i.Enabled -bool true "$C" || fail=1; }
+    if [ -n "$ARGADD" ]; then ra=""; for a in $(get NVRAM.Add.$B.boot-args); do [ "$a" = "$ARGADD" ] || ra="$ra $a"; done
+      plutil -replace NVRAM.Add.$B.boot-args -string "${ra# }" "$C" || fail=1; fi
+    if [ $fail = 1 ] || ! plutil -lint "$C" >/dev/null; then rm -f "$NEW"; C=$REAL; stop "editing the config failed - it is as it was"; fi
+    swap_in "$NEW" "$REAL"; C=$REAL
   fi
-  if [ -f "$XS" ]; then
-    BKC=""; AMFI_KEPT=""; AMFI_ADDED=""; AMFI_ENABLED=""; WEG_OFF=""; CSR_OLD=""; CSR_NEW=""; XARGS=""
-    # one key=value per line; only these keys are read, never evaluated
-    while IFS= read -r l; do case "$l" in
-      BKC=*) BKC=${l#BKC=};; AMFI_KEPT=1) AMFI_KEPT=1;; AMFI_ADDED=1) AMFI_ADDED=1;; AMFI_ENABLED=1) AMFI_ENABLED=1;;
-      WEG_OFF=1) WEG_OFF=1;; CSR_OLD=[0-9]*) CSR_OLD=${l#CSR_OLD=};; CSR_NEW=[0-9]*) CSR_NEW=${l#CSR_NEW=};;
-      ARG=-allow3d|ARG=-disablegfxfirmware) XARGS="$XARGS ${l#ARG=}";; esac; done < "$XS"
-    BKO="$C.nullmoth-xeoff-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKO" || stop "could not back up $C$(ro_why "$C")"; fail=0
-    i=$(kix WhateverXe.kext); [ -n "$i" ] && { plutil -remove Kernel.Add.$i "$C" || fail=1; }; rm -rf "$KX/WhateverXe.kext"
-    i=$(kix AMFIPass.kext)
-    if [ "$AMFI_ADDED" = 1 ]; then [ -n "$i" ] && { plutil -remove Kernel.Add.$i "$C" || fail=1; }; rm -rf "$KX/AMFIPass.kext"
-    elif [ "$AMFI_KEPT" = 1 ] && [ -d "$KX/AMFIPass.kext.nullmoth-xe" ]; then rm -rf "$KX/AMFIPass.kext"; mv "$KX/AMFIPass.kext.nullmoth-xe" "$KX/AMFIPass.kext" || fail=1
-      [ "$AMFI_ENABLED" = 1 ] && [ -n "$i" ] && { plutil -replace Kernel.Add.$i.Enabled -bool false "$C" || fail=1; }; fi
-    i=$(kix WhateverGreen.kext); [ "$WEG_OFF" = 1 ] && [ -n "$i" ] && { plutil -replace Kernel.Add.$i.Enabled -bool true "$C" || fail=1; }
-    if [ -n "$XARGS" ]; then xa=""; for a in $(get NVRAM.Add.$B.boot-args); do case " $XARGS " in *" $a "*) ;; *) xa="$xa $a";; esac; done
-      plutil -replace NVRAM.Add.$B.boot-args -string "${xa# }" "$C" || fail=1; fi
-    # SIP goes back only when nothing else changed it since
-    [ -n "$CSR_NEW" ] && [ "$(csr_of)" = "$CSR_NEW" ] && { plutil -replace NVRAM.Add.$B.csr-active-config -data "$(csr_data "$CSR_OLD")" "$C" || fail=1; }
-    if [ $fail = 1 ] || ! plutil -lint "$C" >/dev/null; then cp -p "$BKO" "$C"; stop "editing the config failed - it is as it was (backup: $BKO)"; fi
-    rm -f "$XS"; ok "WhateverXe taken out of OpenCore (backup: $BKO)"
+  rm -rf "$KX/ForbiddenItlwm.kext" "$KX/BTLEAdvFixup.kext"; rm -f "$IS"
+  ok "ForbiddenItlwm taken out of OpenCore - restart to finish"; cleanup; echo "RESULT ok"; exit 0
+fi
+# end itlwm stage
+
+if [ "${AUTOLOGINOFF:-0}" = 1 ]; then
+  # Only the automatic login 1401's Recovery script (finish-setup.sh) created, named in its marker file: one the user made
+  # themselves is not touched.
+  AM=/private/var/db/.nullmoth-autologin
+  [ -f "$AM" ] || { ok "automatic login was not set up by 1401 - nothing to turn off"; cleanup; echo "RESULT ok"; exit 0; }
+  cur=$(defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null)
+  if [ "$cur" = "$(cat "$AM")" ]; then
+    defaults delete /Library/Preferences/com.apple.loginwindow autoLoginUser && rm -f /etc/kcpassword || stop "could not turn automatic login off"
   fi
-  ok "Intel Xe graphics off - restart to finish"; cleanup; echo "RESULT ok"; exit 0
+  rm -f "$AM"; ok "automatic login is off; the stored password file is gone"; cleanup; echo "RESULT ok"; exit 0
 fi
 
-if [ -n "${GPUTEST:-}" ]; then
-  # The app's "AMD / Intel GPU driver (test)": NMXGPU (amdgpu, i915 and xe for macOS) for the AMD and Intel GPUs this Mac
-  # has, opt-in per vendor with nmxamd=1 / nmxintel=1. On: the GPU firmware from linux-firmware at the commit the
-  # manifest pins, every file SHA-256 checked; the kext into /Library/Extensions; a new auxiliary kernel collection,
-  # checked to contain it; the boot argument. Off undoes each step. The "Start once without NVIDIA driver" entry
-  # (-nvoff) parks this driver too, and taking a GPU that lights the screen resets that screen, so it stays opt-in.
-  case "$GPUTEST" in on|off) ;; *) stop "--gpu-test takes on or off";; esac
-  # the cached kexts live under the running macOS; NMXAccel is built per-OS (Tahoe privatised IOAcceleratorFamily2),
-  # NMXGPU and NMXNPU are the same binaries on 15 and 26. A driver with no kexts for this macOS stops below.
-  KMAJ=$(sw_vers -productVersion); KMAJ=${KMAJ%%.*}; KD=/Library/NullMoth/kexts/$KMAJ
-  GK=$KD/NMXGPU.kext; GFW=/Library/NullMoth/firmware; EXT=/Library/Extensions
-  GA=$KD/NMXAccel.kext; GU=/Library/NullMoth/gpu-userland; GB=/Library/GPUBundles
-  GN=$KD/NMXNPU.kext
-  MAN="$(dirname "${TOOL:-/nonexistent}")/nullmoth-gpu-firmware.txt"; [ -f "$MAN" ] || MAN="$(dirname "$0")/nullmoth-gpu-firmware.txt"
-  # vendors of the display-class PCI functions present (class 03xxxx; ioreg prints vendor-id/class-code little-endian)
-  # (the two keys come in either order, so each device's pair is printed when the next device starts)
-  VENDORS=$(ioreg -r -c IOPCIDevice -l -w0 | LC_ALL=C awk -F'<|>' '/\+-o /{if (c=="03") print v; c=""; v=""}
-    /"vendor-id" =/{v=substr($2,3,2) substr($2,1,2)} /"class-code" =/{c=substr($2,5,2)} END{if (c=="03") print v}' | sort -u)
-  WANT=""; for v in $VENDORS; do case $v in 1002) WANT="$WANT -nmxamd";; 8086) WANT="$WANT -nmxintel";; esac; done
-  # NPUs: Intel's is a processing accelerator (class 12xxxx), AMD's Ryzen AI NPU a signal-processing controller (1180xx)
-  NPUS=$(ioreg -r -c IOPCIDevice -l -w0 | LC_ALL=C awk -F'<|>' 'function out(){if ((c=="12" && v=="8086") || (c=="11" && s=="80" && v=="1022")) print v}
-    /\+-o /{out(); c=""; s=""; v=""} /"vendor-id" =/{v=substr($2,3,2) substr($2,1,2)} /"class-code" =/{c=substr($2,5,2); s=substr($2,3,2)} END{out()}' | sort -u)
-  [ -n "$NPUS" ] && [ -d "$GN" ] && WANT="$WANT -nmxnpu"
-  BKC="$C.nullmoth-gputest-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKC" || stop "could not back up $C$(ro_why "$C")"
-  ga() {  # $1 = add|del, $2 = boot argument; the config and NVRAM together
+if [ -n "${GAMEMODE:-}" ]; then
+  # NullMoth's own Game Mode (a root daemon that raises a full-screen game and demotes background jobs, plus a menu-bar
+  # indicator). Off unless asked. setup runs from the verified private copy of the app's resources (every file of Resources is
+  # hashed, the indicator program included), so the service script and the two files it installs are the ones this build shipped;
+  # the app's own Game Mode card runs the same script, so the two never disagree about state. Nothing here uses a package.
+  GD=$(cd "$(dirname "$0")" && pwd -P); GS=$GD/nullmoth-gamemode-service.sh
+  [ -f "$GS" ] || stop "this build of 1401 has no Game Mode service"
+  case "$GAMEMODE" in
+    on) [ -f "$GD/nullmoth-gamemode-policy.py" ] && [ -f "$GD/nullmoth-gamemode-indicator" ] || stop "this build of 1401 lacks the Game Mode parts"
+        /bin/bash "$GS" install "$GD/nullmoth-gamemode-policy.py" "$GD/nullmoth-gamemode-indicator" || stop "Game Mode could not be installed (see above)"
+        ok "Game Mode on - it acts while a game is in front and full screen; the menu-bar indicator shows when";;
+    off) /bin/bash "$GS" remove || stop "Game Mode could not be removed (see above)"; ok "Game Mode off and removed";;
+    status) /bin/bash "$GS" status 2>&1 | sed 's/^/NOTE /'; ok "Game Mode status shown";;
+    *) stop "--game-mode takes on, off or status";;
+  esac
+  cleanup; echo "RESULT ok"; exit 0
+fi
+
+if [ -n "${CODESIGN:-}" ]; then
+  # Step 2 of "Code signing (AMFI) on or off" above. "on" needs this Mac's own running system to show that NMTrust is in
+  # place, has the installer's list and has already let the driver's files through; it then takes the three arguments
+  # out of boot-args and records them. Nothing else on the Mac may still need them: the older-card kits, WhateverXe,
+  # AMDRadeonRDNA4 and the AMD/Intel test driver were not measured with code signing on, so "on" refuses beside them.
+  [ -n "${C:-}" ] && [ -f "$C" ] || stop "this Mac's OpenCore config was not found; nothing was changed"
+  cs_have=""; for a in $(get NVRAM.Add.$B.boot-args); do case " $AMFI_ARGS " in *" $a "*) cs_have="$cs_have $a";; esac; done
+  cs_ti=""; j=0; while p=$(get Kernel.Add.$j.BundlePath); do [ "$p" = NMTrust.kext ] && [ "$(get Kernel.Add.$j.Enabled)" = true ] && cs_ti=$j; j=$((j+1)); done
+  case "$CODESIGN" in
+    status)
+      note "NMTrust on this start: in place $(nmtrust_n routed) of 2, driver files listed $(nmtrust_n hashes), let through $(nmtrust_n allowed)"
+      if [ -z "$cs_have" ]; then ok "code signing is on in the OpenCore config"; else ok "code signing is off in the OpenCore config (boot-args:$cs_have)"; fi;;
+    on)
+      [ "$(sw_vers -productVersion | cut -d. -f1)" = 26 ] || stop "code signing on is for macOS 26 so far (this Mac has $(sw_vers -productVersion)); nothing was changed"
+      [ -n "$cs_ti" ] || stop "this Mac's OpenCore does not load NMTrust yet: update the NVIDIA driver with this 1401, restart, then try again. Nothing was changed"
+      nmtrust_proven || stop "NMTrust has not shown that it works on this start (in place $(nmtrust_n routed) of 2, driver files listed $(nmtrust_n hashes), let through $(nmtrust_n allowed)). Restart once after the driver update, then try again. Nothing was changed"
+      for r in "$ST"/gpukit-*-efi "$ST"/gpukit-*-efi.pending "$ST/xe-state" "$ST/rdna4-state"; do
+        [ ! -f "$r" ] || stop "another graphics driver set up on this Mac (${r##*/}) still needs code signing off; nothing was changed"; done
+      [ ! -d /Library/Extensions/NMXGPU.kext ] || stop "the AMD/Intel test driver on this Mac still needs code signing off; nothing was changed"
+      # Another macOS on this Mac that has the driver starts from the same OpenCore, so it would lose the three arguments
+      # too, with no proof that NMTrust works there (and NMTrust is loaded for macOS 26 only).
+      for v in /Volumes/*; do
+        # /Volumes always holds a link to the running system (its volume's name -> /): that is this macOS, not another
+        if [ -L "$v" ] || [ "$v" -ef / ]; then continue; fi
+        [ ! -d "$v/Library/Extensions/NVRM.kext" ] || stop "another macOS on this Mac (${v##*/}) has the NVIDIA driver too and starts from the same OpenCore, where code signing would then be on without NMTrust proven; nothing was changed"
+      done
+      # macOS 27 (Golden Gate) starts from this same OpenCore and its boot arguments, and its interpreter's first process
+      # is killed by AMFI without the three arguments (an iMac19,1 stopped there). NMTrust is not loaded on 27
+      # (MaxKernel 25.99.99), and the macOS 27 driver is not in /Library/Extensions, so the check above does not see it.
+      if [ -f "$MP/EFI/golden-gate.json" ] || [ -d "$MP/EFI/OC-27-staged" ] || [ -d "$MP/EFI/OC-26" ] || [ -f "$ST/golden-gate/macos27-volumes" ]; then
+        stop "this Mac also starts macOS 27 from the same OpenCore, and macOS 27 needs code signing off; nothing was changed"
+      fi
+      # An AMFI setting in another spelling (amfi=0xff, amfi_get_out_of_my_way=1, -amfipassbeta) is the user's own and
+      # is not taken out here; with it in place code signing would be on in name only, so "on" says so and stops.
+      for a in $(get NVRAM.Add.$B.boot-args); do
+        case " $AMFI_ARGS " in *" $a "*) continue;; esac
+        case "$a" in amfi=*|amfi_get_out_of_my_way=*|amfi_allow_any_signature=*|cs_enforcement_disable=*)
+          stop "the boot arguments hold another code-signing setting ($a) that this setup did not add; take it out of the OpenCore config first. Nothing was changed";; esac
+      done
+      if [ -z "$cs_have" ]; then ok "code signing is already on in the OpenCore config"; cleanup; echo "RESULT ok"; exit 0; fi
+      cs_owned=" $( [ -f "$STATE" ] && . "$STATE" >/dev/null 2>&1; echo "${ADDED_ARGS:-}") "
+      BKC="$C.nullmoth-codesign-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKC" || stop "could not back up $C$(ro_why "$C")"
+      rec=""; for a in $cs_have; do case "$cs_owned" in *" $a "*) rec="${rec}ARG=$a\n";; *) rec="${rec}USERARG=$a\n";; esac; done
+      printf '%b' "$rec" > "$CSREC.tmp" && chmod 600 "$CSREC.tmp" && mv "$CSREC.tmp" "$CSREC" || stop "could not record the change in $CSREC; nothing was changed"
+      if ! cs_set_args del $cs_have || ! plutil -lint "$C" >/dev/null; then cp -p "$BKC" "$C"; cs_set_args add $cs_have >/dev/null 2>&1; cp -p "$BKC" "$C"; rm -f "$CSREC"; stop "editing the config failed - it is as it was (backup: $BKC)"; fi
+      echo "CHANGE boot-args: remove$cs_have (macOS checks code signatures again; NMTrust lets the driver's own files load)"
+      # AMFIPass relaxes AMFI's checks too (it is what let the driver load before NMTrust), so it goes off with the
+      # arguments: with it loaded, code signing would be on in name only. It stays on a Mac whose system files were
+      # patched by OpenCore Legacy Patcher, which needs it for those files.
+      ai=""; j=0; while p=$(get Kernel.Add.$j.BundlePath); do [ "$p" = AMFIPass.kext ] && [ "$(get Kernel.Add.$j.Enabled)" = true ] && ai=$j; j=$((j+1)); done
+      if [ -n "$ai" ]; then
+        if oclp_real_mac || [ -e /System/Library/CoreServices/OpenCore-Legacy-Patcher.plist ]; then
+          note "AMFIPass stays on: this Mac's system files are patched by OpenCore Legacy Patcher, which needs it"
+        elif plutil -replace Kernel.Add.$ai.Enabled -bool false "$C" && plutil -lint "$C" >/dev/null; then
+          echo "AMFIPASS=off" >> "$CSREC"; echo "CHANGE Kernel -> Add: turn AMFIPass.kext off (NMTrust does its job for the driver's own files only)"
+        else
+          # the arguments are already out of the config and of NVRAM: both go back as they were
+          cp -p "$BKC" "$C"; cs_set_args add $cs_have >/dev/null 2>&1; cp -p "$BKC" "$C"; rm -f "$CSREC"
+          stop "editing the config failed - it is as it was (backup: $BKC)"
+        fi
+      fi
+      # last, when every edit is in: the install record stops naming the arguments as the driver's
+      cs_state_args del $cs_have
+      ok "code signing switches on at the next start - restart. To go back: Code signing, Switch off, in 1401";;
+    off)
+      if [ ! -f "$CSREC" ]; then ok "code signing was not switched on by this setup; nothing to put back"; cleanup; echo "RESULT ok"; exit 0; fi
+      BKC="$C.nullmoth-codesign-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKC" || stop "could not back up $C$(ro_why "$C")"
+      if ! codesign_leave "asked for" || ! plutil -lint "$C" >/dev/null; then cp -p "$BKC" "$C"; stop "editing the config failed - it is as it was (backup: $BKC)"; fi
+      ok "code signing switches off at the next start, as before 3.3 - restart";;
+    *) stop "--code-signing takes on, off or status";;
+  esac
+  cleanup; echo "RESULT ok"; exit 0
+fi
+
+if [ -n "${EXPER:-}" ]; then
+  # "Experimental features": switches for work that is written and tested offline but not yet measured on hardware. Each is off
+  # unless chosen. --experimental takes the WHOLE list of features that should be on, as comma-separated ids ("none" for no
+  # feature); setup turns on what is new and takes out what was dropped. Boot-argument features use the NVRAM path (config and
+  # NVRAM together); the others are KEY=1 lines in one marked block of the driver's knob file. Only the ids below exist: nothing
+  # else is ever written (the fetch-copy switch, which affects WindowServer, is deliberately not among them). The record
+  # $ST/experimental names what was turned on and which boot arguments were added by it, so turning a feature off removes exactly
+  # that and never an argument the user had set themselves. No package is involved, so there is nothing to pin.
+  XREC=$ST/experimental; XCONF=/Library/GPUBundles/nvmtl/nvrm610.conf
+  xargs_of() { case "$1" in kbl) echo nmkbl=1;; kblhid) echo nmkblhid=1;; tgp) echo "nvrmtgp=1 nvrmgps=1 nvrmnvpcf=1";; igpuproxy) echo nvfbigpu=1;; xvt) echo nmxvt=1;; hybrid20) echo nmhybrid20=1;; rtd3) echo nvrtd3=1;; aspm) echo nvrmaspm=1;; hda) echo nmhdavol=1;; rdna2i) echo -nmrdna2igpu;; vegaapu) echo -nmvegaapu;; rdna3) echo rdna3-bringup=1;; rkl) echo -wex-rkl-readout;; esac; }
+  # An experimental feature that is an EFI driver: OpenCore must load its kext, so turning it on also switches on its
+  # Kernel > Add entry (the 1401 builder places these drivers in the EFI switched off), and turning it off switches it off.
+  xkext_of() { case "$1" in kbl) echo NMKbdBacklight;; hda) echo NMHDA;; navi2x) echo Navi2xEnabler;; rdna2i) echo RDNA2iGPU;;
+    vegaapu) echo NMVegaAPU;; rdna3) echo AMDRadeonRDNA3;; rkl) echo "WhateverXe AppleIntelTGLCompat";; esac; }
+  xneeds_of() { case "$1" in kbl) echo "Lilu VirtualSMC";; hda|navi2x|rdna2i|vegaapu|rdna3|rkl) echo Lilu;; esac; }
+  XKD="$(dirname "$C")/Kexts"; XSRC=/Library/NullMoth/kexts
+  # The GPU drivers come in one package, the same one the 1401 Windows build places (p1401/own_gpu.py PACKAGE, kept equal by
+  # mac/tools/test_experimental_gpu.py). An EFI built before them, or by hand, gets the driver from it here.
+  XGPU_SHA=d3ccbf75ef2e52d1679eaa68132bb78547376ccfc8e9d875fa975a8de4d76e22; XGD=""
+  xgpu_pkg() {  # download and unpack the package once; checked against its pinned SHA-256
+    [ -n "$XGD" ] && return 0
+    local d; d=$(mktemp -d) || return 1
+    curl -fsSL --connect-timeout 20 --speed-limit 1024 --speed-time 120 --retry 3 --retry-delay 3 -o "$d/p.zip" "https://nullmothsystems.com/mirror/$XGPU_SHA" \
+      && [ "$(shasum -a 256 "$d/p.zip" | awk '{print $1}')" = "$XGPU_SHA" ] && ditto -x -k "$d/p.zip" "$d/x" || { rm -rf "$d"; return 1; }
+    XGD=$d/x; }
+  xgpu_ok() { local want; want=$(awk -v n="$1.kext" '$2 == n {print $1}' "$XGD/SHA256SUMS" 2>/dev/null)
+    [ -n "$want" ] && [ ! -L "$XGD/Kexts/$1.kext" ] && [ "$(shasum -a 256 "$XGD/Kexts/$1.kext/Contents/MacOS/$1" 2>/dev/null | awk '{print $1}')" = "$want" ]; }
+  xcount() { local i=0; while plutil -extract "Kernel.Add.$i.BundlePath" raw -o - "$C" >/dev/null 2>&1; do i=$((i + 1)); done; echo $i; }
+  xidx() { local i=0 b; while b=$(plutil -extract "Kernel.Add.$i.BundlePath" raw -o - "$C" 2>/dev/null); do [ "${b##*/}" = "$1.kext" ] && { echo $i; return; }; i=$((i + 1)); done; }
+  xon() { local i; i=$(xidx "$1"); [ -n "$i" ] && [ "$(plutil -extract "Kernel.Add.$i.Enabled" raw -o - "$C" 2>/dev/null)" = true ]; }
+  xenv_of() { case "$1" in gameprio) echo NVMTL_GAME_GPU_PRIORITY=1;; hwrt) echo NVK_HWRT_QUERY=1;; curves) echo NVK_CURVES=1;; tile) echo NVMTL_TILE_SHADING=1;; icb) echo NVMTL_GPU_ICB=1;; esac; }
+  XWANT=","; if [ "$EXPER" != none ]; then
+    for id in $(echo "$EXPER" | tr ',' ' '); do
+      [ -n "$(xargs_of "$id")$(xenv_of "$id")$(xkext_of "$id")" ] || stop "unknown experimental feature '$id' - nothing changed"
+      XWANT="$XWANT$id,"
+    done
+  fi
+  case "$XWANT" in *,kblhid,*) case "$XWANT" in *,kbl,*) ;; *) stop "the keyboard backlight HID route needs the keyboard backlight switched on too - nothing changed";; esac;; esac
+  BKC="$C.nullmoth-experimental-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKC" || stop "could not back up $C$(ro_why "$C")"
+  xa() {  # $1 = add|del, $2 = boot argument; the config and NVRAM together
     local a new="" nv=""
     for a in $(get NVRAM.Add.$B.boot-args); do [ "$a" = "$2" ] || new="$new $a"; done
     [ "$1" = add ] && new="$new $2"; new=${new# }
     if has NVRAM.Add.$B.boot-args; then plutil -replace NVRAM.Add.$B.boot-args -string "$new" "$C"; else plutil -insert NVRAM.Add.$B.boot-args -string "$new" "$C"; fi
     for a in $(nvram boot-args 2>/dev/null | cut -f2-); do [ "$a" = "$2" ] || nv="$nv $a"; done
-    [ "$1" = add ] && nv="$nv $2"; nvram boot-args="${nv# }" || note "could not write NVRAM boot-args"; }
-  auxkc() {
+    [ "$1" = add ] && nv="$nv $2"; nvram_boot_args "${nv# }" || note "could not write boot-args to NVRAM or the OpenCore config"; }
+  # what was switched on here before (read first: a driver is only switched off again when this setup switched it on)
+  XHAD=","; XADDED=""
+  if [ -f "$XREC" ]; then while IFS= read -r l; do case "$l" in ON=*) XHAD="$XHAD${l#ON=},";; ARG=*) XADDED="$XADDED ${l#ARG=}";; esac; done < "$XREC"; fi
+  # EFI drivers first: a refusal here must come before any boot argument is written to NVRAM
+  for id in kbl hda navi2x rdna2i vegaapu rdna3 rkl; do
+    for k in $(xkext_of $id); do i=$(xidx "$k")
+    case "$XWANT" in *,$id,*)
+      for need in $(xneeds_of $id); do xon "$need" || { cp -p "$BKC" "$C"; stop "$k needs $need.kext loaded by OpenCore and this EFI does not load it - nothing changed"; }; done
+      if [ -z "$i" ]; then   # the EFI does not carry this driver yet: copy it in, switched off, then switch it on below
+        src=$XSRC; xmin=24.0.0
+        case "$id" in
+          kbl|hda)
+            # what goes into the EFI is loaded into the kernel: the copy comes only from a driver the installer placed
+            # (root-owned, nobody else able to write it, no link anywhere in it)
+            xtrusted() { [ -z "$(find "$1" \( -type l -o ! -user root -o -perm -002 -o -perm -020 \) -print -quit 2>/dev/null)" ]; }
+            [ -f "$XSRC/$k.kext/Contents/MacOS/$k" ] && [ ! -L "$XSRC/$k.kext" ] && xtrusted "$XSRC/$k.kext" || { cp -p "$BKC" "$C"; stop "this EFI does not carry $k.kext and the installed NVIDIA driver has none to copy; update the driver to 2.9 or build the EFI again with 1401 2.9 - nothing changed"; };;
+          *)
+            # AMDRadeonRDNA3 keeps RX4Darwin's bundle identifier, so it can never sit beside the RDNA 4 driver
+            [ "$k" != AMDRadeonRDNA3 ] || [ -z "$(xidx AMDRadeonRDNA4)" ] || { cp -p "$BKC" "$C"; stop "this EFI carries the RDNA 4 driver, which cannot load beside AMDRadeonRDNA3.kext - nothing changed"; }
+            xgpu_pkg || { cp -p "$BKC" "$C"; stop "$k.kext could not be downloaded from the NullMoth mirror. Check the internet connection and try again - nothing changed"; }
+            xgpu_ok "$k" || { cp -p "$BKC" "$C"; stop "the downloaded $k.kext did not match its SHA-256 - nothing changed"; }
+            src=$XGD/Kexts
+            case "$id" in navi2x|rdna2i|vegaapu) xmin=25.0.0;; esac;;   # Lilu refuses these before Tahoe
+        esac
+        [ -d "$XKD" ] || { cp -p "$BKC" "$C"; stop "the EFI has no Kexts folder beside its config - nothing changed"; }
+        rm -rf "$XKD/$k.kext.nullmoth-new"; ditto "$src/$k.kext" "$XKD/$k.kext.nullmoth-new" && rm -rf "$XKD/$k.kext" && mv "$XKD/$k.kext.nullmoth-new" "$XKD/$k.kext" \
+          || { rm -rf "$XKD/$k.kext.nullmoth-new"; cp -p "$BKC" "$C"; stop "could not copy $k.kext into the EFI$(ro_why "$XKD") - nothing changed"; }
+        i=$(xcount)
+        plutil -insert "Kernel.Add.$i" -json "{\"Arch\":\"x86_64\",\"BundlePath\":\"$k.kext\",\"Comment\":\"NullMoth experimental driver\",\"Enabled\":false,\"ExecutablePath\":\"Contents/MacOS/$k\",\"MaxKernel\":\"\",\"MinKernel\":\"$xmin\",\"PlistPath\":\"Contents/Info.plist\"}" "$C" \
+          || { rm -rf "$XKD/$k.kext"; cp -p "$BKC" "$C"; stop "could not add $k.kext to the config - nothing changed"; }
+        echo "CHANGE experimental: $k.kext copied into the EFI"
+      fi
+      xon "$k" || { plutil -replace "Kernel.Add.$i.Enabled" -bool true "$C" && echo "CHANGE experimental: $k.kext switched on in the EFI"; };;
+    # Off only for a feature this setup had switched on: the same kext can be in the EFI for another reason (WhateverXe
+    # is the Intel Xe driver of every Tiger/Alder/Raptor Lake Mac, and only Rocket Lake's experimental port asks for it
+    # here), and switching that off took the Mac's graphics driver away whenever any other feature was applied.
+    *) case "$XHAD" in *,$id,*) if [ -n "$i" ] && xon "$k"; then plutil -replace "Kernel.Add.$i.Enabled" -bool false "$C" && echo "CHANGE experimental: $k.kext switched off in the EFI"; fi;; esac;;
+    esac
+    done
+  done
+  XNEWADDED=""
+  for id in kbl kblhid tgp igpuproxy xvt hybrid20 rtd3 aspm hda navi2x rdna2i vegaapu rdna3 rkl; do
+    case "$XWANT" in *,$id,*) w=1;; *) w=0;; esac; case "$XHAD" in *,$id,*) h=1;; *) h=0;; esac
+    if [ $w = 1 ] && [ $h = 0 ]; then
+      for a in $(xargs_of $id); do
+        if nvram boot-args 2>/dev/null | tr ' \t' '\n\n' | grep -qx -- "$a" || get NVRAM.Add.$B.boot-args | tr ' ' '\n' | grep -qx -- "$a"; then note "$a was already set by you; it is left as it is when this feature is turned off"
+        else xa add "$a"; XNEWADDED="$XNEWADDED $id:$a"; fi
+      done
+      echo "CHANGE experimental: $id on"
+    elif [ $w = 0 ] && [ $h = 1 ]; then
+      for ia in $XADDED; do [ "${ia%%:*}" = "$id" ] && xa del "${ia#*:}"; done
+      XADDED=$(for ia in $XADDED; do [ "${ia%%:*}" = "$id" ] || printf ' %s' "$ia"; done)
+      echo "CHANGE experimental: $id off"
+    fi
+  done
+  XADDED="$XADDED$XNEWADDED"
+  plutil -lint "$C" >/dev/null || { cp -p "$BKC" "$C"; stop "editing the config failed - the original is restored"; }
+  # the marked block in the knob file: rebuilt from the wanted features, written beside the file and moved over it
+  XENVL=""; for id in gameprio hwrt curves tile icb; do case "$XWANT" in *,$id,*) XENVL="$XENVL $(xenv_of $id)";; esac; done
+  if [ -f "$XCONF" ] || [ -n "$XENVL" ]; then
+    [ -f "$XCONF" ] || { cp -p "$BKC" "$C"; stop "the driver's knob file is missing - install the NVIDIA driver first; nothing changed"; }
+    XTMP=$XCONF.nullmoth-new
+    { sed '/^# --- 1401 experimental ---$/,/^# --- end 1401 experimental ---$/d' "$XCONF"
+      if [ -n "$XENVL" ]; then echo "# --- 1401 experimental ---"; for kv in $XENVL; do echo "$kv"; done; echo "# --- end 1401 experimental ---"; fi; } > "$XTMP" \
+      && chmod "$(stat -f %Lp "$XCONF")" "$XTMP" && chown "$(stat -f %u:%g "$XCONF")" "$XTMP" && mv -f "$XTMP" "$XCONF" || { rm -f "$XTMP"; cp -p "$BKC" "$C"; stop "could not update the driver's knob file - nothing changed"; }
+  fi
+  { for id in kbl kblhid tgp igpuproxy xvt hybrid20 rtd3 aspm hda navi2x rdna2i vegaapu rdna3 rkl gameprio hwrt curves tile icb; do case "$XWANT" in *,$id,*) echo "ON=$id";; esac; done
+    for ia in $XADDED; do echo "ARG=$ia"; done; } > "$XREC.tmp" && mv -f "$XREC.tmp" "$XREC"
+  [ "$XWANT" = "," ] && rm -f "$XREC"
+  ok "experimental features updated - restart for them to take effect"
+  cleanup; echo "RESULT ok"; exit 0
+fi
+
+if [ -n "${GPUBOOST:-}" ]; then
+  # The opt-in GPU boost daemon (nvmtl-boost): one resource-manager client that holds the "boost to maximum" request while
+  # /Library/NullMoth/gpuboost says gpuboost=1. The package's own boost_daemon.sh does the work; it is run as root only after
+  # the package's SHA256SUMS has been verified AND names boost_daemon.sh and the daemon binary (the script writes the job's plist
+  # itself, naming only its own root-owned path), and a verified copy is kept in
+  # $ST (root-owned) for the later off and remove. Status needs no password: the app reads the files itself.
+  BD=$ST/boost_daemon.sh
+  case "$GPUBOOST" in on|off|remove) ;; *) stop "--gpu-boost takes on, off or remove";; esac
+  own_ok() { [ "$(stat -f %u "$1" 2>/dev/null)" = 0 ] && case "$(stat -f %Lp "$1" 2>/dev/null)" in *[2367]?|*[2367]) false;; *) true;; esac; }
+  if [ "$GPUBOOST" = on ]; then
+    [ -f "$STATE" ] || stop "the NVIDIA driver is not installed on this Mac; install it first, then turn GPU boost on"
+    [ -n "$PKG" ] && [ -n "$SHA" ] && [ -f "$PKG" ] || stop "GPU boost needs the checked driver package: download it first"
+    step "Taking the boost daemon from the driver package"
+    PKGDIR=$(mktemp -d /var/tmp/nullmoth-pkg.XXXX) || stop "could not make a folder to check the package in"
+    cp "$PKG" "$PKGDIR/" || stop "could not copy the package for checking"
+    PK=$PKGDIR/$(basename "$PKG")
+    [ "$(shasum -a 256 "$PK" | awk '{print $1}')" = "$SHA" ] || stop "package checksum does not match - download it again"
+    tar -xzf "$PK" -C "$PKGDIR" || stop "could not unpack the package"
+    PR="$PKGDIR/pkgroot"; (cd "$PR" && shasum -a 256 --strict -c SHA256SUMS --quiet) || stop "the package's files do not match its SHA256SUMS"
+    for f in boost_daemon.sh Library/NullMoth/boost/nvmtl-boost; do
+      grep -Eq "^[0-9a-f]{64}  (\./)?$f\$" "$PR/SHA256SUMS" || stop "this driver package does not list $f in its SHA256SUMS, so GPU boost is not installed; update the driver first"
+    done
+    mkdir -p "$ST" && cp "$PR/boost_daemon.sh" "$BD.new" && chown root:wheel "$BD.new" && chmod 755 "$BD.new" && mv -f "$BD.new" "$BD" || stop "could not keep the checked boost script"
+    /bin/bash "$BD" install "$PR" || stop "the boost daemon could not be installed (see above)"
+    /bin/bash "$BD" set on || stop "the boost daemon could not be switched on"
+    ok "GPU boost on - the daemon follows within two seconds; turn it off here at any time"
+  else
+    [ -f "$BD" ] || { ok "GPU boost was not turned on from this app - nothing to change"; cleanup; echo "RESULT ok"; exit 0; }
+    own_ok "$BD" && own_ok "$ST" || stop "the kept boost script is not owned by root alone - it is not run"
+    if [ "$GPUBOOST" = off ]; then /bin/bash "$BD" set off || stop "the boost setting could not be changed"; ok "GPU boost off"
+    else /bin/bash "$BD" remove && rm -f "$BD" || stop "the boost daemon could not be removed"; ok "GPU boost removed"; fi
+  fi
+  cleanup; echo "RESULT ok"; exit 0
+fi
+
+if [ -n "${RYZEN:-}" ]; then
+  # Ryzen laptops: a quieter power-limit profile (RyzenAdj, NullMoth's macOS build), optional and off until asked. It needs
+  # the NMSMN kext (inert unless the boot argument nmsmn is 1) and a root job. On: the kext goes into /Library/Extensions,
+  # the auxiliary kernel collection is rebuilt and checked to contain it, nmsmn=1 is written to the config and NVRAM, and
+  # the job is installed from the RyzenAdj build the package carries (nullmoth-ryzen-power.sh installs only a build whose
+  # SHA-256 is pinned). A failure at any step puts the earlier ones back. Off undoes each step; nothing runs on a Mac that
+  # never turned it on. --ryzen-limits S:L:F:T sets the sustained, slow and fast limits in watts and the temperature limit.
+  EXT=/Library/Extensions; RK=$EXT/NMSMN.kext; RREC=$ST/ryzen-power
+  RPW="$(dirname "$0")/nullmoth-ryzen-power.sh"
+  if [ "$RYZEN" = status ]; then
+    # what is in place now, changing nothing: the record, the kext, the boot argument and the job's own status
+    echo "NOTE record: $(cat "$RREC" 2>/dev/null | tr '\n' ' ' || true)$([ -f "$RREC" ] || echo none)"
+    echo "NOTE NMSMN kext installed: $([ -d "$RK" ] && echo yes || echo no); loaded: $(kmutil showloaded --list-only 2>/dev/null | grep -q com.nullmoth.NMSMN && echo yes || echo no)"
+    echo "NOTE boot argument nmsmn=1 in NVRAM: $(nvram boot-args 2>/dev/null | tr ' \t' '\n\n' | grep -qx 'nmsmn=1' && echo yes || echo no)"
+    bash "$RPW" status 2>&1 | sed 's/^/NOTE job: /'
+    ok "Ryzen power profile status shown"; cleanup; echo "RESULT ok"; exit 0
+  fi
+  case "$RYZEN" in on) RV=1;; off) RV=0;; *) stop "--ryzen-power takes on, off or status";; esac
+  [ -f "$STATE" ] || [ "$RV" = 0 ] || stop "the NVIDIA driver is not installed on this Mac; install it first, then turn the Ryzen power profile on"
+  BKC="$C.nullmoth-ryzen-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKC" || stop "could not back up $C$(ro_why "$C")"
+  ra() {  # $1 = add|del, $2 = boot argument; the config and NVRAM together
+    local a new="" nv=""
+    for a in $(get NVRAM.Add.$B.boot-args); do [ "$a" = "$2" ] || new="$new $a"; done
+    [ "$1" = add ] && new="$new $2"; new=${new# }
+    if has NVRAM.Add.$B.boot-args; then plutil -replace NVRAM.Add.$B.boot-args -string "$new" "$C"; else plutil -insert NVRAM.Add.$B.boot-args -string "$new" "$C"; fi
+    for a in $(nvram boot-args 2>/dev/null | cut -f2-); do [ "$a" = "$2" ] || nv="$nv $a"; done
+    [ "$1" = add ] && nv="$nv $2"; nvram_boot_args "${nv# }" || note "could not write boot-args to NVRAM or the OpenCore config"; }
+  rauxkc() {
     K=/System/Library/Kernels/kernel; KA=(--allow-missing-kdk); [ -f "$K" ] && KA+=(--kernel "$K")
     kmutil create -n aux --volume-root / "${KA[@]}" -B /System/Library/KernelCollections/BootKernelExtensions.kc \
       -S /System/Library/KernelCollections/SystemKernelExtensions.kc --repository "$EXT" \
-      -A /Library/KernelCollections/AuxiliaryKernelExtensions.kc -z > "$ST/gputest-kmutil.log" 2>&1; }
-  # An Intel GPU switched off in OpenCore (disable-gpu on the iGPU, or -wegnoigpu) is not on macOS's PCI list at all:
-  # Lilu terminates its PCI device (DeviceInfo::processSwitchOff), so the scan above finds nothing, and 2.0.3 stopped with
-  # "no AMD or Intel GPU" on a Core Ultra laptop whose only GPU it was (chat photo 10-16). The test driver needs that GPU
-  # on, so "on" turns it back on (applied below, once the kernel collection took the driver) and records what it took
-  # out in $REEN, and "off" puts exactly that back.
-  # The CPU's own GPU: Intel's at 00:02.0; AMD's APU GPU (Raven Ridge and later, Steam Deck included) behind the internal
-  # bridge 00:08.1. It is looked for whenever that vendor's GPU is not visible, even when an NPU is: the Core Ultra 135U
-  # in the 10-16 photo has an NPU, and an "anything found" test would have installed the NPU driver and left the GPU off.
-  REEN=/Library/NullMoth/gputest-reenabled; IGOFF=""
-  case "$(sysctl -n machdep.cpu.vendor 2>/dev/null)" in
-    GenuineIntel) IGPU="PciRoot(0x0)/Pci(0x2,0x0)"; IGV=8086; IGW=-nmxintel; IGN=Intel;;
-    AuthenticAMD) IGPU="PciRoot(0x0)/Pci(0x8,0x1)/Pci(0x0,0x0)"; IGV=1002; IGW=-nmxamd; IGN=AMD;;
-    *) IGPU=""; IGV=""; IGW=""; IGN="";;
-  esac
-  if [ "$GPUTEST" = on ] && [ -n "$IGV" ] && ! echo " $VENDORS " | grep -q " $IGV "; then
-    has "DeviceProperties.Add.$IGPU.disable-gpu" && IGOFF="disable-gpu"
-    # -wegnoigpu (WhateverGreen) switches off Intel's built-in GPU only
-    [ "$IGV" = 8086 ] && for a in $(get NVRAM.Add.$B.boot-args) $(nvram boot-args 2>/dev/null | cut -f2-); do [ "$a" = -wegnoigpu ] && IGOFF="$IGOFF -wegnoigpu"; done
-    IGOFF=$(echo $IGOFF | tr ' ' '\n' | sort -u | tr '\n' ' '); IGOFF=${IGOFF% }
-    if [ -n "$IGOFF" ]; then VENDORS="$VENDORS $IGV"; WANT="$WANT $IGW"; note "the $IGN GPU is switched off in OpenCore ($IGOFF): it is turned back on for the test driver"; fi
-  fi
-  # An AMD GPU that Apple's own drivers on this Mac list (RX 400/500, Vega, RX 5000/6000 cards Apple shipped) already
-  # runs with Metal; the test driver took such cards anyway and stopped them at attach (RX 580 and RX 6800/6900 Macs,
-  # 10-22 to 10-27). Apple's lists are read from this Mac's kexts, so they match its macOS. Other AMD GPUs keep it.
-  if [ "$GPUTEST" = on ] && echo " $WANT " | grep -q " -nmxamd "; then
-    AMDIDS=$(ioreg -r -c IOPCIDevice -l -w0 | LC_ALL=C awk -F'<|>' '/\+-o /{if (c=="03" && v=="1002") print d; c=""; v=""; d=""}
-      /"vendor-id" =/{v=substr($2,3,2) substr($2,1,2)} /"device-id" =/{d=toupper(substr($2,3,2) substr($2,1,2))} /"class-code" =/{c=substr($2,5,2)}
-      END{if (c=="03" && v=="1002") print d}' | sort -u)
-    APPLEIDS=$(for k in /System/Library/Extensions/AMD*Controller.kext /System/Library/Extensions/AMDRadeonX*.kext; do
-      [ -f "$k/Contents/Info.plist" ] && plutil -p "$k/Contents/Info.plist" 2>/dev/null; done | grep -oE '0x[0-9A-Fa-f]{4}1002' | cut -c3-6 | tr a-f A-F | sort -u)
-    OURS=""; for d in $AMDIDS; do echo "$APPLEIDS" | grep -qx "$d" && note "AMD GPU 1002:$d runs on Apple's own driver: the test driver leaves it alone" || OURS="$OURS $d"; done
-    if [ -n "$AMDIDS" ] && [ -z "$OURS" ]; then WANT=$(echo " $WANT " | sed 's/ -nmxamd / /'); WANT=$(echo $WANT)
-      [ -n "$WANT" ] || stop "this Mac's AMD GPU already runs on Apple's own driver, with Metal; the test driver is only for GPUs macOS has no driver for. Nothing was changed"; fi
-  fi
-  if [ "$GPUTEST" = on ]; then
-    [ -n "$WANT" ] || stop "this Mac has no AMD or Intel GPU for this driver (none is on macOS's PCI list, and no disable-gpu on ${IGPU:-the processor GPU} in OpenCore to undo)"
-    # /Library/GPUBundles is SIP-restricted (rootless.conf: KernelExtensionManagement), so the Vulkan drivers cannot be
-    # copied there while SIP's filesystem protection is on: 2.6.2 downloaded the firmware and then stopped "ditto:
-    # /Library/GPUBundles/nvmtl: Operation not permitted" on an RX 7600 Mac. Checked first, before anything is changed.
-    # The NVIDIA install sets these SIP bits; a Mac with only an AMD/Intel GPU never ran it.
-    if csrutil status 2>/dev/null | grep -qE 'status: enabled\.|Filesystem Protections: enabled'; then
-      cur=$(csr_of); want=$(( cur | SIP_BITS ))
-      if [ $want != $cur ]; then
-        if has NVRAM.Add.$B.csr-active-config; then plutil -replace NVRAM.Add.$B.csr-active-config -data "$(csr_data $want)" "$C"
-        else plutil -insert NVRAM.Add.$B.csr-active-config -data "$(csr_data $want)" "$C"; fi
-        plutil -lint "$C" >/dev/null || { cp -p "$BKC" "$C"; stop "editing the config failed - the original is restored"; }
-        ok "csr-active-config $(printf '0x%04X' $cur) -> $(printf '0x%04X' $want) in OpenCore's config (backup: $BKC)"
-      fi
-      stop "SIP still protects /Library/GPUBundles, where the AMD/Intel Vulkan drivers go. The SIP setting the driver needs is in OpenCore's config now: restart once (pick macOS in OpenCore as usual), then turn the AMD/Intel driver on again. Nothing else was changed"
+      -A /Library/KernelCollections/AuxiliaryKernelExtensions.kc -z > "$ST/ryzen-kmutil.log" 2>&1; }
+  rback() { rm -rf "$RK"; rauxkc || true; ra del nmsmn=1; cp -p "$BKC" "$C"; }
+  if [ "$RV" = 1 ]; then
+    case "$(sysctl -n machdep.cpu.brand_string 2>/dev/null)" in *AMD*Ryzen*) ;; *) stop "this Mac does not have a Ryzen processor";; esac
+    RLIM=(); if [ -n "${RYZENLIM:-}" ]; then
+      IFS=: read -r RS RL RF RT <<EOF
+$RYZENLIM
+EOF
+      case "$RS$RL$RF$RT" in ''|*[!0-9]*) stop "--ryzen-limits takes four whole numbers: sustained:slow:fast:temperature";; esac
+      RLIM=(--stapm "$RS" --slow "$RL" --fast "$RF" --temp "$RT")
     fi
-    # The AMD/Intel driver is its own product (the nmx package, not part of the NVIDIA driver). The app passes the
-    # downloaded, checksum-verified package: its AMD/Intel kexts, GPU userland and NPU files are taken from a root-owned
-    # copy every time, so turning it on again also brings a newer package's build.
+    PR=""
     if [ -n "$PKG" ] && [ -n "$SHA" ] && [ -f "$PKG" ]; then
-      step "Taking the AMD/Intel driver from its package"
+      step "Taking the Ryzen power parts from the driver package"
       PKGDIR=$(mktemp -d /var/tmp/nullmoth-pkg.XXXX) || stop "could not make a folder to check the package in"
       cp "$PKG" "$PKGDIR/" || stop "could not copy the package for checking"
       PK=$PKGDIR/$(basename "$PKG")
       [ "$(shasum -a 256 "$PK" | awk '{print $1}')" = "$SHA" ] || stop "package checksum does not match - download it again"
       tar -xzf "$PK" -C "$PKGDIR" || stop "could not unpack the package"
       PR="$PKGDIR/pkgroot"; (cd "$PR" && shasum -a 256 --strict -c SHA256SUMS --quiet) || stop "the package's files do not match its SHA256SUMS"
-      [ -d "$PR/Library/NullMoth/kexts/$KMAJ/NMXGPU.kext" ] || stop "this AMD/Intel driver package has no build for macOS $KMAJ"
-      mkdir -p /Library/NullMoth
-      for d in gpu-userland npu; do [ ! -d "$PR/Library/NullMoth/$d" ] || { rm -rf "/Library/NullMoth/$d" && ditto "$PR/Library/NullMoth/$d" "/Library/NullMoth/$d"; } || stop "could not copy $d"; done
-      # only the AMD/Intel and NPU kexts: the NVIDIA driver's own cached accelerators in the same folder stay as they are
-      for k in NMXGPU NMXAccel NMXNPU; do for m in 15 26; do s="$PR/Library/NullMoth/kexts/$m/$k.kext"; [ -d "$s" ] || continue
-        mkdir -p "/Library/NullMoth/kexts/$m" && rm -rf "/Library/NullMoth/kexts/$m/$k.kext" && ditto "$s" "/Library/NullMoth/kexts/$m/$k.kext" || stop "could not copy $k for macOS $m"; done; done
-      chown -R root:wheel /Library/NullMoth/kexts && chmod -R go-w /Library/NullMoth/kexts
-      ok "AMD/Intel driver taken from its package"
     fi
-    [ -d "$GK" ] || stop "the AMD/Intel driver package is not downloaded yet - download it in 1401 first"
-    [ -f "$MAN" ] || stop "this copy of the app has no GPU firmware list"
-    step "Downloading the GPU firmware (linux-firmware, every file checked)"
-    COMMIT=$(awk 'NR==2{print}' "$MAN" | grep -oE 'raw/[0-9a-f]{40}' | cut -d/ -f2); [ -n "$COMMIT" ] || stop "the GPU firmware list names no commit"
-    FT="$GFW.new"; rm -rf "$FT"; mkdir -p "$FT" || stop "cannot create $FT"
-    # Only this Mac's hardware's firmware (the list holds every vendor's: 699 AMD GPU files alone). 1.14 test, 10-11: all
-    # 847 files 8 at a time drew HTTP 429 from GitLab on an NPU-only Mac that needed 3 of them.
-    FWDIRS="LICENSES/"
-    for v in $VENDORS; do case $v in 1002) FWDIRS="$FWDIRS amdgpu/";; 8086) FWDIRS="$FWDIRS i915/ xe/";; esac; done
-    for v in $NPUS; do case $v in 8086) FWDIRS="$FWDIRS intel/vpu/";; 1022) FWDIRS="$FWDIRS amdnpu/";; esac; done
-    # shasum -c reads "<sha>  <path>" (two spaces); the list has one. WAS: the list was fed as is, so every check failed
-    # and --gpu-test on could never finish (1.14 test on an NPU-only Mac, 10-11)
-    FWLIST="$FT.list"
-    { grep -v '^#' "$MAN" | awk -v dirs="$FWDIRS" 'BEGIN{n=split(dirs,d," ")} {for(i=1;i<=n;i++) if (index($2,d[i])==1) {print $1 "  " $2; next}}' > "$FWLIST" \
-      && [ -s "$FWLIST" ]; } || { rm -rf "$FT" "$FWLIST"; stop "the GPU firmware list has nothing for this Mac's hardware"; }
-    # One archive per folder first: fetching hundreds of files one by one drew HTTP 429 from GitLab and 503 from
-    # kernel.org on every try (1.14.1 reports NM-PN3THF98 and five more, an AMD GPU needs ~700 files). Only the listed
-    # files are kept from an archive, and every file is still checked against the list below.
-    FA="$FT.arc"
-    for d in $FWDIRS; do
-      rm -rf "$FA"; mkdir -p "$FA" || break
-      curl -fsSL --retry 4 --retry-delay 5 "https://gitlab.com/kernel-firmware/linux-firmware/-/archive/$COMMIT/linux-firmware-$COMMIT.tar.gz?path=${d%/}" \
-        | tar -xzf - -C "$FA" --strip-components 1 2>/dev/null || { note "folder archive for $d not available, fetching its files one by one"; continue; }
-      awk -v d="$d" 'index($2,d)==1{print $2}' "$FWLIST" | while IFS= read -r p; do
-        [ -f "$FA/$p" ] && mkdir -p "$(dirname "$FT/$p")" && mv -f "$FA/$p" "$FT/$p"; done
-    done
-    rm -rf "$FA"
-    # what is still missing: each file from GitLab, else from kernel.org's mirror of the same commit, 2 at a time;
-    # curl's retries back off on 429 and 5xx. The file is the script's $2 (macOS xargs -I refuses a command over
-    # 255 bytes, so no {} substitution). Once GitLab refuses a file (2.6.2: HTTP 403 for every file on some networks,
-    # each printed and each costing a request), the rest go straight to kernel.org.
-    awk '{print $2}' "$FWLIST" | while IFS= read -r p; do [ -f "$FT/$p" ] || printf '%s\n' "$p"; done | xargs -P 2 -n 1 sh -c 'mkdir -p "$(dirname "$0/$2")" &&
-      { { [ ! -f "$0/.gitlab-refused" ] && curl -fsL --retry 5 --retry-delay 2 -o "$0/$2" "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/$1/$2"; } ||
-        { : > "$0/.gitlab-refused"; curl -fsSL --retry 5 --retry-delay 2 -o "$0/$2" "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/$2?id=$1"; }; }' "$FT" "$COMMIT" \
-      || { rm -rf "$FT" "$FWLIST"; stop "downloading the GPU firmware failed (network?) - nothing was changed"; }
-    rm -f "$FT/.gitlab-refused"
-    (cd "$FT" && shasum -a 256 --strict -c --quiet < "$FWLIST") >/dev/null 2>&1 || { rm -rf "$FT" "$FWLIST"; stop "a GPU firmware file did not match its checksum - nothing was changed"; }
-    # the names drivers ask for that linux-firmware publishes as links (WHENCE "Link:"), within one directory only
-    grep '^#link ' "$MAN" | while read -r _ n _ tgt; do
-      case "$n/$tgt" in *..*|/*|*//*) continue;; esac
-      case "$tgt" in */*) continue;; esac
-      [ -f "$FT/$(dirname "$n")/$tgt" ] && ln -sfh "$tgt" "$FT/$n"
-    done
-    rm -rf "$GFW" && mv "$FT" "$GFW" && chown -R root:wheel "$GFW" && chmod -R go-w,a+rX "$GFW" || stop "cannot install the GPU firmware"
-    ok "GPU firmware installed ($(wc -l < "$FWLIST" | tr -d ' ') files for this Mac, $(du -sh "$GFW" | cut -f1))"; rm -f "$FWLIST"
-    step "Installing the AMD/Intel GPU driver"
-    rm -rf "$EXT/NMXGPU.kext" && ditto "$GK" "$EXT/NMXGPU.kext" && chown -R root:wheel "$EXT/NMXGPU.kext" && chmod -R 755 "$EXT/NMXGPU.kext" || stop "cannot copy NMXGPU.kext"
-    # Metal on the AMD/Intel GPU: its accelerator (NMXAccel) and the Vulkan drivers the Metal plugin runs on it (RADV, ANV)
-    if [ -d "$GA" ] && [ -d "$GU" ]; then
-      rm -rf "$EXT/NMXAccel.kext" && ditto "$GA" "$EXT/NMXAccel.kext" && chown -R root:wheel "$EXT/NMXAccel.kext" && chmod -R 755 "$EXT/NMXAccel.kext" || stop "cannot copy NMXAccel.kext"
-      ditto "$GU" "$GB/nvmtl" && chown -R root:wheel "$GB/nvmtl" && chmod -R go-w,a+rX "$GB/nvmtl" || stop "cannot copy the AMD/Intel Vulkan drivers"
-    else
-      note "this driver package has no AMD/Intel Metal accelerator: the GPU gets a screen, apps get no Metal on it"
+    RSRC=/Library/NullMoth/kexts/NMSMN.kext; RBIN=/Library/NullMoth/ryzenadj/ryzenadj
+    if [ -n "$PR" ]; then
+      [ -d "$PR/Library/NullMoth/kexts/NMSMN.kext" ] && [ -f "$PR/Library/NullMoth/ryzenadj/ryzenadj" ] || stop "this driver package does not carry the Ryzen power parts; update the driver first"
+      mkdir -p /Library/NullMoth/kexts /Library/NullMoth/ryzenadj && rm -rf "$RSRC" && ditto "$PR/Library/NullMoth/kexts/NMSMN.kext" "$RSRC" \
+        && cp "$PR/Library/NullMoth/ryzenadj/ryzenadj" "$RBIN" || stop "could not copy the Ryzen power parts"
     fi
-    # the NPU driver (NMXNPU: Intel NPU, AMD Ryzen AI), when this Mac has an NPU
-    if [ -n "$NPUS" ] && [ -d "$GN" ]; then
-      rm -rf "$EXT/NMXNPU.kext" && ditto "$GN" "$EXT/NMXNPU.kext" && chown -R root:wheel "$EXT/NMXNPU.kext" && chmod -R 755 "$EXT/NMXNPU.kext" || stop "cannot copy NMXNPU.kext"
-    fi
-    # AMD NPU: the validation archive xrt-smi validate runs on this NPU's family (AMD's VTD, pinned, every file checked).
-    # Only the family present is fetched (the three together are 150 MB). Without it the NPU still works, only
-    # validate cannot, so a failed download is a note, not a stop.
-    AMDNPU=$(ioreg -r -c IOPCIDevice -l -w0 | LC_ALL=C awk -F'<|>' 'function out(){if (c=="11" && s=="80" && v=="1022") print d}
-      /\+-o /{out(); c=""; s=""; v=""; d=""} /"vendor-id" =/{v=substr($2,3,2) substr($2,1,2)} /"device-id" =/{d=substr($2,3,2) substr($2,1,2)}
-      /"class-code" =/{c=substr($2,5,2); s=substr($2,3,2)} END{out()}' | sort -u)
-    VT="$(dirname "$MAN")/nullmoth-npu-tests.txt"
-    VB=/Library/NullMoth/npu/xrt/share/amdxdna/bins
-    if [ -n "$AMDNPU" ] && [ -d "$EXT/NMXNPU.kext" ] && [ -f "$VT" ]; then
-      VC=$(awk 'NR==2{print}' "$VT" | grep -oE 'VTD/[0-9a-f]{40}' | cut -d/ -f2)
-      for d in $AMDNPU; do case $d in 1502) echo phx;; 17f0) echo strx;; 17f1|17f2|17f3|1b0a|1b0b|1b0c) echo npu3;; esac; done | sort -u | while read -r fam; do
-        grep -v '^#' "$VT" | awk -v f="$fam" '$2==f || $2=="license"' | while read -r sum _ p; do
-          case "$p" in *..*|/*) continue;; esac
-          if mkdir -p "$VB" && curl -fsSL --retry 3 -o "$VB/.dl" "https://raw.githubusercontent.com/Xilinx/VTD/$VC/$p" \
-             && [ "$(shasum -a 256 "$VB/.dl" | cut -d' ' -f1)" = "$sum" ]; then mv -f "$VB/.dl" "$VB/$(basename "$p")"
-          else rm -f "$VB/.dl"; note "could not fetch the NPU validation archive $p (xrt-smi validate needs it; the NPU works without it)"; fi
-        done
-      done
-      [ ! -d "$VB" ] || { chown -R root:wheel "$VB"; chmod -R go-w,a+rX "$VB"; }
-    fi
-    if ! auxkc || ! kmutil inspect -a x86_64 -A /Library/KernelCollections/AuxiliaryKernelExtensions.kc 2>/dev/null | grep -q com.nullmoth.NMXGPU \
-       || { [ -d "$EXT/NMXAccel.kext" ] && ! kmutil inspect -a x86_64 -A /Library/KernelCollections/AuxiliaryKernelExtensions.kc 2>/dev/null | grep -q com.nullmoth.NMXAccel; } \
-       || { [ -d "$EXT/NMXNPU.kext" ] && ! kmutil inspect -a x86_64 -A /Library/KernelCollections/AuxiliaryKernelExtensions.kc 2>/dev/null | grep -q com.nullmoth.NMXNPU; }; then
-      rm -rf "$EXT/NMXGPU.kext" "$EXT/NMXAccel.kext" "$EXT/NMXNPU.kext"; auxkc; cp -p "$BKC" "$C"; stop "the kernel collection did not take NMXGPU/NMXAccel/NMXNPU (log: $ST/gputest-kmutil.log) - removed again"
-    fi
-    for a in $WANT; do ga add "${a#-}=1"; done
-    if [ -n "$IGOFF" ]; then
-      mkdir -p /Library/NullMoth && : > "$REEN" || stop "cannot record the Intel GPU settings in $REEN"
-      if [ "${IGOFF#*disable-gpu}" != "$IGOFF" ]; then   # the value as it was (data or bool), for "off" to put back
-        plutil -extract "DeviceProperties.Add.$IGPU.disable-gpu" xml1 -o - "$C" | sed -n '/<plist/,/<\/plist>/p' | sed '1d;$d' > "$REEN.value" \
-          && [ -s "$REEN.value" ] && plutil -remove "DeviceProperties.Add.$IGPU.disable-gpu" "$C" && echo disable-gpu >> "$REEN" \
-          || { cp -p "$BKC" "$C"; stop "could not take disable-gpu off the $IGN GPU - the original config is restored"; }
-      fi
-      [ "${IGOFF#*-wegnoigpu}" != "$IGOFF" ] && { ga del -wegnoigpu; echo -wegnoigpu >> "$REEN"; }
-      ok "$IGN GPU turned back on in OpenCore ($(tr '\n' ' ' < "$REEN"| sed 's/ $//') removed; Turn it off puts it back)"
-    fi
-    # the drivers' boot guards: an attach that never returned parks the driver until on/off clears this
-    nvram -d nullmoth-npu-attaching 2>/dev/null; nvram -d nullmoth-gpu-attaching 2>/dev/null
+    [ -d "$RSRC" ] && [ -f "$RBIN" ] || stop "the Ryzen power parts are not on this Mac: update the NVIDIA driver to a package that carries them"
+    [ "$(plutil -extract CFBundleIdentifier raw -o - "$RSRC/Contents/Info.plist" 2>/dev/null)" = com.nullmoth.NMSMN ] || stop "$RSRC is not the NullMoth Ryzen power kext"
+    [ -f "$RSRC/Contents/MacOS/NMSMN" ] || stop "the Ryzen power kext has no executable"
+    step "Installing the Ryzen power kext"
+    rm -rf "$RK" && ditto "$RSRC" "$RK" && chown -R root:wheel "$RK" && chmod -R go-w "$RK" || stop "could not install NMSMN"
+    rauxkc
+    kmutil inspect -a x86_64 -A /Library/KernelCollections/AuxiliaryKernelExtensions.kc 2>/dev/null | grep -q com.nullmoth.NMSMN \
+      || { rback; stop "the kernel collection did not take NMSMN (log: $ST/ryzen-kmutil.log) - it is removed again"; }
+    ok "NMSMN is in the kernel collection"
+    ra del nmsmn=1; ra add nmsmn=1
+    plutil -lint "$C" >/dev/null || { rback; stop "editing the config failed - the original is restored"; }
+    step "Installing the power-limit job"
+    bash "$RPW" install --ryzenadj "$RBIN" "${RLIM[@]}" || { bash "$RPW" remove >/dev/null 2>&1; rback; stop "the power-limit job was refused (see above) - everything is put back"; }
+    printf 'ON=1\n' > "$RREC.tmp" && mv "$RREC.tmp" "$RREC"
+    ok "Ryzen power profile on - restart to start it; turn it off here to undo it"
   else
-    step "Removing the AMD/Intel GPU driver"
-    ga del nmxamd=1; ga del nmxintel=1; ga del nmxnpu=1
-    # an Intel or AMD GPU that "on" turned back on goes back off exactly as it was
-    if [ -f "$REEN" ]; then
-      if grep -qx disable-gpu "$REEN" && [ -s "$REEN.value" ] && ! has "DeviceProperties.Add.$IGPU.disable-gpu"; then
-        has "DeviceProperties.Add.$IGPU" || plutil -insert "DeviceProperties.Add.$IGPU" -dictionary "$C"
-        plutil -insert "DeviceProperties.Add.$IGPU.disable-gpu" -xml "$(cat "$REEN.value")" "$C" || note "could not put disable-gpu back on the $IGN GPU"
-      fi
-      grep -qx -- -wegnoigpu "$REEN" && ga add -wegnoigpu
-      ok "$IGN GPU switched off in OpenCore again, as it was before the test driver ($(tr '\n' ' ' < "$REEN" | sed 's/ $//'))"
-      rm -f "$REEN" "$REEN.value"
-    fi
-    nvram -d nullmoth-npu-attaching 2>/dev/null; nvram -d nullmoth-gpu-attaching 2>/dev/null
-    if [ -d "$EXT/NMXGPU.kext" ] || [ -d "$EXT/NMXAccel.kext" ] || [ -d "$EXT/NMXNPU.kext" ]; then
-      rm -rf "$EXT/NMXGPU.kext" "$EXT/NMXAccel.kext" "$EXT/NMXNPU.kext" && auxkc || note "the kernel collection rebuild reported an error (log: $ST/gputest-kmutil.log)"
-    fi
-    # the AMD/Intel Vulkan drivers come out of nvmtl by the names the cache holds; NVK's files are never touched
-    if [ -d "$GU" ]; then (cd "$GU" && find . -type f) | while read -r f; do rm -f "$GB/nvmtl/${f#./}"; done; rmdir "$GB/nvmtl/share/libdrm" "$GB/nvmtl/share" 2>/dev/null; fi
-    rm -rf "$GFW" /Library/NullMoth/npu/xrt/share/amdxdna/bins
+    step "Turning the Ryzen power profile off"
+    bash "$RPW" remove >/dev/null 2>&1 || note "the power-limit job could not be removed (run nullmoth-ryzen-power.sh remove as root)"
+    ra del nmsmn=1
+    plutil -lint "$C" >/dev/null || { cp -p "$BKC" "$C"; stop "editing the config failed - the original is restored"; }
+    if [ -d "$RK" ]; then rm -rf "$RK"; rauxkc || note "the kernel collection rebuild reported an error (log: $ST/ryzen-kmutil.log)"; fi
+    rm -f "$RREC"
+    ok "Ryzen power profile off - restart to finish"
   fi
-  plutil -lint "$C" >/dev/null || { cp -p "$BKC" "$C"; stop "editing the config failed - the original is restored"; }
-  ok "AMD/Intel GPU driver $GPUTEST - takes effect at the next restart"; cleanup; echo "RESULT ok"; exit 0
+  cleanup; echo "RESULT ok"; exit 0
 fi
+
+if [ -n "${HYBRID:-}" ]; then
+  # Hybrid laptops (the built-in panel is wired to the Intel GPU): NMIntelFB is the panel's framebuffer, optional, and it
+  # declines to start unless the boot argument nmhybrid is 1 (copy changed pixels into the panel) or 2 (scan out in
+  # place). On: the kext goes into /Library/Extensions, the auxiliary kernel collection is rebuilt and checked to contain
+  # it, and nmhybrid is written to the config and NVRAM. Off undoes each step; the kext is out of the collection when the
+  # switch is off, so nothing here runs on a Mac that never turned it on.
+  case "$HYBRID" in copy) HV=1;; import) HV=2;; off) HV=0;; *) stop "--hybrid takes copy, import or off";; esac
+  EXT=/Library/Extensions; HK=$EXT/NMIntelFB.kext; HKG=$EXT/NMGopFB.kext; HREC=$ST/hybrid
+  KMAJ=$(sw_vers -productVersion); KMAJ=${KMAJ%%.*}
+  [ -f "$STATE" ] || [ "$HV" = 0 ] || stop "the NVIDIA driver is not installed on this Mac; install it first, then turn hybrid laptop mode on"
+  BKC="$C.nullmoth-hybrid-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKC" || stop "could not back up $C$(ro_why "$C")"
+  ha() {  # $1 = add|del, $2 = boot argument; the config and NVRAM together
+    local a new="" nv=""
+    for a in $(get NVRAM.Add.$B.boot-args); do [ "$a" = "$2" ] || new="$new $a"; done
+    [ "$1" = add ] && new="$new $2"; new=${new# }
+    if has NVRAM.Add.$B.boot-args; then plutil -replace NVRAM.Add.$B.boot-args -string "$new" "$C"; else plutil -insert NVRAM.Add.$B.boot-args -string "$new" "$C"; fi
+    for a in $(nvram boot-args 2>/dev/null | cut -f2-); do [ "$a" = "$2" ] || nv="$nv $a"; done
+    [ "$1" = add ] && nv="$nv $2"; nvram_boot_args "${nv# }" || note "could not write boot-args to NVRAM or the OpenCore config"; }
+  hauxkc() {
+    K=/System/Library/Kernels/kernel; KA=(--allow-missing-kdk); [ -f "$K" ] && KA+=(--kernel "$K")
+    kmutil create -n aux --volume-root / "${KA[@]}" -B /System/Library/KernelCollections/BootKernelExtensions.kc \
+      -S /System/Library/KernelCollections/SystemKernelExtensions.kc --repository "$EXT" \
+      -A /Library/KernelCollections/AuxiliaryKernelExtensions.kc -z > "$ST/hybrid-kmutil.log" 2>&1; }
+  # Which panel driver this Mac needs. NMIntelFB takes an Intel GPU's panel. NMGopFB takes the panel of an AMD integrated GPU
+  # macOS has no driver for (the IDs of kexts/NMGopFB/nm_gopfb.h: Van Gogh, Mendocino, Rembrandt, Raphael, Granite Ridge,
+  # Phoenix and Hawk Point, Strix Point, Strix Halo, and the discrete RDNA 3 and 4 ranges). A Mac with neither, or where
+  # nothing can be read, keeps the NMIntelFB behaviour this switch always had.
+  hy_displays() {  # vendor+device (8 hex digits, upper case) of every display-class PCI function
+    ioreg -r -c IOPCIDevice -l -w0 2>/dev/null | LC_ALL=C awk -F'<|>' 'function out(){if (c=="03" && v!="") print toupper(v d)}
+      /\+-o /{out(); c=""; v=""; d=""} /"vendor-id" =/{v=substr($2,3,2) substr($2,1,2)} /"device-id" =/{d=substr($2,3,2) substr($2,1,2)}
+      /"class-code" =/{c=substr($2,5,2)} END{out()}'; }
+  hy_amd_gop() {  # true when the 4 hex digit AMD device ID is one NMGopFB takes
+    local n=$((16#$1))
+    case "$1" in 163F|1506|1681|164E|13C0|15BF|15C8|1900|150E|1586) return 0;; esac
+    { [ $n -ge $((16#7448)) ] && [ $n -le $((16#745F)) ]; } || { [ $n -ge $((16#7470)) ] && [ $n -le $((16#749F)) ]; } \
+      || { [ $n -ge $((16#7550)) ] && [ $n -le $((16#756F)) ]; } || { [ $n -ge $((16#7590)) ] && [ $n -le $((16#75AF)) ]; }; }
+  HGOP=0; HINTEL=0
+  for d in $(hy_displays); do
+    case $d in 1002????) hy_amd_gop "${d#1002}" && HGOP=1;; 8086????) HINTEL=1;; esac
+  done
+  HNEED="NMIntelFB"; [ $HGOP = 1 ] && { [ $HINTEL = 1 ] && HNEED="NMIntelFB NMGopFB" || HNEED="NMGopFB"; }
+  if [ "$HV" != 0 ]; then
+    # the package the app checked rides along; its copy is taken from a root-owned folder and its SHA256SUMS verified
+    PR=""
+    if [ -n "$PKG" ] && [ -n "$SHA" ] && [ -f "$PKG" ]; then
+      step "Taking the panel driver from the driver package"
+      PKGDIR=$(mktemp -d /var/tmp/nullmoth-pkg.XXXX) || stop "could not make a folder to check the package in"
+      cp "$PKG" "$PKGDIR/" || stop "could not copy the package for checking"
+      PK=$PKGDIR/$(basename "$PKG")
+      [ "$(shasum -a 256 "$PK" | awk '{print $1}')" = "$SHA" ] || stop "package checksum does not match - download it again"
+      tar -xzf "$PK" -C "$PKGDIR" || stop "could not unpack the package"
+      PR="$PKGDIR/pkgroot"; (cd "$PR" && shasum -a 256 --strict -c SHA256SUMS --quiet) || stop "the package's files do not match its SHA256SUMS"
+    fi
+    # every driver is checked before anything is installed, so a package that lacks one changes nothing
+    for HN in $HNEED; do
+      case $HN in NMIntelFB) HL="Intel panel driver (NMIntelFB)";; *) HL="AMD panel driver (NMGopFB)";; esac
+      HSRC=/Library/NullMoth/kexts/$HN.kext
+      if [ -n "$PR" ]; then
+        [ -d "$PR/Library/NullMoth/kexts/$HN.kext" ] || stop "this driver package does not carry the ${HL}; update the driver first"
+        mkdir -p /Library/NullMoth/kexts && rm -rf "$HSRC" && ditto "$PR/Library/NullMoth/kexts/$HN.kext" "$HSRC" || stop "could not copy the ${HL}"
+      fi
+      [ -d "$HSRC" ] || stop "the ${HL} is not on this Mac: update the NVIDIA driver to a package that carries it"
+      [ "$(plutil -extract CFBundleIdentifier raw -o - "$HSRC/Contents/Info.plist" 2>/dev/null)" = com.nullmoth.$HN ] || stop "$HSRC is not the NullMoth ${HL}"
+      [ -f "$HSRC/Contents/MacOS/$HN" ] || stop "the ${HL} has no executable"
+    done
+    for HN in $HNEED; do
+      HSRC=/Library/NullMoth/kexts/$HN.kext; HK=$EXT/$HN.kext
+      step "Installing the panel driver $HN"
+      rm -rf "$HK" && ditto "$HSRC" "$HK" && chown -R root:wheel "$HK" && chmod -R go-w "$HK" || stop "could not install $HN"
+    done
+    hauxkc
+    for HN in $HNEED; do
+      kmutil inspect -a x86_64 -A /Library/KernelCollections/AuxiliaryKernelExtensions.kc 2>/dev/null | grep -q com.nullmoth.$HN \
+        || { for HM in $HNEED; do rm -rf "$EXT/$HM.kext"; done; hauxkc; cp -p "$BKC" "$C"; stop "the kernel collection did not take $HN (log: $ST/hybrid-kmutil.log) - it is removed again"; }
+      ok "$HN is in the kernel collection"
+    done
+    ha del nmhybrid=1; ha del nmhybrid=2; ha add nmhybrid=$HV
+    plutil -lint "$C" >/dev/null || { cp -p "$BKC" "$C"; stop "editing the config failed - the original is restored"; }
+    printf 'LEVEL=%s\n' "$HV" > "$HREC.tmp" && mv "$HREC.tmp" "$HREC"
+    ok "hybrid laptop mode $HYBRID (nmhybrid=$HV) - restart to start it; if the screen is dark, pick the \"Start once without NVIDIA driver\" entry or turn this off"
+  else
+    step "Turning hybrid laptop mode off"
+    ha del nmhybrid=1; ha del nmhybrid=2
+    plutil -lint "$C" >/dev/null || { cp -p "$BKC" "$C"; stop "editing the config failed - the original is restored"; }
+    if [ -d "$HK" ] || [ -d "$HKG" ]; then rm -rf "$HK" "$HKG"; hauxkc || note "the kernel collection rebuild reported an error (log: $ST/hybrid-kmutil.log)"; fi
+    rm -f "$HREC"
+    ok "hybrid laptop mode off - restart to finish"
+  fi
+  cleanup; echo "RESULT ok"; exit 0
+fi
+
+phase_gpu_test
 
 # Macs prepared for macOS 26 by 1.13 to 1.15 never ran "finish": the helper's launchd file could not be read, so the
 # driver stayed parked (-nvoff) on the new macOS. Any setup run on the new macOS finishes that update first.
@@ -2016,123 +3544,18 @@ if [ -z "$UPD" ] && [ $DRY = 0 ] && [ -f "$ST/update-pending" ]; then
     UPD=finish
   fi
 fi
-if [ -n "$UPD" ]; then
-  # A macOS upgrade boots Apple's installer and then the new macOS before our driver matches it. Measured 10-07 on the
-  # RTX 5060: the installer's screen freezes with the full BAR, and with the driver loaded on the small BAR the screen
-  # sticks. So "prepare" parks the driver (-nvoff) and puts the installer settings back (small BAR, firmware framebuffer);
-  # the first start of the new macOS runs "finish" from the LaunchDaemon: the matching NVAccel, a new kernel collection,
-  # the driver settings back, one restart.
-  MAJ=$(sw_vers -productVersion); MAJ=${MAJ%%.*}; PEND="$ST/update-pending"
-  args_set() {  # $1 = add|del, $2 = boot argument; edits the config and NVRAM together
-    local a new="" cur nv=""
-    for a in $(get NVRAM.Add.$B.boot-args); do [ "$a" = "$2" ] || new="$new $a"; done
-    [ "$1" = add ] && new="$new $2"; new=${new# }
-    if has NVRAM.Add.$B.boot-args; then plutil -replace NVRAM.Add.$B.boot-args -string "$new" "$C"; else plutil -insert NVRAM.Add.$B.boot-args -string "$new" "$C"; fi
-    cur=$(nvram boot-args 2>/dev/null | cut -f2-); for a in $cur; do [ "$a" = "$2" ] || nv="$nv $a"; done
-    [ "$1" = add ] && nv="$nv $2"; nvram boot-args="${nv# }" || note "could not write NVRAM boot-args"; }
-  setq() { if has "$1"; then plutil -replace "$1" -integer "$2" "$C"; else plutil -insert "$1" -integer "$2" "$C"; fi; }
-  backup() { BKC="$C.nullmoth-update-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKC" || stop "could not back up $C$(ro_why "$C")"; }
-  do_prepare() {
-    step "Preparing this Mac for the macOS 26 Tahoe update"
-    ls /Library/NullMoth/kexts/*/NVAccel.kext >/dev/null 2>&1 || stop "this Mac still has driver 1.0, which has no macOS 26 kexts"
-    backup
-    # finish puts back this machine's own BAR settings, not fixed values: a fixed resize hung some firmware (1.14.7)
-    bar0=$(get UEFI.Quirks.ResizeGpuBars); abar0=$(get Booter.Quirks.ResizeAppleGpuBars)
-    setq UEFI.Quirks.ResizeGpuBars -1; setq Booter.Quirks.ResizeAppleGpuBars 0
-    bi=$(bidx); [ -n "$bi" ] && plutil -replace Kernel.Block.$bi.Enabled -bool false "$C"
-    args_set add -nvoff
-    plutil -lint "$C" >/dev/null || { cp -p "$BKC" "$C"; stop "editing the config failed - the original is restored"; }
-    # the partition (by its UUID, which survives disk renumbering) and folder of the config changed here: finish and
-    # cancel must change back this one, not whatever detection picks on that run
-    cpart=$(diskutil info "$EFI" 2>/dev/null | awk -F': *' '/Partition UUID/{print $2}')
-    printf 'FROM=%s\nBAR0=%s\nABAR0=%s\nCFGPART=%s\nCFGREL=%s\n' "$MAJ" "$bar0" "$abar0" "$cpart" "$OCREL" > "$PEND"
-    cat > /Library/LaunchDaemons/com.nullmoth.osupdate.plist <<PL
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>Label</key><string>com.nullmoth.osupdate</string>
-<key>ProgramArguments</key><array><string>/bin/bash</string><string>-c</string><string>/bin/bash $ST/nullmoth-setup.sh --update finish &gt;&gt; $ST/osupdate.log 2&gt;&amp;1</string></array>
-<key>RunAtLoad</key><true/>
-</dict></plist>
-PL
-    # a plist launchd cannot parse never runs, and the driver would stay parked on the new macOS
-    plutil -lint /Library/LaunchDaemons/com.nullmoth.osupdate.plist >/dev/null || {
-      cp -p "$BKC" "$C"; rm -f "$PEND" /Library/LaunchDaemons/com.nullmoth.osupdate.plist; args_set del -nvoff
-      stop "the update helper's launchd file is not valid; the config is restored and nothing was changed for the update"; }
-    chmod 644 /Library/LaunchDaemons/com.nullmoth.osupdate.plist; chown root:wheel /Library/LaunchDaemons/com.nullmoth.osupdate.plist
-    cp "$0" "$ST/nullmoth-setup.sh" 2>/dev/null; chmod 755 "$ST/nullmoth-setup.sh"
-    ok "driver parked (-nvoff), installer screen settings set - now update macOS from System Settings"
-    ok "after the update, the first start sets the driver up for the new macOS and restarts once by itself"; }
-  case "$UPD" in
-  prepare)
-    if [ $INSTALL_THEN_PREPARE = 1 ]; then :   # handled after the install below
-    else do_prepare; cleanup; echo "RESULT ok"; exit 0; fi;;
-  finish|cancel)
-    # Cancel on a Mac the Tahoe preparation never ran on (no pending file, driver not parked) has nothing to put back.
-    # It used to rebuild for the running macOS and stop "this driver has no kexts for macOS 15" on Macs with no cached
-    # accelerators (2 Sequoia setups on 2.5.4), as if the update had broken something.
-    if [ "$UPD" = cancel ] && [ ! -f "$PEND" ] && ! { get NVRAM.Add.$B.boot-args; nvram boot-args 2>/dev/null | cut -f2-; } | tr ' ' '\n' | grep -qx -- -nvoff; then
-      ok "the Tahoe preparation was not started on this Mac - nothing to cancel"; cleanup; echo "RESULT ok"; exit 0
-    fi
-    # -nvoff with no pending update: something else parked the driver (an update prepared by an older 1401, or -nvoff
-    # typed into the config after a black screen). Only -nvoff comes out; the BAR and block settings below are the
-    # pending file's to put back, and with no file they would be fixed defaults, not this Mac's own values.
-    if [ "$UPD" = cancel ] && [ ! -f "$PEND" ]; then
-      step "Turning the NVIDIA driver back on"; backup
-      args_set del -nvoff
-      plutil -lint "$C" >/dev/null || { cp -p "$BKC" "$C"; stop "editing the config failed - the original is restored"; }
-      ok "-nvoff removed from boot-args (backup: $BKC) - restart to start the driver"; cleanup; echo "RESULT ok"; exit 0
-    fi
-    . "$PEND" 2>/dev/null
-    # Change back the config "prepare" changed. Prepare's install step can switch the model (iMacPro1,1 to MacPro7,1)
-    # while the running Mac still reports the old one, so detection run before the next restart can reject the internal
-    # config and pick a 1401 stick instead: cancel then reports success and the driver stays parked.
-    if [ -n "${CFGPART:-}" ] && [ -n "${CFGREL:-}" ]; then
-      if mount_efi "$CFGPART" && [ -f "$MOUNT_POINT/$CFGREL/config.plist" ]; then
-        [ "$MOUNT_POINT/$CFGREL/config.plist" = "$C" ] || note "using the OpenCore config the Tahoe preparation changed ($MOUNT_POINT/$CFGREL), not $C"
-        C="$MOUNT_POINT/$CFGREL/config.plist"
-      else
-        stop "the OpenCore partition the Tahoe preparation changed (partition $CFGPART) is not connected - plug in the disk or stick it is on, then try again"
-      fi
-    fi
-    if [ "$UPD" = finish ] && [ "${FROM:-}" = "$MAJ" ] && [ "$MAJ" = 15 ]; then echo "$(date) still on macOS $MAJ - waiting for the update"; cleanup; echo "RESULT ok"; exit 0; fi
-    step "Setting the driver up for macOS $MAJ"; backup   # only once the update has happened: no backup per waiting boot
-    if [ -d "/Library/NullMoth/kexts/$MAJ/NVAccel.kext" ]; then
-      rm -rf /Library/Extensions/NVAccel.kext && ditto "/Library/NullMoth/kexts/$MAJ/NVAccel.kext" /Library/Extensions/NVAccel.kext
-      chown -R root:wheel /Library/Extensions/NV*.kext; chmod -R go-w /Library/Extensions/NV*.kext
-      K=/System/Library/Kernels/kernel; KARG=(--allow-missing-kdk); [ -f "$K" ] && KARG+=(--kernel "$K")
-      kmutil create -n aux --volume-root / "${KARG[@]}" -B /System/Library/KernelCollections/BootKernelExtensions.kc \
-        -S /System/Library/KernelCollections/SystemKernelExtensions.kc --repository /Library/Extensions \
-        -A /Library/KernelCollections/AuxiliaryKernelExtensions.kc -z > "$ST/osupdate-kmutil.log" 2>&1
-      INS=$(kmutil inspect -a x86_64 -A /Library/KernelCollections/AuxiliaryKernelExtensions.kc 2>/dev/null)
-      for k in NVRM NVAccel NVRMFB NVRMAGDC; do echo "$INS" | grep -q "com.nullmoth.$k" || { cp -p "$BKC" "$C"; stop "com.nullmoth.$k is not in the new kernel collection - the driver stays parked (log: $ST/osupdate-kmutil.log)"; }; done
-      echo "$MAJ" > "$ST/os-major"; ok "macOS $MAJ kernel collection built with all four NullMoth kexts"
-    else
-      cp -p "$BKC" "$C"; stop "this driver has no kexts for macOS $MAJ - it stays parked; install a driver that supports macOS $MAJ"
-    fi
-    setq UEFI.Quirks.ResizeGpuBars "${BAR0:-13}"; setq Booter.Quirks.ResizeAppleGpuBars "${ABAR0:--1}"
-    bi=$(bidx); [ -n "$bi" ] && plutil -replace Kernel.Block.$bi.Enabled -bool true "$C"
-    args_set del -nvoff
-    plutil -lint "$C" >/dev/null || { cp -p "$BKC" "$C"; stop "editing the config failed - the original is restored"; }
-    rm -f "$PEND" /Library/LaunchDaemons/com.nullmoth.osupdate.plist
-    ok "driver settings restored for macOS $MAJ"
-    cleanup; echo "RESULT ok"
-    [ "$UPD" = finish ] && { sleep 2; /sbin/shutdown -r now; }
-    exit 0;;
-  *) stop "--update takes prepare, finish or cancel";;
-  esac
-fi
+phase_update
 
 if [ -n "$USBMAP" ]; then
   step "Installing the USB map"
-  # 10-07: 1401 Mac 1.0.1 passed the .kext itself, so "$USBMAP/UTBMap.kext" never existed and every map
+  # 1401 Mac 1.0.1 passed the .kext itself, so "$USBMAP/UTBMap.kext" never existed and every map
   # stopped as "not valid". Take the folder holding the kext or the kext itself.
   case "$USBMAP" in */UTBMap.kext|*/UTBMap.kext/) K="${USBMAP%/}";; *) K="$USBMAP/UTBMap.kext";; esac
   [ -f "$K/Contents/Info.plist" ] || stop "the USB map the app wrote is missing ($K)"
   plutil -lint "$K/Contents/Info.plist" >/dev/null || stop "the USB map the app wrote is not valid"
   KD="$(dirname "$C")/Kexts"
   kidx() { local i=0 p; while p=$(plutil -extract Kernel.Add.$i.BundlePath raw -o - "$C" 2>/dev/null); do [ "$p" = "$1" ] && { echo $i; return; }; i=$((i+1)); done; }
-  # The map is a USBToolBox map. 1.10 stopped when the EFI had no USBToolBox (10-10, an EFI not built by 1401); fetch it.
+  # The map is a USBToolBox map. 1.10 stopped when the EFI had no USBToolBox (an EFI not built by 1401); fetch it.
   NEEDUTB=0; [ -d "$KD/USBToolBox.kext" ] || { fetch_kext USBToolBox.kext "$KD"; NEEDUTB=1; echo "CHANGE Kexts: add USBToolBox.kext (downloaded, SHA-256 checked)"; }
   BKC="$C.nullmoth-usb-$(date +%Y%m%d-%H%M%S)"; cp -p "$C" "$BKC" || stop "could not back up $C$(ro_why "$C")"; ok "backed up the config to $BKC"
   [ $NEEDUTB = 0 ] || ditto "$KT/USBToolBox.kext.x/USBToolBox.kext" "$KD/USBToolBox.kext" || stop "could not copy USBToolBox.kext"
@@ -2162,9 +3585,35 @@ if [ $DRY = 0 ]; then
   rm -rf "$T"; T=""
 fi
 # SIP is read from the running system: a config value only counts once OpenCore has applied it at a boot.
-SIPON=0; csrutil status 2>/dev/null | grep -q 'status: enabled\.' && SIPON=1
+# The installer stops when SIP protects the system folders: fully on, or a custom setting that keeps Filesystem
+# Protections. Both are "write the SIP setting, restart, then install" here.
+SIPON=0; csrutil status 2>/dev/null | grep -qE 'status: enabled\.|Filesystem Protections: enabled' && SIPON=1
 
 step "Checking the OpenCore settings"
+# NMTrust.kext from this checked package goes into the EFI on macOS 26 (step 1 above): no setting changes with it. Its
+# kernel structure offsets were read for macOS 26 and 27; macOS 15 does not get it until measured there.
+TRUST=0; TRUSTK=""
+if [ "$(sw_vers -productVersion | cut -d. -f1)" = 26 ]; then
+  TT=$(mktemp -d /var/tmp/nullmoth-trust.XXXX) || stop "could not make a folder to read the package in"
+  if tar -xzf "$PKG" -C "$TT" 2>/dev/null && [ -f "$TT/pkgroot/Library/NullMoth/kexts/NMTrust.kext/Contents/MacOS/NMTrust" ] \
+     && [ -f "$TT/pkgroot/Library/NullMoth/kexts/NMTrust.kext/Contents/Info.plist" ] && [ ! -L "$TT/pkgroot/Library/NullMoth/kexts/NMTrust.kext" ]; then
+    TRUST=1; TRUSTK="$TT/pkgroot/Library/NullMoth/kexts/NMTrust.kext"
+  fi
+fi
+CSON=0; CSDROP=0
+# A Mac whose user switched code signing on (step 2) keeps it through a driver update: the three arguments are not added
+# again. Unless NMTrust is not in place in the running kernel (a macOS update it could not follow, or an EFI without it):
+# then this run puts the arguments back, so the next start has a desktop whatever NMTrust does.
+if [ -f "$CSREC" ]; then
+  if [ $TRUST = 1 ] && [ "$(nmtrust_n routed)" = 2 ]; then
+    w=""; for a in $WANT_ARGS; do case " $AMFI_ARGS " in *" $a "*) ;; *) w="$w $a";; esac; done; WANT_ARGS=${w# }
+    CSON=1
+    ok "code signing stays on (NMTrust is in place)"
+  else
+    note "NMTrust is not in place on this start, so code signing is switched off again as before 3.3"
+    CSDROP=1   # the record goes when this install has gone through (not in a preview, not when it stops)
+  fi
+fi
 EDITS=(); ADDED=""; REMOVED=""
 args=$(get NVRAM.Add.$B.boot-args); new=""
 for a in $args; do case " $DROP_ARGS " in *" $a "*) echo "CHANGE boot-args: remove $a (it hides the NVIDIA card)"; REMOVED="$REMOVED $a";; *) new="$new $a";; esac; done
@@ -2197,28 +3646,42 @@ if [ "$sbm" != Disabled ]; then
   EDITS+=("Misc.Security.SecureBootModel|-string|Disabled"); OLDSBM=${sbm:-Default}
 fi
 # AMFIPass (a Lilu plugin) is what lets WindowServer, a platform binary, load the ad hoc signed driver: with it off and
-# the same SIP bits and amfi boot-args, 1.9.0 logs (10-10, Ryzen 9 9900X) show "mapping process is a platform binary,
+# the same SIP bits and amfi boot-args, 1.9.0 logs (Ryzen 9 9900X) show "mapping process is a platform binary,
 # but mapped file is not", no Metal device and a black screen with a cursor. Every working machine has it on.
 kpos() { local i=0 p; while p=$(get Kernel.Add.$i.BundlePath); do [ "$p" = "$1" ] && { echo $i; return; }; i=$((i+1)); done; }
 KX="$(dirname "$C")/Kexts"; ADDK=(); FETCH=()
 # 1.10 stopped here when either kext was missing, and 1401 had only built AMFIPass for OCLP Wi-Fi, so updating users were
-# sent to rebuild an EFI that still lacked it (10-10: 9 uploads, several chat reports). Setup now fetches them itself,
+# sent to rebuild an EFI that still lacked it (9 uploads, several chat reports). Setup now fetches them itself,
 # from the same pinned files 1401 builds with (p1401/mirror.json), and checks each SHA-256 before anything is changed.
 for k in Lilu.kext AMFIPass.kext; do
+  # code signing is on and AMFIPass went off with the arguments: it is not needed, and stays off
+  if [ "$k" = AMFIPass.kext ] && [ "${CSON:-0}" = 1 ] && grep -qx 'AMFIPASS=off' "$CSREC" 2>/dev/null; then continue; fi
   ki=$(kpos $k)
+  # shellcheck disable=SC2206 # word splitting is wanted here: the value is a list of plain words
   [ -d "$KX/$k" ] || { FETCH+=($k); echo "CHANGE Kexts: add $k to $KX (downloaded, SHA-256 checked)"; }
   if [ -n "$ki" ]; then
     [ "$(get Kernel.Add.$ki.Enabled)" = true ] || { echo "CHANGE Kernel -> Add: turn $k on (the driver cannot load without it)"; EDITS+=("Kernel.Add.$ki.Enabled|-bool|true"); }
   else
+    # shellcheck disable=SC2206 # word splitting is wanted here: the value is a list of plain words
     ADDK+=($k); echo "CHANGE Kernel -> Add: add $k (the driver cannot load without it)"
   fi
 done
 for k in "${FETCH[@]+"${FETCH[@]}"}"; do fetch_kext $k "$KX"; done
 lp=$(kpos Lilu.kext); ap=$(kpos AMFIPass.kext)
-[ -n "$ap" ] && [ -n "$lp" ] && [ "$ap" -lt "$lp" ] && stop "AMFIPass.kext loads before Lilu.kext in Kernel -> Add; move it below Lilu in the config, then try again"
-NEEDAMFIPASS=$(( ${#ADDK[@]} + ${#FETCH[@]} ))
+# AMFIPass is a Lilu plugin: listed before Lilu it never loads, so it is moved to straight after Lilu
+AMFIMOVE=0; [ -n "$ap" ] && [ -n "$lp" ] && [ "$ap" -lt "$lp" ] && { AMFIMOVE=1; echo "CHANGE Kernel -> Add: move AMFIPass.kext below Lilu.kext (a Lilu plugin listed before Lilu never loads)"; }
+NEEDAMFIPASS=$(( ${#ADDK[@]} + ${#FETCH[@]} + AMFIMOVE ))
+NEEDTRUST=0
+if [ $TRUST = 1 ]; then
+  ti=$(kpos NMTrust.kext)
+  if [ ! -f "$KX/NMTrust.kext/Contents/MacOS/NMTrust" ] || ! cmp -s "$KX/NMTrust.kext/Contents/MacOS/NMTrust" "$TRUSTK/Contents/MacOS/NMTrust" \
+     || ! cmp -s "$KX/NMTrust.kext/Contents/Info.plist" "$TRUSTK/Contents/Info.plist"; then
+    NEEDTRUST=1; echo "CHANGE Kexts: NMTrust.kext from the driver package (code signing stays on; only the driver's own files are let through)"; fi
+  if [ -z "$ti" ]; then NEEDTRUST=1; echo "CHANGE Kernel -> Add: add NMTrust.kext after Lilu"
+  elif [ "$(get Kernel.Add.$ti.Enabled)" != true ]; then NEEDTRUST=1; echo "CHANGE Kernel -> Add: turn NMTrust.kext on"; fi
+fi
 # IntelBTPatcher can panic bluetoothd at every start ("IOGMD: not wired for the IODMACommand" with the kext in the
-# backtrace; upstream OpenIntelWireless/IntelBluetoothFirmware #486). Uploads 10-22..10-28: 24 such panics from 7 Tahoe
+# backtrace; upstream OpenIntelWireless/IntelBluetoothFirmware #486). Uploads: 24 such panics from 7 Tahoe
 # laptops, one restarting 10 times in 20 minutes. The kext only adds Bluetooth LE fixes; IntelBluetoothFirmware still
 # loads the firmware without it, so a Mac whose own saved panic names it gets it switched off.
 PANICDIR=/Library/Logs/DiagnosticReports   # fixed: this runs as root, so no caller picks the folder
@@ -2230,7 +3693,7 @@ if [ -n "$bp" ] && [ "$(get Kernel.Add.$bp.Enabled)" = true ] && btpatcher_panic
   echo "CHANGE Kernel -> Add: turn IntelBTPatcher.kext off (this Mac's saved panic shows it crashing Bluetooth at start)"
 fi
 # Tahoe preparation: macOS 26 refuses Mac models it dropped ("This version of Mac OS X is not supported on this platform").
-# Every desktop 1401 built before 1.14 is iMacPro1,1, one of them, so the update stopped there on every such PC (10-12, the
+# Every desktop 1401 built before 1.14 is iMacPro1,1, one of them, so the update stopped there on every such PC (the
 # the test machine). Desktops take MacPro7,1, which runs macOS 15 and 26, with RestrictEvents (its memory and PCI slot pages),
 # as 1401 1.14 builds them; a laptop on a dropped model is told to rebuild its EFI with 1401 1.14 (its model needs the
 # laptop's own SMBIOS choice). The serial numbers stay: macOS does not check them against the model.
@@ -2240,13 +3703,14 @@ elif [ "$UPD" = prepare ]; then
   MK=""; for k in PlatformInfo.Generic.SystemProductName PlatformInfo.SMBIOS.SystemProductName PlatformInfo.DataHub.SystemProductName; do
     has "$k" && { MK=$k; break; }; done
   MODEL=$( [ -n "$MK" ] && get "$MK" ); [ -n "$MODEL" ] || MODEL=$(sysctl -n hw.model)
+  # shellcheck disable=SC2194 # membership test: the fixed list is the case word and the value is the pattern
   case " iMac20,1 iMac20,2 MacPro7,1 MacBookPro16,1 MacBookPro16,2 MacBookPro16,4 " in
     *" $MODEL "*) ok "Mac model $MODEL runs macOS 26" ;;
     *)
       case "$MODEL" in MacBook*) stop "this Mac is set up as $MODEL, which macOS 26 does not support; make a new EFI with 1401 1.14 (it picks a laptop model macOS 26 runs), then prepare again";; esac
       [ -n "$MK" ] || stop "the OpenCore config sets no Mac model (PlatformInfo); macOS 26 needs MacPro7,1 here - make a new EFI with 1401 1.14"
       # Every section that names the model changes, not only the first: with PlatformInfo.Automatic off, macOS reads the
-      # SMBIOS/DataHub sections, and 1.14.1 changed Generic alone - the Mac stayed iMacPro1,1 (chat 10-12, botn0ught).
+      # SMBIOS/DataHub sections, and 1.14.1 changed Generic alone - the Mac stayed iMacPro1,1 (a user report).
       # Those sections also carry the board ID the installer checks, so it follows the model.
       for k in PlatformInfo.Generic.SystemProductName PlatformInfo.SMBIOS.SystemProductName PlatformInfo.DataHub.SystemProductName; do
         has "$k" || continue
@@ -2269,14 +3733,18 @@ fi
 # Existing BAR and kernel-placement settings belong to the EFI that started this system.
 # A fixed 8 GB resize hung reported firmware before the picker, and updates must not
 # replace a working firmware configuration with one tested on a different board.
-bar=$(get UEFI.Quirks.ResizeGpuBars); abar=$(get Booter.Quirks.ResizeAppleGpuBars)
+bar=$(get UEFI.Quirks.ResizeGpuBars)
 note "preserving this OpenCore config's GPU BAR and kernel-placement settings"
+# Only one thing is changed: a resize above 8 GB (ResizeGpuBars 14 and up). A card whose BAR1 is 16 GB stops at "PCI
+# configuration" before any kext loads (1401 #23, #105, #155); 13 = 8 GB is the size the driver is proven with. -1 (leave
+# the firmware's size) and anything at or below 13 stay as the user's EFI has them.
+case "$bar" in ''|*[!0-9]*) ;; *) if [ "$bar" -gt 13 ]; then EDITS+=("UEFI.Quirks.ResizeGpuBars|-integer|13"); echo "CHANGE UEFI -> Quirks: ResizeGpuBars $bar to 13 (a window above 8 GB stops the boot at PCI configuration)"; fi;; esac
 # The installer runs on the firmware framebuffer (IONDRVSupport); once the driver is in, that framebuffer would take
 # display index 0 from NVRMFB, so the installed system excludes it (as on the tested RTX 5060 setup).
 NEEDBLOCK=0; bi=$(bidx)
 # Laptops whose built-in panel is wired to an iGPU macOS has no driver for (Intel Tiger Lake and newer): 1401 1.12 keeps
 # that GPU on (no disable-gpu, no framebuffer properties) so the panel shows macOS through the firmware framebuffer.
-# Excluding IONDRVSupport there leaves the built-in screen dark (10-10: 86 of 184 scans had the panel on the Intel GPU).
+# Excluding IONDRVSupport there leaves the built-in screen dark (86 of 184 scans had the panel on the Intel GPU).
 IGPU="PciRoot(0x0)/Pci(0x2,0x0)"; INTELPANEL=0
 # LC_ALL=C: ioreg prints raw bytes, and awk in a UTF-8 locale stops on them
 if ioreg -r -c IOPCIDevice -l -w0 2>/dev/null | LC_ALL=C awk '/\+-o /{v=0;c=0} /"vendor-id" = <86800000>/{v=1} /"class-code" = <00000300>/{c=1} v&&c{f=1} END{exit !f}' \
@@ -2288,7 +3756,7 @@ if [ $INTELPANEL = 1 ]; then
 elif [ -z "$bi" ]; then NEEDBLOCK=1; echo "CHANGE Kernel -> Block: exclude IONDRVSupport (the firmware framebuffer would take NVRMFB's display)"
 elif [ "$(get Kernel.Block.$bi.Enabled)" != true ]; then EDITS+=("Kernel.Block.$bi.Enabled|-bool|true"); echo "CHANGE Kernel -> Block: turn the IONDRVSupport exclude on"; fi
 # AMD (AMD Vanilla patches): with Shaneee's "Fix PAT" on, the driver stopped at "RmInitAdapter failed! (0x25:0x40:1310)"
-# right after a valid 8 GB BAR1 (user report 10-10, Ryzen 5 7600 + RTX 4060); switching to Algrey's "Fix PAT" - the one
+# right after a valid 8 GB BAR1 (user report, Ryzen 5 7600 + RTX 4060); switching to Algrey's "Fix PAT" - the one
 # 1401 builds with - reached the desktop and nothing else changed. Swap them where Algrey's entry for the same kernel range
 # is present but off; a config without it is left alone.
 i=0
@@ -2313,7 +3781,7 @@ done
 del=$(plutil -extract NVRAM.Delete.$B xml1 -o - "$C" 2>/dev/null); DELADD=()
 for k in boot-args csr-active-config; do echo "$del" | grep -q "<string>$k</string>" || { DELADD+=("$k"); echo "CHANGE NVRAM Delete: add $k (so OpenCore rewrites it every boot)"; }; done
 # A remove flag still set while installing is stale: installing means the driver is wanted. On some laptops and boards a
-# delete made from macOS never reaches the firmware (user report 10-09: the driver was removed 2 seconds after every
+# delete made from macOS never reaches the firmware (user report: the driver was removed 2 seconds after every
 # login, and "nvram -d" did not help), so the flag came back at every boot, kept the kexts off and ran the removal again.
 # OpenCore writes through the firmware before macOS starts, so it clears the flag there. The picker tool still works on
 # these machines when macOS is chosen in the same picker session, because the tool runs after OpenCore's delete.
@@ -2321,13 +3789,13 @@ for k in boot-args csr-active-config; do echo "$del" | grep -q "<string>$k</stri
 # the install) blocks every NVRAM write from macOS, so on those machines the flag is cleared by OpenCore from the start.
 # Ryzen 7000/8000/9000 (Zen 4/5, AM5 and their laptops): 1401 1.14 turns DisableVariableWrite on for new EFIs, but 173 of
 # 175 Ryzen EFIs uploaded before it had it off, and those installs kept letting macOS write the firmware's NVRAM through a
-# rewritten memory map. On a TUF B650M a restart from macOS froze and the board needed an RMA (chat 10-12). Existing EFIs
+# rewritten memory map. On a TUF B650M a restart from macOS froze and the board needed an RMA (chat). Existing EFIs
 # get the same setting here, the moment the driver is installed or updated. It needs OpenRuntime.efi (it is the quirk's
 # host); without it nothing is changed and the reason is said. Pattern = 1401 policy.py _ZEN45_NAME.
 DVW_NEW=0
 CPUB=$(sysctl -n machdep.cpu.brand_string 2>/dev/null)
 # The risk is not the CPU's name but macOS writing NVRAM through a rewritten firmware memory map: an AMD config with
-# SetupVirtualMap or DevirtualiseMmio on. Boards that stopped POSTing (chat 10-10..10-15: AM5 X870/B650, an AM4 5600X)
+# SetupVirtualMap or DevirtualiseMmio on. Boards that stopped POSTing (chat: AM5 X870/B650, an AM4 5600X)
 # all ran such configs without this quirk. Zen 4/5 by name stays covered, and so does every remapped AMD config.
 AMD_REMAP=0
 if printf '%s' "$CPUB" | grep -q AMD && { [ "$(get Booter.Quirks.SetupVirtualMap)" = true ] || [ "$(get Booter.Quirks.DevirtualiseMmio)" = true ]; }; then
@@ -2356,6 +3824,7 @@ NEEDTOOL=0; [ -z "$(tool_index)" ] && { NEEDTOOL=1; echo "CHANGE boot picker: ad
 # The prior ShowPicker/HideAuxiliary/PickerMode values are recorded so removal can put the user's boot picker back.
 OLD_SHOWPICKER=$(get Misc.Boot.ShowPicker); OLD_HIDEAUX=$(get Misc.Boot.HideAuxiliary); OLD_PICKERMODE=$(get Misc.Boot.PickerMode)
 SET_SHOWPICKER=0; SET_HIDEAUX=0; SET_PICKERMODE=0
+KEEP_USER_HIDEAUX=0; [ -f "$STATE" ] && [ "$( . "$STATE" 2>/dev/null; echo "${SET_HIDEAUX:-0}" )" = 1 ] && KEEP_USER_HIDEAUX=1
 while IFS= read -r e; do
   [ -n "$e" ] || continue
   EDITS+=("$e")
@@ -2371,6 +3840,7 @@ done < <(picker_edits "$C")
 # our value and changes nothing, but the earlier run's record still owns the user's original - inherit it so removal can
 # still put it back. The prior record is read in a subshell so only these values reach this shell.
 eval "$(
+  # shellcheck disable=SC1090 # the file is chosen at run time and checked before it is sourced
   [ -f "$STATE" ] && . "$STATE" 2>/dev/null
   printf 'P_SET_SHOWPICKER=%q P_OLD_SHOWPICKER=%q P_SET_HIDEAUX=%q P_OLD_HIDEAUX=%q P_SET_PICKERMODE=%q P_OLD_PICKERMODE=%q\n' \
     "${SET_SHOWPICKER:-0}" "${OLD_SHOWPICKER:-}" "${SET_HIDEAUX:-0}" "${OLD_HIDEAUX:-}" "${SET_PICKERMODE:-0}" "${OLD_PICKERMODE:-}"
@@ -2383,10 +3853,10 @@ REFRESHTOOL=0; [ -n "$ti" ] && [ -f "$TOOL" ] && ! cmp -s "$TOOL" "$(dirname "$C
 NEEDONCE=0; [ -z "$(once_index)" ] && { NEEDONCE=1; echo "CHANGE boot picker: add \"$ONCE_NAME\" (start macOS or Recovery one time without the driver)"; }
 DROPLOGO=0; li=$(logo_index)
 [ -n "$li" ] && { DROPLOGO=1; echo "CHANGE boot logo: remove the NullMoth boot logo driver (no longer part of the driver)"; }
-[ ${#EDITS[@]} = 0 ] && [ ${#DELADD[@]} = 0 ] && [ $NEEDTOOL = 0 ] && [ $NEEDONCE = 0 ] && [ $DROPLOGO = 0 ] && [ $NEEDBLOCK = 0 ] && [ $NEEDAMFIPASS = 0 ] && ok "OpenCore already has every setting the driver needs"
+[ ${#EDITS[@]} = 0 ] && [ ${#DELADD[@]} = 0 ] && [ $NEEDTOOL = 0 ] && [ $NEEDONCE = 0 ] && [ $DROPLOGO = 0 ] && [ $NEEDBLOCK = 0 ] && [ $NEEDAMFIPASS = 0 ] && [ $NEEDTRUST = 0 ] && ok "OpenCore already has every setting the driver needs"
 
 if [ $SIPON = 1 ]; then
-  note "SIP is still fully on in this boot: only SIP, Secure Boot, boot arguments and the boot picker entry change now"
+  note "SIP still protects the system folders in this boot: only SIP, Secure Boot, boot arguments and the boot picker entry change now"
   KEEP=(); for e in "${EDITS[@]}"; do case "$e" in UEFI.Quirks.*|Booter.Quirks.*|Kernel.Block.*) ;; *) KEEP+=("$e");; esac; done
   EDITS=("${KEEP[@]+"${KEEP[@]}"}"); NEEDBLOCK=0
 fi
@@ -2400,7 +3870,7 @@ if [ $DRY = 0 ]; then
     for a in $inherited; do case " $ADDED " in *" $a "*) ;; *) ADDED="$ADDED $a";; esac; done
   fi
   # the name says which file is which: "config.plist.nullmoth-<time>" left people unsure whether it was the original or
-  # the edited one (Discord 10-26); this copy is the config as it was before this run changed it
+  # the edited one (Discord); this copy is the config as it was before this run changed it
   BKC="$C.before-1401-$(date +%Y%m%d-%H%M%S)"
   cp -p "$C" "$BKC" || stop "could not back up $C$(ro_why "$C")"
   ok "backed up the config to $BKC"
@@ -2419,6 +3889,22 @@ if [ $DRY = 0 ]; then
     if [ $k = Lilu.kext ]; then plutil -insert Kernel.Add.0 -json "$j" "$C" || fail=1
     else plutil -insert Kernel.Add -json "$j" -append "$C" || fail=1; fi
   done
+  if [ $AMFIMOVE = 1 ]; then   # after the removal Lilu sits one place earlier, so its old index is the place straight after it
+    ap=$(kpos AMFIPass.kext); lp=$(kpos Lilu.kext)
+    if [ -n "$ap" ] && [ -n "$lp" ] && [ "$ap" -lt "$lp" ]; then
+      j=$(plutil -extract Kernel.Add.$ap json -o - "$C") && plutil -remove Kernel.Add.$ap "$C" && plutil -insert Kernel.Add.$lp -json "$j" "$C" || fail=1
+    fi
+  fi
+  if [ $NEEDTRUST = 1 ]; then
+    rm -rf "$KX/NMTrust.kext.nullmoth-new"
+    ditto "$TRUSTK" "$KX/NMTrust.kext.nullmoth-new" && rm -rf "$KX/NMTrust.kext" && mv "$KX/NMTrust.kext.nullmoth-new" "$KX/NMTrust.kext" || fail=1
+    ti=$(kpos NMTrust.kext)
+    if [ -z "$ti" ]; then
+      lp=$(kpos Lilu.kext)   # a Lilu plugin: straight after Lilu, for macOS 26 only (where its kernel offsets were read)
+      j='{"Arch":"x86_64","BundlePath":"NMTrust.kext","Comment":"NullMoth: code signing stays on, only the driver files are let through","Enabled":true,"ExecutablePath":"Contents/MacOS/NMTrust","MaxKernel":"25.99.99","MinKernel":"25.0.0","PlistPath":"Contents/Info.plist"}'
+      if [ -n "$lp" ]; then plutil -insert Kernel.Add.$((lp + 1)) -json "$j" "$C" || fail=1; else fail=1; fi
+    else plutil -replace Kernel.Add.$ti.Enabled -bool true "$C" || fail=1; fi
+  fi
   if [ ${#DELADD[@]} -gt 0 ]; then
     has NVRAM.Delete || plutil -insert NVRAM.Delete -dictionary "$C" || fail=1
     plutil -extract NVRAM.Delete.$B xml1 -o - "$C" >/dev/null 2>&1 || plutil -insert NVRAM.Delete.$B -array "$C" || fail=1
@@ -2457,7 +3943,7 @@ if [ $DRY = 0 ]; then
   # The running boot-args too, so the next start has it even before OpenCore rewrites NVRAM from the config.
   case " $ADDED " in *" gfxrst=4 "*)
     nv=""; for a in $(nvram boot-args 2>/dev/null | cut -f2-); do case "$a" in gfxrst=*) ;; *) nv="$nv $a";; esac; done
-    nv="$nv gfxrst=4"; nvram boot-args="${nv# }" || note "could not write NVRAM boot-args; the config change still applies";; esac
+    nv="$nv gfxrst=4"; nvram_boot_args "${nv# }" || note "could not write boot-args to NVRAM or the OpenCore config";; esac
 fi
 [ "${NULLMOTH_CONFIG_ONLY:-0}" = 1 ] && { cleanup; echo "RESULT ok"; exit 0; }
 if [ $SIPON = 1 ] && [ $DRY = 0 ]; then
@@ -2484,8 +3970,77 @@ if [ "$rc" != 0 ]; then
   fi
   stop "the driver installer stopped (exit $rc)"
 fi
-if [ $DRY = 1 ]; then ok "dry run: the driver would install cleanly (nothing was changed)"; cleanup; echo "RESULT ok"; exit 0; fi
+}
 
+phase_retire_old_jobs() {
+# Earlier versions ran three background jobs beside the driver: a crash-check login item, a WindowServer restart at
+# every boot (a flicker workaround) and a display tracker that streamed the driver's log all the time. The driver needs
+# none of them; logs are collected when the user asks. Remove what an earlier install left.
+for j in /Library/LaunchAgents/com.nullmoth.crashcheck.plist /Library/LaunchDaemons/com.nullmoth.wsreset.plist \
+         /Library/LaunchDaemons/com.nullmoth.displaytrace.plist; do
+  [ -f "$j" ] || continue
+  case $j in */LaunchDaemons/*) launchctl bootout system "$j" >/dev/null 2>&1;; esac
+  rm -f "$j"
+done
+rm -rf /Library/NullMoth/nullmoth-wsreset.sh /Library/NullMoth/nullmoth-displaytrace.sh /Library/NullMoth/display-trace \
+       /Library/NullMoth/wsreset.log /Library/NullMoth/no-wsreset
+# Clear any pending one-time "reached the desktop" item from an earlier install; the app re-arms it after this run only
+# if the user agreed this time, so a prior choice never carries over on its own.
+remove_reached_desktop
+install_nvram_hook
+}
+
+phase_arm_recovery() {
+cp "$0" "$ST/nullmoth-setup.sh" && chmod 755 "$ST/nullmoth-setup.sh"
+cat > "$ST/nullmoth-recover.sh" <<'RS'
+#!/bin/bash
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+# Code signing was switched on (setup --code-signing on) and NMTrust is not in place on this start: a macOS update whose
+# kernel it could not follow, or Lilu not loaded. macOS then refuses the driver's files and there is no desktop. The three
+# boot arguments go back and the Mac restarts once, so the next start has one. It restarts only when the record is gone
+# afterwards, so this cannot repeat.
+# NMTrust in place with no list is the same failure (nothing of the driver is let through). The list arrives with the
+# collection loaded early in the start, so it is given a minute before it counts as missing. A Safe Mode start loads
+# neither on purpose and is left alone.
+bad=0
+if [ -f /Library/NullMoth/codesign ] && [ "$(sysctl -n kern.safeboot 2>/dev/null)" != 1 ]; then
+  if [ "$(sysctl -n debug.nmtrust_routed 2>/dev/null)" != 2 ]; then bad=1
+  else
+    bad=1; i=0
+    while [ $i -lt 30 ]; do
+      h=$(sysctl -n debug.nmtrust_hashes 2>/dev/null); case "$h" in ''|*[!0-9]*) h=0;; esac
+      [ "$h" -ge 1 ] && { bad=0; break; }
+      sleep 2; i=$((i+1))
+    done
+  fi
+fi
+if [ $bad = 1 ]; then
+  { date; echo "code signing is on and NMTrust is not in place or has no list: switching it off again"
+    /bin/bash /Library/NullMoth/nullmoth-setup.sh --code-signing off; } >> /Library/NullMoth/recover.log 2>&1
+  if [ ! -f /Library/NullMoth/codesign ]; then sleep 2; /sbin/shutdown -r now; exit 0; fi
+fi
+V=7C436110-AB2A-4BBB-A880-FE41995C9F82:nullmoth-remove
+nvram "$V" >/dev/null 2>&1 || exit 0
+{ date; /bin/bash /Library/NullMoth/nullmoth-setup.sh --remove; } >> /Library/NullMoth/recover.log 2>&1
+rc=$?; [ "$rc" = 0 ] || exit "$rc"
+nvram -d "$V" || exit 1
+sleep 2; /sbin/shutdown -r now
+RS
+chmod 755 "$ST/nullmoth-recover.sh"
+cat > "$RECOVER" <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.nullmoth.recover</string>
+<key>ProgramArguments</key><array><string>/bin/bash</string><string>$ST/nullmoth-recover.sh</string></array>
+<key>RunAtLoad</key><true/>
+</dict></plist>
+PL
+chmod 644 "$RECOVER"; chown root:wheel "$RECOVER"
+[ $NATIVE = 1 ] || ok "boot picker way back armed (NullMoth: Remove driver)"
+}
+
+phase_write_install_record() {
 UNINSTALLER="$T/pkgroot/uninstall.sh"
 [ -x "$UNINSTALLER" ] && mkdir -p "$ST" && cp "$UNINSTALLER" "$ST/uninstall.sh" && chmod 755 "$ST/uninstall.sh" || stop "could not save the audited recovery uninstaller"
 DBK=$(echo "$out" | sed -n 's/^Undo: sudo .\/uninstall.sh //p' | tail -1)
@@ -2506,50 +4061,100 @@ if [ -f "$CONF" ]; then
 fi
 if [ -n "$PROFILE" ] && [ -f "$PROFILE" ]; then
   # read as the console user: root would follow a link in the user's temp folder to a root-only file
+  # shellcheck disable=SC2024 # the file is read as the console user and written by this root script on purpose
   sudo -u "$(stat -f %Su /dev/console)" cat "$PROFILE" > "$ST/system-profile.json.tmp" && chmod 644 "$ST/system-profile.json.tmp" && mv "$ST/system-profile.json.tmp" "$ST/system-profile.json"
   rm -f "$PROFILE"
 fi
 # the version the app compares with the newest release ("Update driver"); world-readable, the app runs as the user
 DV=$(basename "$PKG" | sed -n 's/^nullmoth-nvidia-\([0-9][0-9.]*\)\.tar\.gz$/\1/p')
 [ -n "$DV" ] && { echo "$DV" > "$ST/driver-version.tmp" && chmod 644 "$ST/driver-version.tmp" && mv "$ST/driver-version.tmp" "$ST/driver-version"; }
+# the macOS this install was set up for: after a macOS update that skipped "Prepare for Tahoe" the driver is parked by
+# the new system, and the app compares this with the running macOS to say so (os-major is also written by update finish)
+OSM=$(sw_vers -productVersion 2>/dev/null); OSM=${OSM%%.*}
+case "$OSM" in ''|*[!0-9]*) ;; *) echo "$OSM" > "$ST/os-major.tmp" && chmod 644 "$ST/os-major.tmp" && mv "$ST/os-major.tmp" "$ST/os-major";; esac
 ok "install record written to $STATE"
-cp "$0" "$ST/nullmoth-setup.sh" && chmod 755 "$ST/nullmoth-setup.sh"
-cat > "$ST/nullmoth-recover.sh" <<'RS'
-#!/bin/bash
-PATH=/usr/bin:/bin:/usr/sbin:/sbin
-V=7C436110-AB2A-4BBB-A880-FE41995C9F82:nullmoth-remove
-nvram "$V" >/dev/null 2>&1 || exit 0
-{ date; /bin/bash /Library/NullMoth/nullmoth-setup.sh --remove; } >> /Library/NullMoth/recover.log 2>&1
-rc=$?; [ "$rc" = 0 ] || exit "$rc"
-nvram -d "$V" || exit 1
-sleep 2; /sbin/shutdown -r now
-RS
-chmod 755 "$ST/nullmoth-recover.sh"
-cat > "$RECOVER" <<PL
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>Label</key><string>com.nullmoth.recover</string>
-<key>ProgramArguments</key><array><string>/bin/bash</string><string>$ST/nullmoth-recover.sh</string></array>
-<key>RunAtLoad</key><true/>
-</dict></plist>
-PL
-chmod 644 "$RECOVER"; chown root:wheel "$RECOVER"
-[ $NATIVE = 1 ] || ok "boot picker way back armed (NullMoth: Remove driver)"
-# Earlier versions ran three background jobs beside the driver: a crash-check login item, a WindowServer restart at
-# every boot (a flicker workaround) and a display tracker that streamed the driver's log all the time. The driver needs
-# none of them; logs are collected when the user asks. Remove what an earlier install left.
-for j in /Library/LaunchAgents/com.nullmoth.crashcheck.plist /Library/LaunchDaemons/com.nullmoth.wsreset.plist \
-         /Library/LaunchDaemons/com.nullmoth.displaytrace.plist; do
-  [ -f "$j" ] || continue
-  case $j in */LaunchDaemons/*) launchctl bootout system "$j" >/dev/null 2>&1;; esac
-  rm -f "$j"
-done
-rm -rf /Library/NullMoth/nullmoth-wsreset.sh /Library/NullMoth/nullmoth-displaytrace.sh /Library/NullMoth/display-trace \
-       /Library/NullMoth/wsreset.log /Library/NullMoth/no-wsreset
-# Clear any pending one-time "reached the desktop" item from an earlier install; the app re-arms it after this run only
-# if the user agreed this time, so a prior choice never carries over on its own.
-remove_reached_desktop
-install_nvram_hook
+}
+
+phase_prepare_check() {
+# Preparation is for an upgrade from macOS 15. On macOS 26, parking the driver would
+# leave update-pending waiting for a major-version change that cannot happen.
+if [ "$UPD" = prepare ]; then
+  PREPARE_MAJOR=$(sw_vers -productVersion); PREPARE_MAJOR=${PREPARE_MAJOR%%.*}
+  [ "$PREPARE_MAJOR" = 15 ] || stop "Tahoe preparation requires macOS 15; this Mac already runs macOS $PREPARE_MAJOR. Use the normal driver install or update."
+fi
+}
+
+phase_check_package() {
+# the app's test-driver switch runs setup without a package; 1.14 sent it through the package check
+# ("STOP package not found:", 4 uploads in the first hour of 1.14), so the switch did not work
+# The Wi-Fi, GPU kit, RX 9070 and Ryzen limits switches were later left out of this list the same way (Beta 8/9
+# reports): test_setup_package_exempt.py now checks every option the app sends without a package.
+if [ -z "$USBMAP" ] && [ -z "$VERB" ] && [ -z "$EFIREAD" ] && [ -z "${GPUTEST:-}" ] && [ -z "${BACKLIGHT:-}" ] && [ -z "${HIDPI:-}" ] && [ -z "${HYBRID:-}" ] && [ -z "${RYZEN:-}" ] && [ -z "${GPUBOOST:-}" ] && [ -z "${XE:-}" ] && [ -z "${RDNA4:-}" ] && [ -z "${GPUKIT:-}" ] && [ -z "${ITLWM:-}" ] && [ -z "${RYZENLIM:-}" ] && [ -z "${EXPER:-}" ] && [ -z "${GAMEMODE:-}" ] && [ -z "${CODESIGN:-}" ] && [ "${AUTOLOGINOFF:-0}" = 0 ] && [ -z "${GG:-}" ] && { [ -z "$UPD" ] || [ $INSTALL_THEN_PREPARE = 1 ]; }; then
+# This driver is built for macOS 15 and 26 only and never installs anywhere else, whatever the app's page allowed (the
+# app refuses too, and the kexts refuse to start on any other Darwin).
+driver_os_ok "$(sw_vers -productVersion 2>/dev/null)" || stop "the driver is built for macOS 15 and 26; this Mac runs macOS $(sw_vers -productVersion 2>/dev/null). Nothing was changed"
+step "Checking the driver package"
+[ -f "$PKG" ] || stop "package not found: $PKG"
+# NVIDIA's driver package (the source of the GPU firmware) sits beside the driver package when 1401 put it on the stick
+# or the app downloaded it. The driver's install.sh passes it to package/fw_fetch.sh, which copies it and checks its
+# SHA-256 before reading anything from it; without the file the installer downloads it, and with no internet it stops
+# before changing anything.
+FWRUN_SRC="$(dirname "$PKG")/NVIDIA-Linux-x86_64-620.70.06.run"
+if [ -f "$FWRUN_SRC" ] && [ ! -L "$FWRUN_SRC" ]; then export NULLMOTH_FW_RUN="$FWRUN_SRC"; ok "found NVIDIA's driver package beside the driver package (GPU firmware source)"; else unset NULLMOTH_FW_RUN; fi
+# the app's copy is writable by the user: hash and unpack a root-owned copy, so it cannot be swapped after the check
+PKGDIR=$(mktemp -d /var/tmp/nullmoth-pkg.XXXX) || stop "could not make a folder to check the package in"
+if ! cperr=$(cp "$PKG" "$PKGDIR/" 2>&1); then
+  # nine 1.13-1.15 uploads: the app (and its package) sat on an external drive and macOS's privacy protection for
+  # removable volumes refused the read ("Operation not permitted"); the stop said "checksum does not match, download it
+  # again", which could never help
+  case "$cperr" in *"Operation not permitted"*)
+    stop "macOS did not let the installer read the driver package on $(df "$PKG" 2>/dev/null | awk 'NR==2{print $NF}') (privacy protection for external drives). Move the 1401 app to the Applications folder on this Mac and try again" ;;
+  esac
+  stop "could not copy the package for checking: $cperr"
+fi
+PKG=$PKGDIR/$(basename "$PKG")
+got=$(shasum -a 256 "$PKG" | awk '{print $1}')
+[ "$got" = "$SHA" ] || stop "package checksum $got does not match $SHA - download it again"
+ok "package matches its SHA-256"
+# The driver installs with the package's own install.sh, uninstall.sh and runtime checker: the package is the one
+# whose SHA-256 was just checked against the pin, so they are exactly the driver's own, for this driver version (an app
+# that carried its own copies was tied to one driver version).
+[ -n "$TOOL" ] && [ -f "$TOOL" ] || stop "the boot-picker tool is missing from the app"
+# This must precede EFI discovery/copy, SIP edits and driver staging.
+T=$(mktemp -d /var/tmp/nullmoth.XXXX) || stop "could not create runtime preflight directory"
+tar -xzf "$PKG" -C "$T" || stop "could not unpack the package for runtime compatibility checking"
+RUNTIME_PREFLIGHT="$T/pkgroot/nullmoth-runtime-check.sh"
+[ -x "$RUNTIME_PREFLIGHT" ] || stop "the package has no runtime compatibility checker"
+# 2.6.5 setup logs (5): "runtime payload requires macOS 15.5.0; this system is older" with no word on which macOS
+# this Mac runs, so a report could not tell 15.4 from 14.x. The stop names it.
+/bin/bash "$RUNTIME_PREFLIGHT" "$T/pkgroot" "$(sw_vers -productVersion)" || stop "the userland runtime cannot load on macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion 2>/dev/null)); EFI and driver files were not changed"
+rm -rf "$T"; T=""
+fi
+}
+
+main() {
+
+phase_collect_logs
+
+phase_remove_driver
+
+phase_prepare_check
+
+# "--update prepare" with a package is the one-button Tahoe path: install or update the driver first, then prepare.
+INSTALL_THEN_PREPARE=0; [ "$UPD" = prepare ] && [ -n "$PKG" ] && INSTALL_THEN_PREPARE=1
+phase_check_package
+
+# A Mac Pro (2019) started by Apple's firmware takes its own short path (NVRAM boot-args, no OpenCore) and rejoins at
+# "Installing the driver"; everything in the else branch edits an OpenCore config.
+[ -z "$CFG" ] && [ "$EFI" = auto ] && native_macpro && NATIVE=1
+phase_native
+if [ $DRY = 1 ]; then ok "dry run: the driver would install cleanly (nothing was changed)"; cleanup; echo "RESULT ok"; exit 0; fi
+[ "${CSDROP:-0}" = 0 ] || rm -f "$CSREC"
+
+phase_write_install_record
+phase_arm_recovery
+phase_retire_old_jobs
 if [ $INSTALL_THEN_PREPARE = 1 ]; then do_prepare; else ok "driver installed - restart to load it"; fi
 cleanup; echo "RESULT ok"
+}
+main "$@"

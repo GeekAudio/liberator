@@ -1,4 +1,4 @@
-/* a64_all.c — the interpreter core as one translation unit. The decode groups, the helpers they call on every
+/* a64_all.c — the interpreter core as ONE translation unit. The decode groups, the helpers they call on every
    instruction (a64_awc, a64_shift, a64_cond, ldwrite) and the dispatch loop were separate objects, so none of
    those calls could be inlined; as one unit the compiler sees across them. No code moves and no symbol changes. */
 #include "a64i.c"

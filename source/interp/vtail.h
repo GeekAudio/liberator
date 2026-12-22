@@ -1,10 +1,10 @@
-/* vtail.h — is this native x86-64 function variadic? Read from its own prologue, never from a selector list.
+/* vtail.h — is this NATIVE x86-64 function variadic? Read from its own prologue, never from a selector list.
  * A type encoding never marks a method variadic, and Apple arm64 puts every variadic argument on the stack,
  *    so a native variadic method sent through the bridge got its tail from whatever x86 registers held (revisiond:
  *    -[PQLConnection execute:] faulted in -[PQLStatement translate:hasInjections:arguments:] with x3 = 0).
  *    clang's x86-64 prologue for a function that calls va_start saves xmm0-7 into the register save area, guarded by
  *    the caller's vector count: `test al,al ; je/jz ; movaps|movups|vmovaps [..], xmm0`. Only a variadic function needs
- *    that guard, so its presence is the property. Checked on 12 methods, both directions, 0 wrong.
+ *    that guard, so its presence IS the property. Ruler: vtailprobe.m (12 methods, both directions, 0 wrong).
  * A false positive is harmless by the SysV ABI (a fixed-argument callee ignores extra integer arguments); a false
  *    negative is exactly the old behaviour. Every read is bounded by the mapped region so it can never run off the end.
  * The implementation needs <mach/mach.h>, which objc_bridge.c cannot include (abi_structs_gen.c defines its own
@@ -79,26 +79,26 @@ int a2x_imp_is_variadic(const void *imp) {
     return 0;
 }
 
-/* A native C variadic with no name rule read its tail from junk registers. identityservicesd crash-looped
+/* A NATIVE C VARIADIC WITH NO NAME RULE READ ITS TAIL FROM JUNK REGISTERS. identityservicesd crash-looped
       (exit 139, 30 runs in 25 min): IMInsertNSStringsToXPCDictionary(dict, key, value, ..., NULL) took its pairs
       from rdx..r9 while Apple arm64 had put every one of them on the stack, and objc_retain faulted on the junk. Each
       run first generated a fresh RSA key in the login keychain: 5,972 unlabeled private keys, 12 MB, 2.1 GB written.
-   The fixed count is in the prologue. clang's va_start prologue stores exactly the integer argument registers that
-      are not fixed into the register save area, consecutively (reg k at base + 8k), ending at r9, before the
-      `test al,al` guard a2x_imp_is_variadic already finds. The first register of that run is nfixed. For example,
+    THE FIXED COUNT IS IN THE PROLOGUE. clang's va_start prologue stores exactly the integer argument registers that
+      are NOT fixed into the register save area, consecutively (reg k at base + 8k), ending at r9, before the
+      `test al,al` guard a2x_imp_is_variadic already finds. The first register of that run IS nfixed. Measured:
       IMInsertNSStringsToXPCDictionary saves rdx,rcx,r8,r9 at rbp-256..-232 → 2.
-   Unlike a2x_imp_is_variadic, a wrong answer here is not harmless: it overwrites real register arguments. So the
+    Unlike a2x_imp_is_variadic, a wrong answer here is NOT harmless: it overwrites real register arguments. So the
       run must be exact (consecutive, 8 apart, ending at r9) or the answer is -1, the old behaviour. */
 int a2x_c_vtail_nfixed(const void *fn) {
     if (!a2x_imp_is_variadic(fn)) return -1;
     uint64_t lim = a2x_region_room((uint64_t)(uintptr_t)fn);
     int win = lim < 192 ? (int)lim : 192;
     const unsigned char *b = (const unsigned char *)fn;
-    /* The save area's base is not always rbp. IO80211's IO8Log2 (WiFiAgent: 218 runs, exit 139, a %s
+    /* THE SAVE AREA'S BASE IS NOT ALWAYS rbp. IO80211's IO8Log2 (WiFiAgent: 218 runs, exit 139, a %s
           read from junk in __CFStringAppendFormatCore) does `lea r10,[rbp-208]; mov [r10+16],rdx ...`, libc printf
           does `lea rdi,[rbp-208]; mov [rdi+8],rsi ...`. So every store is recorded with its base register and only
           the stores sharing the r9 store's base form the run. */
-    /* THE 192-BYTE window runs into the next function. A short non-variadic function whose neighbour is
+    /* THE 192-BYTE WINDOW RUNS INTO THE NEXT FUNCTION. A short non-variadic function whose neighbour is
           variadic was read as variadic with the neighbour's count: 41 of 197 hits in the 27 import dump, including
           BOMCopierCopy (3 arguments, "nfixed 2"), whose third argument would be overwritten. Every Apple x86
           function opens with push rbp; mov rbp,rsp, so meeting that sequence again ends this function. */

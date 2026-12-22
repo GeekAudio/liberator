@@ -34,6 +34,11 @@ class CoreUltraDmar(unittest.TestCase):
     def test_core_ultra_laptop_without_a_codename_drops_dmar(self):
         self.assertTrue(drops_dmar(build("Intel", "Intel(R) Core(TM) Ultra 9 275HX")))
 
+    def test_panther_lake_by_codename_alone_drops_dmar_and_is_hybrid(self):
+        # a brand string without "Core(TM) Ultra" must still be caught by the codename (route RPL-S4)
+        self.assertTrue(drops_dmar(build("Intel", "Intel(R) Core(TM) 7 350", "Panther Lake")))
+        self.assertTrue(policy.is_intel_hybrid({"Manufacturer": "Intel", "Processor Name": "x", "Codename": "Panther Lake"}))
+
     def test_older_intel_and_amd_keep_their_acpi(self):
         self.assertEqual(build("Intel", "Intel(R) Core(TM) i7-14700K", "Raptor Lake"), [])
         self.assertEqual(build("AMD", "AMD Ryzen 7 7800X3D 8-Core Processor", "Raphael"), [])

@@ -2,8 +2,11 @@
 """The opt-in AMD/Intel GPU driver (setup --gpu-test): the firmware list and the GPU detection it relies on."""
 import os, pathlib, re, subprocess, sys, tempfile
 import os as _os, pathlib as _pl
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[2] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 # the NVIDIA driver checkout these app/driver contract tests read (NULLMOTH_DRIVER, else the sibling driver/)
-DRV = _pl.Path(_os.environ.get("NULLMOTH_DRIVER") or _pl.Path(__file__).resolve().parents[3] / "driver")
+import sys as _sys; _sys.path[0:0] = [str(_pl.Path(__file__).resolve().parents[2] / "tools" / g) for g in ("build", "check", "corpus")]
+import driver_tree as _dt  # noqa: E402
+DRV = _dt.resolve(__file__)
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MAN = ROOT / "Resources/nullmoth-gpu-firmware.txt"
@@ -28,6 +31,10 @@ arm("the AMD and Intel licences travel with the firmware",
     "LICENSES/LICENSE.amdgpu" in paths and "LICENSES/LICENSE.i915" in paths and "LICENSES/LICENSE.xe" in paths)
 arm("only GPU, NPU and licence files are fetched",
     all(p.startswith(("amdgpu/", "i915/", "xe/", "intel/vpu/", "amdnpu/", "LICENSES/")) and ".." not in p for p in paths))
+# amdgpu/isp_4_1_1.bin (the camera image processor) is under LICENSE.amdisp, which allows redistribution only for products
+# with GFX 11.5.1 and is not in this list; the driver asks for that file as optional, so it is not fetched
+arm("no firmware is fetched whose licence text is missing from the list (the AMD ISP image is left out)",
+    "amdgpu/isp_4_1_1.bin" not in paths)
 arm("the NPU licences travel with the NPU firmware",
     "LICENSES/LICENSE.intel_vpu" in paths and "LICENSES/LICENSE.amdnpu" in paths)
 
@@ -193,19 +200,30 @@ unin = (DRV / "package/uninstall.sh").read_text()
 arm("the NVIDIA installer installs no NPU userland and no AMD/Intel kexts",
     "Library/NullMoth/npu" not in inst and "NMXNPU" not in inst and "NMXAccel" not in inst)
 # 2.7: the NVIDIA package carries the audio driver it installs on macOS 26 (NMXAudio), so its uninstaller removes it too
-arm("the NVIDIA uninstaller removes the NVIDIA driver (and the audio driver it carries) only", 'KEXTS="NVRM NVAccel NVRMFB NVRMAGDC NVPrimarySelector NMXAudio";' in unin
-    and "NMXGPU" not in unin and "/Library/NullMoth/npu" not in unin)
+# the checkout under test decides which uninstaller is right: 2.7 on carries the audio driver, older ones do not. A sibling
+# driver/ checkout on an old branch used to fail this arm for the wrong reason (the uninstaller was correct for its version).
+_ver = re.search(r"^## (\d+)\.(\d+)", (DRV / "CHANGELOG.md").read_text(), re.M)
+_carries_audio = bool(_ver) and (int(_ver.group(1)), int(_ver.group(2))) >= (2, 7)
+# from 2.9 the package also carries the hybrid laptop panel drivers the app can install, and removes them too
+_carries_panel = bool(_ver) and (int(_ver.group(1)), int(_ver.group(2))) >= (2, 9)
+# from 3.3 it also carries NMTrustList, which the uninstaller removes with the rest
+_carries_trust = bool(_ver) and (int(_ver.group(1)), int(_ver.group(2))) >= (3, 3)
+_kexts = ('KEXTS="NVRM NVAccel NVRMFB NVRMAGDC NVPrimarySelector' + (' NMXAudio' if _carries_audio else '')
+          + (' NMIntelFB NMGopFB' if _carries_panel else '') + (' NMTrustList' if _carries_trust else '') + '";')
+arm("the NVIDIA uninstaller removes the NVIDIA driver (and, from 2.7, the audio driver it carries) only",
+    _kexts in unin and "NMXGPU" not in unin and "/Library/NullMoth/npu" not in unin,
+    f"driver {_ver.group(0)[3:] if _ver else '?'}: expects {'with' if _carries_audio else 'without'} NMXAudio")
 arm("turning it off clears the NPU opt-in", "ga del nmxnpu=1" in src)
 # the AMD/Intel driver is its own package: setup takes only its kexts, never the NVIDIA driver's cached accelerators
 arm("setup takes the AMD/Intel kexts from their own package, one by one",
     'for k in NMXGPU NMXAccel NMXNPU; do for m in 15 26;' in src and 'for d in kexts gpu-userland npu;' not in src)
 arm("the app downloads the AMD/Intel package against its own pin, not the NVIDIA one",
-    '"--pkg", path, "--sha", self.gpuPackageSha' in (ROOT / "Sources/main.swift").read_text()
-    and 'gpuPackageSha = GPUPackage.sha256' in (ROOT / "Sources/main.swift").read_text())
+    '"--pkg", path, "--sha", self.gpuPackageSha' in read_swift(ROOT / "Sources/main.swift")
+    and 'gpuPackageSha = GPUPackage.sha256' in read_swift(ROOT / "Sources/main.swift"))
 
 
 # An Intel GPU switched off in OpenCore is not on macOS's PCI list (Lilu terminates it), so the scan finds no GPU: "on"
-# turns it back on and "off" puts back exactly what was removed (2.0.3, Core Ultra laptop, chat photo 10-16).
+# turns it back on and "off" puts back exactly what was removed (2.0.3, Core Ultra laptop, chat photo).
 def seg(start, end):
     a = src.index(start); return src[a:src.index(end, a)]
 decide = seg('  REEN=/Library/NullMoth/gputest-reenabled; IGOFF=""', '  if [ "$GPUTEST" = on ]; then\n    [ -n "$WANT" ]')

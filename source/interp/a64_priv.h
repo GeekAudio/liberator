@@ -9,7 +9,7 @@
 static inline uint64_t sx(uint64_t v, int bits) { return (uint64_t)((int64_t)(v << (64 - bits)) >> (64 - bits)); }
 static inline uint64_t trw(uint64_t v, int sf) { return sf ? v : (uint64_t)(uint32_t)v; }
 
-/* REGISTER 31 is ZR in most fields and SP in A FEW, and which one is per-field, not per-instruction:
+/* REGISTER 31 IS ZR IN MOST FIELDS AND SP IN A FEW, and which one is per-field, not per-instruction:
       `add sp, sp, #16` has SP in both Rd and Rn while `adds xzr, x0, #1` has ZR in Rd. Two accessor pairs,
       and each decode site picks the right one from the Arm ARM's register-name column. */
 static inline uint64_t rz(a64 *s, int r) { return r == 31 ? 0 : s->x[r]; }
@@ -33,11 +33,11 @@ uint64_t a64_extend(uint64_t v, unsigned option, unsigned sh);
 
 /* memory. The arm64 images are mapped at their own addresses in this process, so a load is a load.
    memcpy, not a cast: these addresses are frequently unaligned and a typed store would be UB. */
-/* The size is A run-time value (1u << size), so a bare memcpy was a call through the dyld stub into libsystem
+/* THE SIZE IS A RUN-TIME VALUE (1u << size), so a bare memcpy was a call through the dyld stub into libsystem
       for every guest load and store: 16 such call sites in a64_ldst alone. Each constant-size arm below is a
       single mov. Any other size keeps the memcpy. */
-/* The five memcpy arms above were folded by the optimizer back into one memcpy(d, s, n) call, which
-      showed up as 30 of 264 profile samples in _platform_memmove from mld/mst. Unaligned may_alias typed
+/* B25 · MEASURED (sample, mem kernel): the five memcpy arms above were folded by the optimizer back into
+      ONE memcpy(d, s, n) call — 30 of 264 samples in _platform_memmove from mld/mst. Unaligned may_alias typed
       accesses cannot be merged that way: each arm is one mov. x86 allows unaligned access, and a single mov is
       single-copy atomic for an aligned access, as the arm64 load/store it stands for. */
 typedef uint16_t __attribute__((aligned(1), may_alias)) a64_u16u;
@@ -89,17 +89,17 @@ int a64_simdsh(a64 *s, uint32_t i);    /* Advanced SIMD: shift by immediate, acr
 int a64_simdfp(a64 *s, uint32_t i);    /* Advanced SIMD: the floating-point forms */
 int a64_simdidx(a64 *s, uint32_t i);   /* Advanced SIMD: vector x indexed element */
 
-uint64_t a64_frecpe(uint64_t bits, int n);    /* the 8-bit estimate tables read from hardware, shared with the lifter */
+uint64_t a64_frecpe(uint64_t bits, int n);    /* the measured 8-bit estimates, shared with the lifter */
 uint64_t a64_frsqrte(uint64_t bits, int n);
 
 int a64_crypto(a64 *s, uint32_t i);    /* the AES and SHA3 groups (bits 31:24 = 0x4e / 0xce) */
 int a64_sha(a64 *s, uint32_t i);       /* the SHA-1 and SHA-256 round instructions (0x5e) */
 
-/* ───────── decoded forms: decode once, execute many (the block cache in a64_rt.c / a64_cache.c) ─────────
-   The hottest integer forms are split into a decode (a64_*_spec: fields -> struct a64_dec, 0 = not one of these
-   forms or an invalid encoding of one) and an exec (a64x_*: the semantics, reading only the struct and the state).
-   One source: a64_step reaches these forms only through the same spec + exec pair the cache uses — each group
-      calls its spec first and runs the exec — so the instruction tester's plain a64_step pass certifies the very code the cache runs.
+/* ───────── DECODED FORMS: decode once, execute many (the block cache in a64_rt.c / a64_cache.c) ─────────
+   The hottest integer forms are split into a DECODE (a64_*_spec: fields -> struct a64_dec, 0 = not one of these
+   forms or an invalid encoding of one) and an EXEC (a64x_*: the semantics, reading only the struct and the state).
+    ONE SOURCE: a64_step reaches these forms ONLY through the same spec + exec pair the cache uses — each group
+      calls its spec first and runs the exec — so icert's plain a64_step pass certifies the very code the cache runs.
       The old inline code for these forms is gone from the groups; an encoding the spec rejects falls through to the
       group's own remaining code, which returns A64_UNDEF for it exactly as before.
    The routing is the group's own: a64_spec() (a64i.c) uses the same op0 table as a64_step, and each spec claims
@@ -158,7 +158,7 @@ static inline int a64x_run(int id, a64 *s, const struct a64_dec *d) {
     default:              return A64_UNDEF;
     }
 }
-/* Code-change generation. Every per-thread decode cache compares this at its run's entry and after every return
+/* CODE-CHANGE GENERATION. Every per-thread decode cache compares this at its run's entry and after every return
       from native code; a change starts a new epoch, so no entry decoded before it can match again. Bumped by the
       host when guest code bytes can have changed (an image sealed/loaded, a re-seal whose refreshed bytes differ)
       and by the guest's own IC IVAU / IC IALLU — the arm64 rule for code that writes code. */

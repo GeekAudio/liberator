@@ -14,6 +14,7 @@ import unittest
 import zipfile
 
 from p1401 import engine, policy, validate
+from tests.ocvalidate_run import run_validator
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 OLD_REV = '0a21785'
@@ -36,7 +37,13 @@ class PickerVisible(unittest.TestCase):
             cls.validator = z.read('Utilities/ocvalidate/' + name)
         # the release-2.0 p1401 package, imported under its own name so it does not clash with the one under test
         cls.oldroot = tempfile.mkdtemp(prefix='p1401-old-')
-        tar = subprocess.run(['git', '-C', str(REPO), 'archive', OLD_REV, 'p1401'], capture_output=True, check=True)
+        try:
+            tar = subprocess.run(['git', '-C', str(REPO), 'archive', OLD_REV, 'p1401'], capture_output=True, check=True)
+        except subprocess.CalledProcessError as e:
+            msg = e.stderr.decode(errors='replace')
+            if any(w in msg for w in ('invalid object', 'bad object', 'unknown revision', 'not a valid object', 'not a tree')):
+                raise unittest.SkipTest('commit %s is not in this clone (a clone of this branch alone lacks it)' % OLD_REV)
+            raise
         subprocess.run(['tar', '-x', '-C', cls.oldroot], input=tar.stdout, check=True)
         os.rename(os.path.join(cls.oldroot, 'p1401'), os.path.join(cls.oldroot, 'p1401legacy'))
         sys.path.insert(0, cls.oldroot)
@@ -51,14 +58,12 @@ class PickerVisible(unittest.TestCase):
 
     def _staged(self, directory, **boot):
         config = pathlib.Path(directory) / 'config.plist'
-        executable = pathlib.Path(directory) / 'ocvalidate'
-        executable.write_bytes(self.validator); executable.chmod(0o755)
         cfg = plistlib.loads(self.sample)
         cfg['Misc']['Boot'].update(boot)
         config.write_bytes(plistlib.dumps(cfg))
-        ok = subprocess.run([str(executable), str(config)], capture_output=True, text=True, timeout=30)
+        ok = run_validator(self.validator, str(config), 30)
         self.assertEqual(ok.returncode, 0, 'the crafted config must be valid before policy runs:\n' + ok.stdout)
-        return config, executable
+        return config, None
 
     def test_a_hidden_picker_is_made_able_to_show_the_remove_entry(self):
         with tempfile.TemporaryDirectory() as d:
@@ -70,7 +75,7 @@ class PickerVisible(unittest.TestCase):
             self.assertIs(boot['HideAuxiliary'], False)
             for r in ('show-picker', 'picker-lists-tools', 'show-installer-entry'):
                 self.assertIn(r, rules)
-            after = subprocess.run([str(executable), str(config)], capture_output=True, text=True, timeout=30)
+            after = run_validator(self.validator, str(config), 30)
             self.assertEqual(after.returncode, 0, after.stdout + after.stderr)
             # idempotent: a second pass changes nothing more about the picker
             again = [c["rule"] for c in policy.apply(str(config), result_for(d), engine.Policy())]

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Starts the login window once the window server answers. It is the login window's launch entry.
 
+set -u   # an unset variable is a bug here, not an empty string
 LW=/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow
 LOG=/var/log/nullmoth-ws-gate.log
 GATE_DONE=/var/run/lw-gate.done                       # this gate's per-boot record (/var/run is emptied at boot)
@@ -12,30 +13,34 @@ WSGATE_DONE=/var/run/ws-gate.done                     # ws-gate.sh's per-boot ma
 LW_FIRST_RUN=/var/run/com.apple.loginwindow.didRunThisBoot
 LW_PREFS=/Library/Preferences/com.apple.loginwindow
 JOB=${XPC_SERVICE_NAME:-com.apple.loginwindow}        # launchd sets XPC_SERVICE_NAME to this job's label
-WAIT_TRIES=180                                        # x 2 s = 360 s for WindowServer
+WAIT_TRIES=720                                        # x 0.5 s = 360 s for WindowServer (same bound, finer poll)
 WSREADY=/Library/NullMoth/bringup/wsready             # exit 0 once com.apple.windowserver.active answers a lookup
-SETTLE_SECS=5                                         # let WindowServer finish its display setup first
+SETTLE_SECS=2                                         # let WindowServer finish its display setup first
 
 say() { echo "$(date '+%F %T') lw-gate: $*" >> "$LOG"; }
 start_loginwindow() { exec "$LW" "$@"; }
+# An RX 9000 card's Metal driver serves only a process that carries N48M_ALLOW=1. The card's installer leaves this
+# marker; the login window and everything launchd starts after it then get the variable. The line above stays as it
+# is: the community RDNA4 package looks for it by its exact text.
+if [ -e /Library/NullMoth/rdna4 ]; then export N48M_ALLOW=1; /bin/launchctl setenv N48M_ALLOW 1 2>/dev/null || true; fi
 
 wait_for_windowserver() {
   local i pid=""
   if [ ! -x "$WSREADY" ]; then
     for i in $(seq 1 "$WAIT_TRIES"); do
       if [ -e "$WSGATE_DONE" ] && pgrep -x WindowServer >/dev/null; then
-        echo "WindowServer process up after ~$((i * 2)) s ($WSREADY is missing: not checked that it serves - loginwindow may exit)"; return 0; fi
-      sleep 2
+        echo "WindowServer process up after ~$((i / 2)) s ($WSREADY is missing: not checked that it serves - loginwindow may exit)"; return 0; fi
+      sleep 0.5
     done
-    echo "timed out after $((WAIT_TRIES * 2)) s"; return 1
+    echo "timed out after $((WAIT_TRIES / 2)) s"; return 1
   fi
   for i in $(seq 1 "$WAIT_TRIES"); do
     if [ -e "$WSGATE_DONE" ] && pid=$(pgrep -x WindowServer | head -1) && [ -n "$pid" ]; then
-      if "$WSREADY" 0 >/dev/null 2>&1; then echo "WindowServer $pid serving com.apple.windowserver.active after ~$((i * 2)) s"; return 0; fi
+      if "$WSREADY" 0 >/dev/null 2>&1; then echo "WindowServer $pid serving com.apple.windowserver.active after ~$((i / 2)) s"; return 0; fi
     fi
-    sleep 2
+    sleep 0.5
   done
-  echo "timed out after $((WAIT_TRIES * 2)) s (WindowServer ${pid:-not running}; com.apple.windowserver.active never answered)"
+  echo "timed out after $((WAIT_TRIES / 2)) s (WindowServer ${pid:-not running}; com.apple.windowserver.active never answered)"
   return 1
 }
 
@@ -49,9 +54,9 @@ console_login_since_boot() {
   now=$(date +%s); year=$(date +%Y)
   while IFS= read -r line; do
     set -- $line
-    [ "$2" = console ] && [ $# -ge 6 ] || continue
-    t=$(date -j -f "%Y %a %b %e %H:%M" "$year $3 $4 $5 $6" +%s 2>/dev/null) || continue
-    [ "$t" -gt "$now" ] && t=$(date -j -f "%Y %a %b %e %H:%M" "$((year - 1)) $3 $4 $5 $6" +%s 2>/dev/null)
+    [ "${2:-}" = console ] && [ $# -ge 6 ] || continue
+    t=$(date -j -f "%Y %a %b %e %H:%M" "$year ${3:-} ${4:-} ${5:-} ${6:-}" +%s 2>/dev/null) || continue
+    [ "$t" -gt "$now" ] && t=$(date -j -f "%Y %a %b %e %H:%M" "$((year - 1)) ${3:-} ${4:-} ${5:-} ${6:-}" +%s 2>/dev/null)
     [ -n "$t" ] && [ "$t" -ge $((boot - 60)) ] && { echo yes; return; }
   done <<< "$out"
   echo no

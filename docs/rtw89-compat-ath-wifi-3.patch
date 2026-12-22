@@ -1,0 +1,332 @@
+diff --git a/Daemon/compat/include/lkpi/device.h b/Daemon/compat/include/lkpi/device.h
+index c0b2c7a..b74d68e 100644
+--- a/Daemon/compat/include/lkpi/device.h
++++ b/Daemon/compat/include/lkpi/device.h
+@@ -32,9 +32,15 @@ struct dev_pm_ops {
+ #define SIMPLE_DEV_PM_OPS(name, suspend_fn, resume_fn) const struct dev_pm_ops name = { 0 }
+ #define DEFINE_SIMPLE_DEV_PM_OPS(name, suspend_fn, resume_fn) const struct dev_pm_ops name = { 0 }
+ 
++struct module;
++struct bus_type;
++struct device_type;
++struct kobject { const char *name; };
+ struct device_driver {
+ 	const char *name;
+ 	const struct dev_pm_ops *pm;
++	struct module *owner;
++	const struct bus_type *bus;
+ };
+ 
+ struct lkpi_device_rt;
+@@ -49,6 +55,10 @@ struct device {
+ 	struct lkpi_device_rt *lkpi;
+ 	struct device_node *of_node;   /* always NULL: there is no device tree on this host */
+ 	void *platform_data;
++	struct kobject kobj;
++	const struct bus_type *bus;
++	const struct device_type *type;
++	void (*release)(struct device *dev);
+ };
+ 
+ static inline void *dev_get_drvdata(const struct device *dev) { return dev->driver_data; }
+diff --git a/Daemon/compat/include/lkpi/wifi_kapi.h b/Daemon/compat/include/lkpi/wifi_kapi.h
+index ac18868..2e777d6 100644
+--- a/Daemon/compat/include/lkpi/wifi_kapi.h
++++ b/Daemon/compat/include/lkpi/wifi_kapi.h
+@@ -38,6 +38,7 @@ struct sockaddr;
+ struct sock {
+ 	void *sk_user_data;
+ 	void (*sk_data_ready)(struct sock *sk);
++	void (*sk_error_report)(struct sock *sk);
+ };
+ struct socket { struct sock *sk; };
+ struct kvec { void *iov_base; size_t iov_len; };
+@@ -75,7 +76,7 @@ void disable_irq_nosync(unsigned int irq);
+ void irq_set_status_flags(unsigned int irq, unsigned long set);
+ int irq_set_affinity_and_hint(unsigned int irq, const struct cpumask *m);
+ struct msi_msg { u32 address_lo; u32 address_hi; u32 data; };
+-struct msi_desc { struct msi_msg msg; };
++struct msi_desc { struct msi_msg msg; struct { struct { unsigned int is_64:1; } msi_attrib; } pci; };
+ struct msi_desc *irq_get_msi_desc(unsigned int irq);
+ u32 get_random_u32_inclusive(u32 floor, u32 ceil);
+ 
+@@ -83,11 +84,18 @@ u32 get_random_u32_inclusive(u32 floor, u32 ceil);
+ struct resource { u64 start; u64 end; unsigned long flags; const char *name; };
+ static inline u64 resource_size(const struct resource *r) { return r->end - r->start + 1; }
+ void *ioremap(u64 phys, size_t size);
++void *devm_ioremap(struct device *dev, u64 phys, size_t size);
+ void iounmap(void *addr);
+ struct device_node;
+ int of_address_to_resource(struct device_node *np, int index, struct resource *r);
+ int of_reserved_mem_region_to_resource(const struct device_node *np, unsigned int index, struct resource *r);
+ int of_machine_is_compatible(const char *compat);
++bool of_property_present(const struct device_node *np, const char *propname);
++struct device_node *of_node_get(struct device_node *node);
++struct device_node *of_graph_get_endpoint_by_regs(const struct device_node *parent, int port_reg, int reg);
++struct device_node *of_graph_get_remote_endpoint(const struct device_node *node);
++struct device_node *of_graph_get_port_parent(struct device_node *node);
++int of_reserved_mem_region_to_resource_byname(const struct device_node *np, const char *name, struct resource *r);
+ struct device_node *of_find_node_by_type(struct device_node *from, const char *type);
+ static inline void __free_device_node(struct device_node **p) { (void)p; }
+ struct pci_dev;
+@@ -111,4 +119,103 @@ void *skb_pull_data(struct sk_buff *skb, size_t len);
+ int skb_cow_data(struct sk_buff *skb, int tailbits, struct sk_buff **trailer);
+ u32 skb_get_hash(struct sk_buff *skb);
+ void *pskb_put(struct sk_buff *skb, struct sk_buff *tail, int len);
++
++/* ---- device model: just enough for ONE MHI controller (see docs/mhi-bus-plan.md); declared, not defined ---- */
++#include <lkpi/hwmon.h>   /* struct attribute, attribute_group, device_attribute, ATTRIBUTE_GROUPS */
++#ifndef __percpu
++#define __percpu
++#endif
++typedef unsigned long kernel_ulong_t;
++struct module;
++struct kobj_uevent_env { char *envp[32]; int envp_idx; char buf[2048]; int buflen; };
++enum kobject_action { KOBJ_ADD, KOBJ_REMOVE, KOBJ_CHANGE, KOBJ_MOVE, KOBJ_ONLINE, KOBJ_OFFLINE, KOBJ_BIND, KOBJ_UNBIND };
++struct device_type {
++	const char *name;
++	const struct attribute_group **groups;
++	int (*uevent)(const struct device *dev, struct kobj_uevent_env *env);
++	void (*release)(struct device *dev);
++};
++struct bus_type {
++	const char *name;
++	const char *dev_name;
++	const struct attribute_group **dev_groups;
++	int (*match)(struct device *dev, const struct device_driver *drv);
++	int (*uevent)(const struct device *dev, struct kobj_uevent_env *env);
++	int (*probe)(struct device *dev);
++	void (*remove)(struct device *dev);
++	void (*shutdown)(struct device *dev);
++};
++#define DEVICE_ATTR(_name, _mode, _show, _store) \
++	struct device_attribute dev_attr_##_name = { .attr = { .name = #_name, .mode = (_mode) }, .show = (_show), .store = (_store) }
++#define DEVICE_ATTR_RO(_name) \
++	struct device_attribute dev_attr_##_name = { .attr = { .name = #_name, .mode = 0444 }, .show = _name##_show }
++#define DEVICE_ATTR_WO(_name) \
++	struct device_attribute dev_attr_##_name = { .attr = { .name = #_name, .mode = 0200 }, .store = _name##_store }
++#define DEVICE_ATTR_RW(_name) \
++	struct device_attribute dev_attr_##_name = { .attr = { .name = #_name, .mode = 0644 }, .show = _name##_show, .store = _name##_store }
++int bus_register(const struct bus_type *bus);
++void bus_unregister(const struct bus_type *bus);
++int driver_register(struct device_driver *drv);
++void driver_unregister(struct device_driver *drv);
++void device_initialize(struct device *dev);
++int device_add(struct device *dev);
++void device_del(struct device *dev);
++int dev_set_name(struct device *dev, const char *fmt, ...);
++int device_init_wakeup(struct device *dev, bool enable);
++int device_for_each_child(struct device *dev, void *data, int (*fn)(struct device *child, void *data));
++int sysfs_create_file(struct kobject *kobj, const struct attribute *attr);
++void sysfs_remove_file(struct kobject *kobj, const struct attribute *attr);
++int sysfs_emit_at(char *buf, int at, const char *fmt, ...);
++int kobject_uevent_env(struct kobject *kobj, enum kobject_action action, char *envp[]);
++int add_uevent_var(struct kobj_uevent_env *env, const char *fmt, ...);
++struct ida { unsigned int next; };
++#define DEFINE_IDA(_name) struct ida _name = { 0 }
++int ida_alloc(struct ida *ida, gfp_t gfp);
++void ida_free(struct ida *ida, unsigned int id);
++#define SET_SYSTEM_SLEEP_PM_OPS(suspend_fn, resume_fn) \
++	.suspend = (suspend_fn), .resume = (resume_fn), .freeze = (suspend_fn), .thaw = (resume_fn), .poweroff = (suspend_fn), .restore = (resume_fn),
++#define SET_LATE_SYSTEM_SLEEP_PM_OPS(suspend_fn, resume_fn)   /* the late/early callback slots are not carried by dev_pm_ops here */
++/* init levels: a static pointer to the function, so the daemon can call the table in order */
++#define postcore_initcall(fn) static int (*const lkpi_postcore_##fn)(void) __attribute__((used)) = (fn)
++#define MHI_NAME_SIZE 32
++#define MHI_DEVICE_MODALIAS_FMT "mhi:%s"
++struct mhi_device_id { const char chan[MHI_NAME_SIZE]; kernel_ulong_t driver_data; };
++struct platform_device;
++struct platform_driver {
++	int (*probe)(struct platform_device *pdev);
++	void (*remove)(struct platform_device *pdev);
++	void (*shutdown)(struct platform_device *pdev);
++	struct device_driver driver;
++};
++int platform_driver_register(struct platform_driver *drv);
++void platform_driver_unregister(struct platform_driver *drv);
++
++/* ---- per-CPU, interrupts, PCI domain, napi, lists, work ---- */
++void *__alloc_percpu(size_t size, size_t align);
++void free_percpu(void *ptr);
++bool irq_can_set_affinity(unsigned int irq);
++struct pci_bus;
++int pci_domain_nr(struct pci_bus *bus);
++struct net_device;
++void netif_threaded_enable(struct net_device *dev);
++struct list_head;
++void list_cut_before(struct list_head *list, struct list_head *head, struct list_head *entry);
++#define from_work(var, callback_work, work_name) container_of(callback_work, typeof(*(var)), work_name)
++
++/* ---- mac80211 / cfg80211 helpers newer than the compat layer ---- */
++struct ieee80211_hw;
++struct ieee80211_hdr;
++struct wiphy;
++struct cfg80211_chan_def;
++struct element;
++struct ieee80211_he_cap_elem;
++struct ieee80211_eht_cap_elem_fixed;
++int ieee80211_queue_stopped(struct ieee80211_hw *hw, int queue);
++void michael_mic(const u8 *key, struct ieee80211_hdr *hdr, u8 *data, size_t data_len, u8 *mic);
++const struct element *cfg80211_find_ext_elem(u8 ext_eid, const u8 *ies, int len);
++void cfg80211_incumbent_signal_notify(struct wiphy *wiphy, const struct cfg80211_chan_def *chandef, u32 signal_interference_bitmap, gfp_t gfp);
++u8 ieee80211_eht_mcs_nss_size(const struct ieee80211_he_cap_elem *he_cap, const struct ieee80211_eht_cap_elem_fixed *eht_cap, bool from_ap);
++u32 ieee80211_emlsr_pad_delay_in_us(u16 eml_cap);
++u32 ieee80211_emlsr_trans_delay_in_us(u16 eml_cap);
++u32 ieee80211_eml_trans_timeout_in_us(u16 eml_cap);
+ #endif
+diff --git a/Daemon/compat/vendor/linux/ieee80211.h b/Daemon/compat/vendor/linux/ieee80211.h
+index 3881977..42ce6f2 100644
+--- a/Daemon/compat/vendor/linux/ieee80211.h
++++ b/Daemon/compat/vendor/linux/ieee80211.h
+@@ -844,6 +844,8 @@ enum ieee80211_ap_reg_power {
+  * United States (2)
+  */
+ #define	IEEE80211_TPE_MAX_IE_NUM		8
++#define	IEEE80211_TPE_EIRP_ENTRIES_320MHZ	5
++#define	IEEE80211_TPE_PSD_ENTRIES_320MHZ	16
+ 
+ /* 802.11ax-2021, 9.4.2.161 Transmit Power Envelope element */
+ struct ieee80211_tx_pwr_env {
+diff --git a/Daemon/compat/vendor/net/cfg80211.h b/Daemon/compat/vendor/net/cfg80211.h
+index 5553683..0f7f922 100644
+--- a/Daemon/compat/vendor/net/cfg80211.h
++++ b/Daemon/compat/vendor/net/cfg80211.h
+@@ -642,6 +642,19 @@ struct station_del_parameters {
+ 	uint32_t				reason_code;	/* elsewhere uint16_t? */
+ };
+ 
++/* per-link station statistics (the members the Qualcomm drivers fill) */
++struct link_station_info {
++	uint64_t					filled;		/* enum nl80211_sta_info */
++	uint64_t					rx_duration;
++	uint64_t					tx_duration;
++	struct rate_info			txrate;
++	struct rate_info			rxrate;
++	int8_t					signal;
++	int8_t					signal_avg;
++	uint32_t				tx_retries;
++	uint32_t				tx_failed;
++};
++
+ struct station_info {
+ 	uint64_t				filled;		/* enum nl80211_sta_info */
+ 	uint32_t				connected_time;
+@@ -775,6 +788,7 @@ struct linuxkpi_ieee80211_regdomain {
+ #define	IEEE80211_EHT_PHY_CAP3_SOUNDING_DIM_320MHZ_MASK		0x08
+ 
+ #define	IEEE80211_EHT_PHY_CAP4_EHT_MU_PPDU_4_EHT_LTF_08_GI	0x01
++#define	IEEE80211_EHT_PHY_CAP4_PSR_SR_SUPP			0x02
+ #define	IEEE80211_EHT_PHY_CAP4_PART_BW_DL_MU_MIMO		0x02
+ #define	IEEE80211_EHT_PHY_CAP4_POWER_BOOST_FACT_SUPP		0x03
+ #define	IEEE80211_EHT_PHY_CAP4_MAX_NC_MASK			0x04
+@@ -792,6 +806,8 @@ struct linuxkpi_ieee80211_regdomain {
+ #define	IEEE80211_EHT_PHY_CAP5_SUPP_EXTRA_EHT_LTF		0x0b
+ 
+ #define	IEEE80211_EHT_PHY_CAP6_EHT_DUP_6GHZ_SUPP		0x01
++#define	IEEE80211_EHT_PHY_CAP6_MCS15_SUPP_320MHZ		0x40
++#define	IEEE80211_EHT_OPER_MCS15_DISABLE			0x40
+ #define	IEEE80211_EHT_PHY_CAP6_MCS15_SUPP_MASK			0x02
+ #define	IEEE80211_EHT_PHY_CAP6_MAX_NUM_SUPP_EHT_LTF_MASK	0x03
+ 
+@@ -1251,6 +1267,7 @@ struct wiphy {
+     lockdep_assert_held(&(wiphy)->mtx)
+ 
+ struct wireless_dev {
++	bool					use_4addr;
+ 		/* XXX TODO, like ic? */
+ 	struct wiphy				*wiphy;
+ 	enum nl80211_iftype			iftype;
+diff --git a/Daemon/compat/vendor/net/mac80211.h b/Daemon/compat/vendor/net/mac80211.h
+index 23b4b78..aad2e1b 100644
+--- a/Daemon/compat/vendor/net/mac80211.h
++++ b/Daemon/compat/vendor/net/mac80211.h
+@@ -281,6 +281,8 @@ struct ieee80211_parsed_tpe {
+ };
+ 
+ struct ieee80211_bss_conf {
++	bool					eht_80mhz_full_bw_ul_mumimo;
++	bool					eht_disable_mcs15;
+ 	struct ieee80211_bss_conf		*tx_bss_conf;
+ 	uint8_t					pwr_reduction;
+ 	/* TODO FIXME */
+@@ -470,6 +472,7 @@ enum ieee80211_hw_flags {
+ 	IEEE80211_HW_SUPPORTS_RC_TABLE,
+ 	IEEE80211_HW_DETECTS_COLOR_COLLISION,
+ 	IEEE80211_HW_DISALLOW_PUNCTURING,
++	IEEE80211_HW_MLO_MCAST_MULTI_LINK_TX,
+ 	IEEE80211_HW_DISALLOW_PUNCTURING_5GHZ,
+ 	IEEE80211_HW_TX_STATUS_NO_AMPDU_LEN,
+ 	IEEE80211_HW_HANDLES_QUIET_CSA,
+@@ -791,6 +794,7 @@ struct ieee80211_nan_sched_cfg {
+ };
+ 
+ struct ieee80211_sta {
++	uint16_t					eml_cap;
+ 	/* TODO FIXME */
+ 	struct ieee80211_sta __rcu		*nmi;			/* NDI stations: the peer's NMI station */
+ 	struct ieee80211_nan_peer_sched		*nan_sched;		/* NMI stations: the peer's NAN schedule */
+@@ -889,6 +893,7 @@ enum ieee80211_offload_flags {
+ 	IEEE80211_OFFLOAD_ENCAP_4ADDR,
+ 	IEEE80211_OFFLOAD_ENCAP_ENABLED,
+ 	IEEE80211_OFFLOAD_DECAP_ENABLED,
++	IEEE80211_OFFLOAD_ENCAP_MCAST,
+ };
+ 
+ struct ieee80211_vif {
+@@ -1055,6 +1060,7 @@ struct ieee80211_ops {
+ 	int  (*sta_remove)(struct ieee80211_hw *, struct ieee80211_vif *, struct ieee80211_sta *);
+ 	int  (*sta_set_txpwr)(struct ieee80211_hw *, struct ieee80211_vif *, struct ieee80211_sta *);
+ 	void (*sta_statistics)(struct ieee80211_hw *, struct ieee80211_vif *, struct ieee80211_sta *, struct station_info *);
++	void (*link_sta_statistics)(struct ieee80211_hw *, struct ieee80211_vif *, struct ieee80211_link_sta *, struct link_station_info *);
+ 	void (*sta_pre_rcu_remove)(struct ieee80211_hw *, struct ieee80211_vif *, struct ieee80211_sta *);
+ 	int  (*sta_state)(struct ieee80211_hw *, struct ieee80211_vif *, struct ieee80211_sta *, enum ieee80211_sta_state, enum ieee80211_sta_state);
+ 	void (*sta_notify)(struct ieee80211_hw *, struct ieee80211_vif *, enum sta_notify_cmd, struct ieee80211_sta *);
+@@ -2458,7 +2464,7 @@ ieee80211_color_change_finish(struct ieee80211_vif *vif, uint8_t link_id)
+ 
+ static __inline struct sk_buff *
+ ieee80211_get_fils_discovery_tmpl(struct ieee80211_hw *hw,
+-    struct ieee80211_vif *vif)
++    struct ieee80211_vif *vif, unsigned int link_id)
+ {
+ 	TODO();
+ 	return (NULL);
+@@ -2466,7 +2472,7 @@ ieee80211_get_fils_discovery_tmpl(struct ieee80211_hw *hw,
+ 
+ static __inline struct sk_buff *
+ ieee80211_get_unsol_bcast_probe_resp_tmpl(struct ieee80211_hw *hw,
+-    struct ieee80211_vif *vif)
++    struct ieee80211_vif *vif, unsigned int link_id)
+ {
+ 	TODO();
+ 	return (NULL);
+diff --git a/Daemon/compat/vendor/net80211/ieee80211_radiotap.h b/Daemon/compat/vendor/net80211/ieee80211_radiotap.h
+index 578f9a6..72c9090 100644
+--- a/Daemon/compat/vendor/net80211/ieee80211_radiotap.h
++++ b/Daemon/compat/vendor/net80211/ieee80211_radiotap.h
+@@ -685,4 +685,27 @@ struct ieee80211_radiotap_eht {
+ #define	IEEE80211_RADIOTAP_EHT_USER_INFO_NSS_O			0x0f000000
+ #define	IEEE80211_RADIOTAP_EHT_USER_INFO_BEAMFORMING_O		0x20000000
+ 
++/* EHT radiotap fields the monitor path fills (radiotap.org "EHT"); the enums are the value types the drivers declare locals with */
++#define	IEEE80211_RADIOTAP_EHT_KNOWN_DISREGARD_O		0x00000100
++#define	IEEE80211_RADIOTAP_EHT_KNOWN_DISREGARD_S		0x00000200
++#define	IEEE80211_RADIOTAP_EHT_KNOWN_CRC1			0x00002000
++#define	IEEE80211_RADIOTAP_EHT_KNOWN_TAIL1			0x00004000
++#define	IEEE80211_RADIOTAP_EHT_KNOWN_CRC2_O			0x00008000
++#define	IEEE80211_RADIOTAP_EHT_KNOWN_TAIL2_O			0x00010000
++#define	IEEE80211_RADIOTAP_EHT_KNOWN_ENCODING_BLOCK_CRC_M	0x00100000
++#define	IEEE80211_RADIOTAP_EHT_KNOWN_ENCODING_BLOCK_TAIL_M	0x00200000
++#define	IEEE80211_RADIOTAP_EHT_KNOWN_RU_MRU_SIZE_OM		0x00400000
++#define	IEEE80211_RADIOTAP_EHT_KNOWN_RU_MRU_INDEX_OM		0x00800000
++#define	IEEE80211_RADIOTAP_EHT_DATA0_DISREGARD_S		0x000c0000
++#define	IEEE80211_RADIOTAP_EHT_DATA0_DISREGARD_O		0x003c0000
++#define	IEEE80211_RADIOTAP_EHT_DATA0_CRC1_O			0x03c00000
++#define	IEEE80211_RADIOTAP_EHT_DATA0_TAIL1_O			0xfc000000
++#define	IEEE80211_RADIOTAP_EHT_DATA1_RU_SIZE			0x0000001f
++#define	IEEE80211_RADIOTAP_EHT_DATA1_RU_INDEX			0x00001fe0
++#define	IEEE80211_RADIOTAP_EHT_USER_INFO_SPATIAL_CONFIG_KNOWN_M	0x00000040
++#define	IEEE80211_RADIOTAP_EHT_USER_INFO_SPATIAL_CONFIG_M	0x3f000000
++enum ieee80211_radiotap_eht_data { IEEE80211_RADIOTAP_EHT_DATA_ANY = 0 };
++enum ieee80211_radiotap_eht_usig_mu { IEEE80211_RADIOTAP_EHT_USIG_MU_ANY = 0 };
++enum ieee80211_radiotap_eht_usig_tb { IEEE80211_RADIOTAP_EHT_USIG_TB_ANY = 0 };
++
+ #endif /* !_NET80211_IEEE80211_RADIOTAP_H_ */

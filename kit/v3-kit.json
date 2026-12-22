@@ -11,7 +11,6 @@
   "-vsmcbeta",
   "-no_compat_check",
   "a2x_conlive=1",
-  "a2xbusydump=2",
   "pci_log=0x201",
   "pci_log_mode=0x2",
   "gfxrst=4",
@@ -19,7 +18,10 @@
   "nmxintel=3",
   "nmxamd=3",
   "a2x_pcibus=0x10010fe",
-  "a2x_nondrv=1"
+  "a2x_nondrv=1",
+  "a2xbootarm=1",
+  "debug=0x100100",
+  "arcxefb=1"
  ],
  "caps": [
   {
@@ -159,6 +161,10 @@
    "plist_path": "Contents/Info.plist"
   }
  ],
+ "gfx_27": [
+  "WhateverGreen.kext",
+  "WhateverXe.kext"
+ ],
  "gpu_ids": [
   "2D05"
  ],
@@ -241,6 +247,14 @@
    "when": "always"
   },
   {
+   "executable": "Contents/MacOS/a2x_cpupm",
+   "max_kernel": "",
+   "min_kernel": "27.0.0",
+   "name": "A2XCPUPM.kext",
+   "position": "end",
+   "when": "always"
+  },
+  {
    "executable": "",
    "max_kernel": "",
    "min_kernel": "27.0.0",
@@ -269,6 +283,14 @@
    "position": "end",
    "section": "Bluetooth",
    "when": "ids"
+  },
+  {
+   "executable": "Contents/MacOS/Navi48Bringup",
+   "max_kernel": "",
+   "min_kernel": "27.0.0",
+   "name": "Navi48Bringup27.kext",
+   "position": "end",
+   "when": "always"
   }
  ],
  "kit": "nullmoth-v3-macos27",
@@ -287,15 +309,30 @@
   "RealtekRTL8111.kext",
   "AtherosE2200Ethernet.kext"
  ],
- "gfx_27": [
-  "WhateverGreen.kext",
-  "WhateverXe.kext",
-  "NootedRed.kext"
- ],
  "laydown": {
   "dir": "laydown",
   "installer": "lay-down-27.sh"
  },
+ "may_27": [
+  "VoodooPS2Controller.kext",
+  "VoodooI2C.kext",
+  "VoodooI2CHID.kext",
+  "VoodooI2CELAN.kext",
+  "VoodooI2CSynaptics.kext",
+  "VoodooI2CFTE.kext",
+  "VoodooI2CAtmelMXT.kext",
+  "NVMeFix.kext",
+  "AppleALC.kext",
+  "AppleALCU.kext",
+  "itlwm.kext",
+  "IntelBluetoothFirmware.kext",
+  "IntelBTPatcher.kext",
+  "BlueToolFixup.kext",
+  "BrcmPatchRAM2.kext",
+  "BrcmPatchRAM3.kext",
+  "BrcmFirmwareData.kext",
+  "AMDRyzenCPUPowerManagement.kext"
+ ],
  "only": {
   "macpro6": [
    "a2x_pcibus=0x10010fe",
@@ -309,6 +346,12 @@
   "test": [
    "nmxintel=3",
    "nmxamd=3"
+  ],
+  "rdna4": [
+   "Navi48Bringup27.kext"
+  ],
+  "arcxe": [
+   "arcxefb=1"
   ]
  },
  "patches_27": [
@@ -328,6 +371,24 @@
   "0cf5df3cf5ea8a69afcd1f628533473040f273988922c93d769ca07d91cba581"
  ],
  "patches_27_kernel_sha256": "3c9317518535791503970fbec322b9bba70e91f3a233536205ccd77b047ffc83",
+ "patches_27_left": [
+  {
+   "mark": "391758fa5ac9c4352aa99cae5a2cd4a9706bfcc204dcc06523dff87035790812",
+   "why": "macOS 26: the patch names its symbol as '_cpuid_set_info ', with a space that is in the config itself; OpenCore looks a symbol up by exactly that name, so this patch never applied on macOS 26 either"
+  },
+  {
+   "mark": "8fc72294d3c15b367c8e453002953f31229ef948be9c7d6c6ca57ee235e61dab",
+   "why": "it would change ['_do_stackshot', '_kperf_lazy_wait_sample'] on macOS 27 and ['_kperf_lazy_wait_sample', '_vmx_hv_support'] on macOS 26"
+  },
+  {
+   "mark": "bea9d93b92cbe39692ec927e11bae6316322810ace3f20ee4a57ddb099ceb199",
+   "why": "the same patch for an earlier macOS; its range does not reach macOS 27"
+  },
+  {
+   "mark": "323a0f4556ee04184289ba615e9013c538779343790c578cc5874197af6645e8",
+   "why": "the same patch for an earlier macOS; its range does not reach macOS 27"
+  }
+ ],
  "patches_27_own": [
   {
    "for": "8fc72294d3c15b367c8e453002953f31229ef948be9c7d6c6ca57ee235e61dab",
@@ -376,5 +437,13 @@
  "system": {
   "dir": "system",
   "installer": "install-system.sh"
+ },
+ "driver_rdna4": {
+  "dir": "driver_rdna4",
+  "installer": "install-rdna4.sh"
+ },
+ "driver_arcxe": {
+  "dir": "driver_arcxe",
+  "installer": "install-arcxe.sh"
  }
 }

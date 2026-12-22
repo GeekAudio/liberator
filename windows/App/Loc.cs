@@ -36,6 +36,10 @@ namespace A1401
             { "Something went wrong? Scan for logs and send them", "出问题了？扫描日志并发送" },
             { "Update the NVIDIA driver (newest release, here and on your 1401 stick)", "更新 NVIDIA 驱动（最新版本，同时更新此处和你的 1401 启动盘）" },
             { "Built your own EFI? Check it (and fix it) with the same rules 1401 uses", "自己搭过 EFI？用 1401 相同的规则检查（并修复）" },
+            { "Make the macOS {0} installer stick with this EFI instead of one 1401 builds?", "用这个 EFI 制作 macOS {0} 安装 U 盘，而不是使用 1401 生成的 EFI？" },
+            { "Could not copy your EFI ({0}). Nothing was changed.", "无法复制你的 EFI（{0}）。没有做任何更改。" },
+            { "macOS {0} with your own EFI from {1}, checked by 1401.", "macOS {0}，使用你自己的 EFI（来自 {1}），已由 1401 检查。" },
+            { "Your EFI could not be made into macOS 27 startup files:\r\n\r\n", "无法把你的 EFI 转换为 macOS 27 启动文件：\r\n\r\n" },
             { "Review firmware prerequisites", "查看固件前置条件" },
 
             // --- introduction ---
@@ -62,6 +66,9 @@ namespace A1401
               "在下面选择 macOS 15 Sequoia 或 macOS 26 Tahoe。1401 为该版本构建启动文件（OpenCore EFI），然后用 OpenCore 自带的校验器检查。需要下载 OpenCore 和驱动。" },
             { "macOS 15 Sequoia", "macOS 15 Sequoia" },
             { "macOS 26 Tahoe", "macOS 26 Tahoe" },
+            { "Experimental: ", "实验性：" },
+            { "Apple's full installer is available here for macOS 15 and 26 only. Turn the option off to write an experimental older release.",
+              "此处仅为 macOS 15 和 26 提供 Apple 完整安装器。要写入实验性的旧版本，请关闭该选项。" },
             { "Include experimental drivers (Wi-Fi, AMD RDNA 4 graphics, USB and power fixes)",
               "包含实验性驱动程序（Wi-Fi、AMD RDNA 4 显卡、USB 与电源修复）" },
             { "Also set up ARM apps (opt-in): after macOS starts, 1401 offers to finish setting up ARM app support with one click, if this Mac's processor can run it.",
@@ -165,6 +172,14 @@ namespace A1401
               "Nothing else on this PC is sent.\r\n\r\nClick OK to send it now, or Cancel to keep it only on this PC.",
               "{0}失败。\r\n\r\n1401 正在把这份日志发送到 nullmothsystems.com，以便定位并修复该问题。" +
               "日志包含本次扫描的硬件清单、有限的设备/CPU 观测结果，以及检测或构建过程的输出。Windows 的能力并不代表 macOS 一定支持。你的 Windows 用户名和计算机名会先被移除。" +
+              "本机的其他任何内容都不会被发送。\r\n\r\n点\"确定\"立即发送，或点\"取消\"只保留在本机。" },
+            { "The {0} failed.\r\n\r\n1401 is sending this log to nullmothsystems.com so the bug can be found and fixed. " +
+              "It holds this scan's hardware list, bounded device/CPU observations and what the check or build printed, and this PC's ACPI firmware tables " +
+              "(the DSDT and SSDTs, which describe how the board connects its devices; licence-key and logo tables are left out). Windows capabilities do not establish macOS support. Your Windows user name and PC name are removed first. " +
+              "Nothing else on this PC is sent.\r\n\r\nClick OK to send it now, or Cancel to keep it only on this PC.",
+              "{0}失败。\r\n\r\n1401 正在把这份日志发送到 nullmothsystems.com，以便定位并修复该问题。" +
+              "日志包含本次扫描的硬件清单、有限的设备/CPU 观测结果、检测或构建过程的输出，以及本机的 ACPI 固件表" +
+              "（DSDT 和 SSDT，描述主板如何连接各个设备；许可证密钥表和徽标表不会包含在内）。Windows 的能力并不代表 macOS 一定支持。你的 Windows 用户名和计算机名会先被移除。" +
               "本机的其他任何内容都不会被发送。\r\n\r\n点\"确定\"立即发送，或点\"取消\"只保留在本机。" },
             { "1401 - sending the log", "1401 - 正在发送日志" },
             { "The log was not sent. It stays in ", "日志未发送，仍保留在 " },

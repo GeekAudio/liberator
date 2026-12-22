@@ -1,0 +1,13 @@
+AMD strix1 caps=59 mods_ok=335 fail=0 skip=0
+AMD navi33 caps=59 mods_ok=335 fail=0 skip=0
+AMD gfx1201 caps=59 mods_ok=335 fail=0 skip=0
+AMD renoir caps=59 mods_ok=334 fail=0 skip=0
+AMD polaris12 caps=59 mods_ok=280 fail=0 skip=0
+INTL skl caps=59 mods_ok=334 fail=0 skip=0
+INTL tgl caps=59 mods_ok=334 fail=0 skip=0
+INTL adl caps=59 mods_ok=334 fail=0 skip=0
+INTL mtl caps=59 mods_ok=334 fail=0 skip=0
+INTL arl caps=59 mods_ok=334 fail=0 skip=0
+INTL lnl caps=59 mods_ok=335 fail=0 skip=0
+INTL bmg caps=59 mods_ok=335 fail=0 skip=0
+finished

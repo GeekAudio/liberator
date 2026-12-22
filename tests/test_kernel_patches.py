@@ -1,6 +1,9 @@
 import copy
 import sys
 import unittest
+
+from p1401 import kernel_patches
+import unittest.mock
 from unittest.mock import Mock
 from p1401 import engine
 from p1401.downloads import DownloadError
@@ -54,10 +57,13 @@ class RequiredKernelPatches(unittest.TestCase):
         for kext in selected:
             kext.checked = kext.name == 'CpuTopologyRebuild'
         self.gatherer.hyper_threading_patches_url = 'https://github.com/b00t0x/CpuTopologyRebuild/raw/refs/heads/master/patches_ht.plist'
+        # the list is read from its pinned commit (kernel_patches.HT_PINNED_URL); a failed download stops the build
+        self.gatherer.fetcher._make_request.return_value = None
         self.gatherer.fetcher.fetch_and_parse_content.side_effect = DownloadError('network')
         with self.assertRaises(DownloadError):
             prodigy.load_kernel_patch('HM770', 'Intel', 'Raptor Lake-HX', '24', 'NVIDIA', {}, '24.0.0', selected, True)
-        self.gatherer.fetcher.fetch_and_parse_content.assert_called_once_with(self.gatherer.hyper_threading_patches_url, 'plist')
+        self.gatherer.fetcher._make_request.assert_called_once_with(kernel_patches.HT_PINNED_URL, timeout=30)
+        self.gatherer.fetcher.fetch_and_parse_content.assert_not_called()
         self.gatherer.utils.request_input.assert_not_called()
 
 

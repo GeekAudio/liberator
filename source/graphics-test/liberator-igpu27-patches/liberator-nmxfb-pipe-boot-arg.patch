@@ -1,0 +1,22 @@
+--- a/mac/Resources/nullmoth-golden-gate.sh
++++ b/mac/Resources/nullmoth-golden-gate.sh
+@@ -78,7 +78,7 @@
+ NV=7C436110-AB2A-4BBB-A880-FE41995C9F82
+ # All a kit's manifest may set in config.plist, and all it may add to boot-args (p1401/v3_macos27.py has the same lists).
+ SET_ALLOWED="Misc/Security/SecureBootModel PlatformInfo/Generic/SystemProductName"
+-BOOT_ARGS_ALLOWED="-v -lilubetaall -vsmcbeta -no_compat_check a2x_conlive=1 a2xbusydump=2 pci_log=0x201 pci_log_mode=0x2 gfxrst=4 nvrmholdcap=180 nmxintel=3 nmxamd=3"
++BOOT_ARGS_ALLOWED="-v -lilubetaall -vsmcbeta -no_compat_check a2x_conlive=1 a2xbusydump=2 pci_log=0x201 pci_log_mode=0x2 gfxrst=4 nvrmholdcap=180 nmxintel=3 nmxamd=3 nmxfb_pipe=1"
+ # The model each NVIDIA generation presents as on macOS 27 (p1401/v3_macos27.py IDENTITY); generations without a
+ # model keep what the kit sets.
+ MODEL_RTX50=Mac17,15
+--- a/p1401/v3_macos27.py
++++ b/p1401/v3_macos27.py
+@@ -88,7 +88,7 @@
+ SETTABLE = ("Misc/Security/SecureBootModel", "PlatformInfo/Generic/SystemProductName")
+ BOOT_ARGS_ALLOWED = ("-v", "-lilubetaall", "-vsmcbeta", "-no_compat_check",
+                      "a2x_conlive=1", "a2xbusydump=2", "pci_log=0x201", "pci_log_mode=0x2", "gfxrst=4", "nvrmholdcap=180",
+-                     "nmxintel=3", "nmxamd=3")
++                     "nmxintel=3", "nmxamd=3", "nmxfb_pipe=1")
+ 
+ _KERNEL = re.compile(r"\d{1,2}\.\d{1,2}\.\d{1,2}\Z")
+ _KEXT = re.compile(r"[A-Za-z0-9_.+-]{1,96}\.kext\Z")

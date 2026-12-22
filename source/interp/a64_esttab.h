@@ -1,8 +1,8 @@
 // a64_esttab.h — the FRECPE / FRSQRTE estimate tables.
 //
-// Read from arm64 hardware, not written from the pseudocode: the lifter's own copies
-//    (arm2x86.py RECIP_TAB / RSQRT_TAB) were compared with the hardware instruction over 220,224
-//    inputs with 0 mismatches, while a version written from the pseudocode was wrong in
+// MEASURED OFF THIS MACHINE'S SILICON, not written from the pseudocode: the lifter's own copies
+//    (arm2x86.py RECIP_TAB / RSQRT_TAB) were diffed against the hardware instruction over 220,224
+//    inputs with 0 mismatches, and the recalled-from-memory rsqrt pseudocode had been wrong in
 //    130 of 256 entries. Generated from those same lists so the interpreter and the translated code
 //    cannot drift apart; regenerate both from one source if either ever changes.
 #pragma once

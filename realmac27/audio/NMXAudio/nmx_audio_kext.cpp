@@ -633,19 +633,58 @@ static bool enabled()
     return version_major >= 25;        /* Darwin 25 = macOS 26, the first macOS without AppleHDA */
 }
 
+/*
+ * A controller in DSP mode presents PCI class 0x0401 instead of 0x0403 (the second personality in Info.plist, Intel
+ * only). Such a device is accepted only when its HD Audio register block answers like one: GCAP is not all ones and
+ * the version registers read 1.0. Anything else is left alone and the reason is logged.
+ */
+static bool hda_registers_sane(IOPCIDevice *pci)
+{
+    bool was = pci->setMemoryEnable(true);          /* returns the previous state */
+    IOMemoryMap *map = pci->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0);
+    bool ok = false;
+    if (map != nullptr) {
+        volatile uint8_t *r = (volatile uint8_t *)map->getVirtualAddress();
+        if (r != nullptr && map->getLength() >= 8) {
+            uint16_t gcap = (uint16_t)(r[0] | (r[1] << 8));
+            uint8_t vmin = r[2], vmaj = r[3];
+            ok = gcap != 0xFFFF && gcap != 0 && vmaj == 1 && vmin == 0;
+            if (!ok)
+                IOLog("NMXAudio: %04x:%04x is not an HD Audio register block (GCAP %04x VMAJ %u VMIN %u); left alone\n",
+                      pci->configRead16(kIOPCIConfigVendorID), pci->configRead16(kIOPCIConfigDeviceID), gcap, vmaj, vmin);
+        } else {
+            IOLog("NMXAudio: BAR0 of %04x:%04x is too small to be an HD Audio controller; left alone\n",
+                  pci->configRead16(kIOPCIConfigVendorID), pci->configRead16(kIOPCIConfigDeviceID));
+        }
+        map->release();
+    } else {
+        IOLog("NMXAudio: BAR0 of %04x:%04x could not be mapped; left alone\n",
+              pci->configRead16(kIOPCIConfigVendorID), pci->configRead16(kIOPCIConfigDeviceID));
+    }
+    if (!was)
+        pci->setMemoryEnable(false);
+    return ok;
+}
+
 IOService *NMXAudio::probe(IOService *provider, SInt32 *score)
 {
     auto *pci = OSDynamicCast(IOPCIDevice, provider);
     if (pci == nullptr || !enabled())
         return nullptr;
 
-    // Apple's HDA controller gets first refusal on onboard audio. Preserve
-    // the configured priority for NVIDIA display audio.
+    // Prefer a working AppleHDA stack on macOS 26 and later. On macOS 15,
+    // nmxaudio=1 is the explicit fallback for a failing AppleHDA controller.
+    // Preserve the configured priority for NVIDIA display audio.
     constexpr UInt16 nvidiaVendor = 0x10de;
     constexpr SInt32 fallbackScore = -1000;
-    if (score != nullptr && pci->configRead16(kIOPCIConfigVendorID) != nvidiaVendor)
+    if (version_major >= 25 && score != nullptr && pci->configRead16(kIOPCIConfigVendorID) != nvidiaVendor)
         *score = fallbackScore;
 
+    uint32_t cls = pci->configRead32(kIOPCIConfigRevisionID) >> 16;     /* class and subclass */
+    if (cls == 0x0401) {
+        if (pci->configRead16(kIOPCIConfigVendorID) != 0x8086 || !hda_registers_sane(pci))
+            return nullptr;
+    }
     return IOService::probe(provider, score);
 }
 
@@ -1029,6 +1068,8 @@ IOReturn NMXAudio::setPowerState(unsigned long state, IOService *)
     return kIOPMAckImplied;
 }
 
+/* A clean shutdown clears the boot guard. Stop display polling first, then
+   release the guard before the base class handles shutdown. */
 void NMXAudio::systemWillShutdown(IOOptionBits spec)
 {
     IORecursiveLockLock(g_lock);
@@ -1036,6 +1077,10 @@ void NMXAudio::systemWillShutdown(IOOptionBits spec)
     if (dev_)
         nmx_port_shutdown(dev_);
     IORecursiveLockUnlock(g_lock);
+    if (g_guard > 0) {
+        nmx_marker_write(false);
+        IOLog("NMXAudio: clean shutdown, boot guard cleared\n");
+    }
     IOService::systemWillShutdown(spec);
 }
 

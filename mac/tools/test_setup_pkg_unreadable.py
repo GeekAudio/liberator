@@ -10,7 +10,7 @@ import tempfile
 
 root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parents[1])
 src = (root / 'Resources/nullmoth-setup.sh').read_text()
-start = src.index('PKGDIR=$(mktemp -d /var/tmp/nullmoth-pkg.XXXX)')
+start = src.index('\nPKGDIR=$(mktemp -d /var/tmp/nullmoth-pkg.XXXX)') + 1  # the unindented one, in main()
 end = src.index('PKG=$PKGDIR/$(basename "$PKG")', start)
 snippet = src[start:end].replace('/var/tmp/nullmoth-pkg.XXXX', '"$TEST_TMP/nullmoth-pkg.XXXX"')
 fails = 0

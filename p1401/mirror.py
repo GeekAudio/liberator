@@ -3,7 +3,7 @@
 Networks that block or reset GitHub (common in mainland China and on some school and work networks) could not finish a
 build: OpenCore, its drivers, the kexts and the patch lists all come from GitHub. Each release ships mirror.json beside
 this file: every dependency URL the build can fetch, with the size and SHA-256 of the exact bytes recorded when the
-release was packaged (tools/record_mirror.py). Release index pages contain only the selected tag link; vendor archives
+release was packaged (tools/build/record_mirror.py). Release index pages contain only the selected tag link; vendor archives
 remain unchanged. The same bytes are served as nullmothsystems.com/mirror/<sha256>.
 
 A mirrored file is used only when its size and SHA-256 equal the manifest's, so the mirror can never change what a
@@ -80,6 +80,18 @@ def problem():
 
 def has(url):
     return url in entries()
+
+
+def pinned(url):
+    """A listing this release recorded: the dependency index (build-repo latest.json) or a release page. The build
+    reads these from the mirror first, so it resolves to the same versions this release recorded and every download
+    those listings name is in the mirror too. Read live, a listing moves on (3.0 builds died on OpenCore and Lilu
+    builds published after the 3.0 mirror was recorded, on networks where GitHub's downloads time out)."""
+    entry = entries().get(url)
+    if not entry:
+        return False
+    return (entry.get("metadata_kind") == "release-tag" or url.endswith("/latest.json")
+            or "/releases/expanded_assets/" in url)
 
 
 def prefer():

@@ -67,6 +67,8 @@ if old.returncode == 0:
     g = checks(old.stdout)
     arm("negative control: the 2.8 collector (003c087) has neither the class/id census nor the family lines",
         not g["census"] and not g["family"], str(g))
+elif any(w in old.stderr for w in ("invalid object", "bad object", "unknown revision", "not a valid object")):
+    print("skip  negative control: commit 003c087 is not in this clone (a clone of this branch alone lacks it)")
 else:
     arm("negative control: 003c087's collector is readable", False, old.stderr)
 

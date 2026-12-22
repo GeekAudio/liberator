@@ -1,13 +1,14 @@
 /* sl_display.c - makes WindowServer's display-state reply match what 27's x86_64 SkyLight decoder reads, for every client.
  *
- * reuses: the earlier sl_display.c (same add-image arming and copy-on-write protect).
+ * reuses: the earlier sl_display.c (same add-image arming and copy-on-write protect); memory project_m27_skylight_optional_byte_1020
+ *   (the root cause, measured).
  * new-because: the earlier form patched the decoder inside processes running on this host. A plain x86_64 process (Apple's own
  *   slice, not routed; 321 of them) kept reading zero displays: SecurityAgent's dialogs landed in a corner and the boot login panel
- *   was squeezed to 181 points wide. Routing SecurityAgent instead broke login outright (loginwindow exit 0 in a loop).
+ *   was squeezed to 181 points wide. Routing SecurityAgent instead broke login outright (loginwindow exit 0 in a loop, measured).
  *
- * The bug: 27's x86_64 SkyLight encoder never writes a 1-byte std::optional presence flag that its own decoder reads at stream offset
+ * THE BUG: 27's x86_64 SkyLight encoder never writes a 1-byte std::optional presence flag that its own decoder reads at stream offset
  *   32. Every later field reads one byte late, the blob runs out, and the client destroys the state: zero displays.
- * The fix, in WindowServer only: message 34003 (reply 34103, read from the client stub) is handled through a standard MIG table in
+ * THE FIX, in WindowServer only: message 34003 (reply 34103, read from the client stub) is handled through a standard MIG table in
  *   SkyLight's __DATA_CONST. This process's private copy of that one table entry points here; after the real handler builds the reply,
  *   the blob is copied with a 0 at offset 32, meaning absent. No client changes; Apple's code in every other process stays stock.
  * Refuses unless exactly one table has this range. A2X_SLDISPLAY=0 turns it off.
@@ -25,7 +26,7 @@
 #define SLD_START 34000u
 #define SLD_END 34010u
 #define SLD_ID 34003u
-#define SLD_FLAG_OFFSET 32u       /* the decoder's cursor when it reads the flag */
+#define SLD_FLAG_OFFSET 32u       /* measured the decoder's cursor when it reads the flag */
 /* The reply, from the server stub's own stores: descriptor address +28, flags +36, size +40, NDR +44, count +52, total 56. */
 #define SLD_REPLY_SIZE 56u
 

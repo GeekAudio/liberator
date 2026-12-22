@@ -24,7 +24,15 @@ xcrun clang++ -arch x86_64 -mmacosx-version-min=15.0 -ffile-prefix-map=${SRC_ROO
   -DAPPLE -DNeXT -std=c++17 -fno-rtti -fno-exceptions -fno-builtin -fno-common -O2 -g0 -Wall -Wno-unused-parameter \
   -Wno-deprecated-declarations -Wno-inconsistent-missing-override -c nmx_audio_kext.cpp -o obj/nmx_audio_kext.o \
   > log-kext.txt 2>&1 || { grep -A3 error: log-kext.txt | head -30; exit 1; }
-XNU=$(ls "$X"/xnuobj/*.o | grep -vE "/(nmx_kext|nmx_fb|nmx_npu_kext)\.o$")
+# NMXGPU links xnuobj/nmx_pci.o, whose interrupt class is NMXIrq. The kernel refuses a second kext that defines a
+# class name already loaded ("class NMXIrq is a duplicate", 0xdc008017), so with both installed one of them did not
+# load. NMXAudio compiles its own copy of nmx_pci.cpp under its own class name and leaves NMXGPU's out of its link.
+xcrun clang++ -arch x86_64 -mmacosx-version-min=15.0 -ffile-prefix-map=${SRC_ROOT:-$X/..}=/src -mkernel -fapple-kext \
+  -nostdinc -isysroot "$SDK" -I"$KF" -I"$X"/bsdcompat/include/nmxxnu -DKERNEL -DKERNEL_PRIVATE -DDRIVER_PRIVATE \
+  -DAPPLE -DNeXT -std=c++17 -fno-rtti -fno-exceptions -fno-builtin -fno-common -O2 -g0 -Wall -Wno-unused-parameter \
+  -Wno-deprecated-declarations -Wno-inconsistent-missing-override -DNMXIrq=NMXAudioIrq -c "$X"/xnu/nmx_pci.cpp \
+  -o obj/nmx_pci_audio.o > log-pci.txt 2>&1 || { grep -A3 error: log-pci.txt | head -30; exit 1; }
+XNU=$(ls "$X"/xnuobj/*.o | grep -vE "/(nmx_kext|nmx_fb|nmx_npu_kext|nmx_pci)\.o$")
 K="$OUT/NMXAudio.kext/Contents"
 rm -rf "$OUT/NMXAudio.kext"; mkdir -p "$K/MacOS"
 xcrun clang -arch x86_64 -mmacosx-version-min=15.0 -fapple-kext -nostdlib -Xlinker -kext \

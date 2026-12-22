@@ -122,6 +122,38 @@ class PartNumberPrefixes(unittest.TestCase):
         for m in ("MZVL2512HCJQ-00B00", "SAMSUNG MZVL2512HCJQ", "MZAL8512HDLU-00BL1"):
             self.assertEqual(self.verdict(m), "unseen", m)
 
+    def test_known_panicking_models_are_warned_by_model_string(self):
+        for model in ("Samsung SSD 9100 PRO 2TB", "WD_Green SN350 1TB", "XPG GAMMIX S70 BLADE", "ZHITAI TiPro7000 1TB",
+                      "Sabrent Rocket 4 Plus 1TB", "GIGABYTE AG4512G", "CT500P310SSD8", "SSSTC CL1-8D128", "E2M2 64GB"):
+            with self.subTest(model=model):
+                r = raw(("Disk 0", {"Model": model, "Bus Type": "NVMe"}))
+                self.assertTrue(storage_drives.panic_drives(r), model)
+                self.assertIn("may panic", storage_drives.warning(r))
+
+    def test_a_drive_with_no_model_name_is_warned_by_its_controller_pci_id(self):
+        r = {"Storage Drives": {"Disk 0": {"Model": "NVMe disk", "Bus Type": "NVMe"}},
+             "Storage Controllers": {"Standard NVM Express Controller": {"Device ID": "1D97-5216", "Bus Type": "PCI"}}}
+        self.assertEqual(storage_drives.panic_drives(r), ["Longsys NVMe controller"])
+        r["Storage Controllers"]["Standard NVM Express Controller"]["Device ID"] = "144D-A80A"   # Samsung 980: no panic
+        self.assertEqual(storage_drives.panic_drives(r), [])
+
+    def test_the_pm9a1_and_a_retail_drive_do_not_raise_the_panic_warning(self):
+        for model in ("SAMSUNG MZVL2512HCLR-00BL2", "WD Black SN850X 1TB", "Samsung SSD 990 PRO 2TB"):
+            r = raw(("Disk 0", {"Model": model, "Bus Type": "NVMe"}))
+            self.assertEqual(storage_drives.panic_drives(r), [], model)
+            self.assertNotIn("may panic", storage_drives.warning(r))
+
+    def test_a_usb_stick_with_a_listed_model_is_never_the_target(self):
+        r = raw(("Disk 1", {"Model": "Samsung SSD 9100 PRO", "Bus Type": "USB"}))
+        self.assertEqual(storage_drives.panic_drives(r), [])
+
+    def test_a_panic_drive_and_a_pm991_both_warn_and_nvmefix_still_applies(self):
+        r = raw(("Disk 0", {"Model": "SAMSUNG MZVLQ512HALU", "Bus Type": "NVMe"}),
+                ("Disk 1", {"Model": "XPG GAMMIX S70 BLADE", "Bus Type": "NVMe"}))
+        w = storage_drives.warning(r)
+        self.assertIn("XPG GAMMIX S70", w)
+        self.assertIn("NVMeFix", w)
+
     def test_pm9a1_on_the_same_mzvl2_prefix_is_not_flagged(self):
         # PM9A1 (MZVL2...HCLR/HDLU) boots; only the HCJQ suffix is PM9C1a. The prefix alone must not condemn it.
         for m in ("MZVL21T0HCLR-00B00", "MZVL21T0HDLU"):
@@ -147,6 +179,35 @@ class ReportCarries(unittest.TestCase):
         rep = {"Storage Drives": {"Disk 0": {"Model": "Samsung PM9C1a", "Bus Type": "NVMe", "Size": 512000000000}}}
         out = report.diagnostic_hardware(rep)
         self.assertEqual(out["Storage Drives"][0]["Model"], "Samsung PM9C1a")
+
+
+class PanicDrives(unittest.TestCase):
+    def test_each_listed_model_warns_without_blocking_or_enabling_nvmefix(self):
+        for model, label in (("Samsung SSD 9100 PRO 2TB", "Samsung SSD 9100 PRO"), ("WD_Green SN350 1TB", "WD Green SN350"),
+                             ("XPG GAMMIX S70 BLADE", "XPG GAMMIX S70"), ("ZHITAI TiPro7000 1TB", "ZHITAI TiPro7000"),
+                             ("Sabrent Rocket 4 Plus", "Sabrent Rocket 4 Plus"), ("GIGABYTE AG4512G1TB", "GIGABYTE AG4512G"),
+                             ("CT500P310SSD8", "Crucial P310"), ("SSSTC CL1-8D128", "SSSTC CL1"), ("E2M2 64GB", "E2M2")):
+            r = raw(("Disk 0", {"Model": model, "Bus Type": "NVMe"}))
+            self.assertEqual(storage_drives.panic_drives(r), [label], model)
+            self.assertIn("may panic", storage_drives.warning(r), model)
+            self.assertFalse(storage_drives.wants_nvmefix(r), model)
+            self.assertEqual(storage_drives.unseen_drives(r), [], model)
+
+    def test_working_drives_do_not_warn(self):
+        for model in ("Samsung SSD 990 PRO 2TB", "Samsung MZVL21T0HCLR-00BL7", "WD_BLACK SN850X 1TB", "Crucial P3 Plus"):
+            r = raw(("Disk 0", {"Model": model, "Bus Type": "NVMe"}))
+            self.assertEqual(storage_drives.panic_drives(r), [], model)
+            self.assertNotIn("may panic", storage_drives.warning(r), model)
+
+    def test_a_usb_stick_is_never_the_target(self):
+        r = raw(("Disk 1", {"Model": "Samsung SSD 9100 PRO", "Bus Type": "USB"}))
+        self.assertEqual(storage_drives.panic_drives(r), [])
+
+    def test_two_listed_drives_both_named_once(self):
+        r = raw(("Disk 0", {"Model": "XPG GAMMIX S70 BLADE", "Bus Type": "NVMe"}),
+                ("Disk 1", {"Model": "XPG GAMMIX S70 BLADE", "Bus Type": "NVMe"}),
+                ("Disk 2", {"Model": "E2M2 64GB", "Bus Type": "NVMe"}))
+        self.assertEqual(storage_drives.panic_drives(r), ["XPG GAMMIX S70", "E2M2"])
 
 
 if __name__ == "__main__":

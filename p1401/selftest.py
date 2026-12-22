@@ -75,7 +75,9 @@ def main():
     arm("invariants catch a Lilu plugin loading before Lilu", any("before Lilu" in f for f in inv), inv[:2])
 
     # the fixed OpenCore.efi ships only on the release it was built from, and only while the bundled file is intact
-    import hashlib, io, zipfile  # noqa: PLC0415
+    import hashlib
+    import io
+    import zipfile  # noqa: PLC0415
     zb = io.BytesIO()
     with zipfile.ZipFile(zb, "w") as z:
         z.writestr("X64/EFI/OC/OpenCore.efi", b"release-bytes")
@@ -121,7 +123,7 @@ def main():
     fake = engine.BuildResult(ok=True, out_dir=d, macos_version="25.99.99",
                               hardware={"GPU": {"AMD Radeon RX 6600 XT": {"Manufacturer": "AMD", "Device Type": "Discrete GPU"}}},
                               decisions=[engine.Decision("Select audio kext for your system:", "2", "")])
-    ch = policy.apply(_cfg(d), fake, engine.Policy())
+    ch = policy.apply(_cfg(d), fake, engine.Policy(tahoe_audio="voodoohda"))
     with open(_cfg(d), "rb") as fh:
         c = plistlib.load(fh)
     nv = c["NVRAM"]["Add"][policy.BOOT]
@@ -131,6 +133,14 @@ def main():
         f"weg={weg} args={nv['boot-args']}")
     arm("WhateverGreen's boot args are removed with it (-radcodec)", "-radcodec" not in nv["boot-args"], nv["boot-args"])
     arm("VoodooHDA on Tahoe lowers SIP to 0x03 and no further", nv["csr-active-config"] == bytes.fromhex("03000000"), nv["csr-active-config"].hex())
+    arm("VoodooHDA and NMXAudio are never both enabled: choosing VoodooHDA turns NMXAudio off", "nmxaudio=0" in nv["boot-args"].split(), nv["boot-args"])
+    d2 = _copy(FIXTURE)
+    _edit(d2, engine_original)
+    policy.apply(_cfg(d2), fake, engine.Policy())
+    with open(_cfg(d2), "rb") as fh:
+        nv2 = plistlib.load(fh)["NVRAM"]["Add"][policy.BOOT]
+    arm("macOS 26 audio defaults to NMXAudio: SIP stays on and NMXAudio is not switched off", nv2["csr-active-config"] == bytes(4) and "nmxaudio=0" not in nv2["boot-args"], f"{nv2['csr-active-config'].hex()} {nv2['boot-args']}")
+    arm("an unknown audio choice falls back to NMXAudio", engine.audio_choice(engine.Policy(tahoe_audio="simplehda")) == "nmxaudio", "")
     arm("the policy pass keeps the EFI valid (ocvalidate accepts the added kernel patch)", validate.validate(d)["ok"], [x["rule"] for x in ch])
 
     d = _copy(FIXTURE)
@@ -217,7 +227,8 @@ def main():
     tries = []
 
     # a real (empty) zip: a .zip download is opened before it is kept, so two bytes would be refused as a bad archive
-    import io as _io, zipfile as _zip  # noqa: PLC0415
+    import io as _io
+    import zipfile as _zip  # noqa: PLC0415
     _zb = _io.BytesIO()
     _zip.ZipFile(_zb, "w").close()
     STALL_BODY = _zb.getvalue()

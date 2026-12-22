@@ -12,7 +12,8 @@
 //!
 //! Layout: Apple File System Reference, `nx_superblock_t` / `nx_efi_jumpstart_t`. Checksum: APFS Fletcher-64,
 //! checked against superblocks written by Apple's tools (tests/loader_qemu.py makes one with hdiutil each run).
-//! TODO: verify Apple's signature on the driver (OpenCore does), and load it with Secure Boot on.
+//! Limitation: this loader does not verify the signature of the APFS driver it loads, so it needs Secure Boot off
+//! (docs/HOW-IT-WORKS.md, "What the loader does not check").
 
 use alloc::vec;
 use alloc::vec::Vec;

@@ -12,7 +12,7 @@ static uint32_t crc32_step(uint32_t acc, uint64_t val, unsigned bytes, uint32_t 
     return acc;
 }
 
-/* The decoded forms of this group (see a64_priv.h): logical (shifted register), add/subtract (shifted and
+/* THE DECODED FORMS OF THIS GROUP (see a64_priv.h): logical (shifted register), add/subtract (shifted and
       extended register), conditional select, MADD/MSUB. Why claiming them first cannot change the routing: they are
       the first two tests of the group (bits 28:24 = 0x0a / 0x0b), and the other two (28:21 = 0xd4, 28:24 = 0x1b) have
       bits 28:24 = 0x1a / 0x1b, which no test before them in the group matches (0x0a, 0x0b, 28:21 = 0xd0, 0xd2). */
@@ -78,7 +78,7 @@ int a64x_addsub_reg(a64 *s, const struct a64_dec *d) {
         a = rz(s, d->rn);
         b = a64_shift(rz(s, d->rm), d->ra, (unsigned)d->imm, sf);
     } else {                                                /* extended */
-        /* Rn is SP-capable here and Rm is not: `add x0, sp, x1` is the whole point of the extended form. */
+        /* Rn IS SP-CAPABLE HERE and Rm is not: `add x0, sp, x1` is the whole point of the extended form. */
         a = rsp(s, d->rn);
         b = trw(a64_extend(rz(s, d->rm), d->ra, (unsigned)d->imm), sf);
     }
@@ -204,8 +204,8 @@ int a64_dp_reg(a64 *s, uint32_t i) {
             }
             return A64_NEXT;
         }
-        /* The variable shifts take the amount modulo the width (a64_shift masks), unlike the immediate
-              forms where an out-of-range amount is undefined. `lsl x0, x1, x2` with x2 = 64 shifts by 0. */
+        /* THE VARIABLE SHIFTS TAKE THE AMOUNT MODULO THE WIDTH (a64_shift masks), unlike the immediate
+              forms where an out-of-range amount is UNDEFINED. `lsl x0, x1, x2` with x2 = 64 shifts by 0. */
         case 0x08: wz(s, rd, a64_shift(n, 0, (unsigned)(m & (d - 1)), sf), sf); return A64_NEXT;   /* LSLV */
         case 0x09: wz(s, rd, a64_shift(n, 1, (unsigned)(m & (d - 1)), sf), sf); return A64_NEXT;   /* LSRV */
         case 0x0a: wz(s, rd, a64_shift(n, 2, (unsigned)(m & (d - 1)), sf), sf); return A64_NEXT;   /* ASRV */
@@ -234,8 +234,8 @@ int a64_dp_reg(a64 *s, uint32_t i) {
         unsigned opcode2 = B(i, 20, 16), opcode = B(i, 15, 10);
         if (BIT(i, 29)) return A64_UNDEF;
         if (opcode2 == 1) {
-            /* The whole PAC family is identity on the value (see a64_brsys.c): Rd already holds it, so
-                  these are architecturally observable only through a signature an x86 host does not have. */
+            /* THE WHOLE PAC FAMILY IS IDENTITY ON THE VALUE (see a64_brsys.c): Rd already holds it, so
+                  these are architecturally observable only through a signature this machine does not have. */
             if (opcode <= 0x11) return A64_NEXT;
             return A64_UNDEF;
         }

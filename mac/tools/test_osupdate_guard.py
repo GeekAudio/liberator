@@ -7,7 +7,7 @@ import unittest
 root = Path(__file__).resolve().parents[1]
 source = (root / 'Resources/nullmoth-setup.sh').read_text()
 start = source.index('if [ "$UPD" = prepare ]; then\n  PREPARE_MAJOR=')
-end = source.index('\n# "--update prepare"', start)
+end = source.index('\n}\n', start)  # the guard is the body of phase_prepare_check
 guard = source[start:end]
 wait_start = source.index('    if [ "$UPD" = finish ] && [ "${FROM:-}" = "$MAJ" ]')
 wait_condition = source[wait_start:source.index('; then', wait_start)]
@@ -30,8 +30,17 @@ class UpgradeGuard(unittest.TestCase):
             self.assertEqual(self.run_guard('26.0.1', operation).returncode, 0)
 
     def test_guard_precedes_installer_and_efi_discovery(self):
-        self.assertLess(start, source.index('INSTALL_THEN_PREPARE=0'))
-        self.assertLess(start, source.index('step "Finding the OpenCore partition"'))
+        # the guard is phase_prepare_check; main() must call it before the package check and before phase_native, which
+        # holds the OpenCore discovery
+        main = source[source.index('\nmain() {'):]
+        self.assertIn('phase_prepare_check() {', source[:source.index('\nmain() {')])
+        self.assertLess(main.index('\nphase_prepare_check\n'), main.index('INSTALL_THEN_PREPARE=0'))
+        self.assertLess(main.index('\nphase_prepare_check\n'), main.index('\nphase_check_package\n'))
+        self.assertLess(main.index('\nphase_prepare_check\n'), main.index('\nphase_native\n'))
+        self.assertIn('step "Finding the OpenCore partition"', source[source.index('phase_native() {'):source.index('\nmain() {')])
+        # control: the order check fails when the call is moved after the installer phases
+        swapped = main.replace('\nphase_prepare_check\n', '\n', 1) + '\nphase_prepare_check\n'
+        self.assertGreater(swapped.index('\nphase_prepare_check\n'), swapped.index('\nphase_native\n'))
 
     def test_existing_tahoe_parking_is_restored_instead_of_waiting(self):
         for major, previous, waiting in [('15', '15', True), ('26', '15', False), ('26', '26', False)]:

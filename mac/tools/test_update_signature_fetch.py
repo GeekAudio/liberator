@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The update's signature fetch (syncGet in main.swift) works from inside a shared-session completion handler.
 
-User report 10-17: "my app can NEVER update itself ... it always says signature could not be downloaded", while the
+User report: "my app can NEVER update itself ... it always says signature could not be downloaded", while the
 .sig sat on the release page and downloaded fine with curl. updateApp() fetches the signature from inside the
 URLSession.shared download completion handler; the shared session runs its handlers on one serial queue, so a nested
 shared-session task's handler could never run until the outer one returned, and the synchronous wait expired every
@@ -19,9 +19,10 @@ import sys
 import tempfile
 import threading
 import time
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[2] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 
 root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parents[1])
-src = (root / 'Sources/main.swift').read_text()
+src = read_swift(root / 'Sources/main.swift')
 fails = 0
 
 

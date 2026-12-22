@@ -2,11 +2,11 @@
 // narrowing/lengthening converts. Arm ARM C4.1.89. Single and double elements; the FP16 vector forms are a
 // separate encoding table and are reported, not guessed.
 //
-// Every lane is computed in its own type, never widened to double first. Widening looks harmless — float
+// EVERY LANE IS COMPUTED IN ITS OWN TYPE, never widened to double first. Widening looks harmless — float
 //    add, subtract and multiply are all exact in double, so the arithmetic survives — but it rewrites NaN
-//    payloads on the way in and out, and ARM's rule is that a single NaN operand is returned quieted with its
-//    payload intact. fsub.2s/.4s/.2d, fmaxnm, fminnm, frecps and frsqrts all differ from hardware
-//    on the NaN states for exactly this reason when widened.
+//    PAYLOADS on the way in and out, and ARM's rule is that a single NaN operand is returned quieted with its
+//    payload intact. Measured: fsub.2s/.4s/.2d, fmaxnm, fminnm, frecps and frsqrts all differed from the M4
+//    on the NaN states for exactly this reason.
 #include "a64_lane.h"
 #include <math.h>
 
@@ -37,16 +37,16 @@ static uint64_t fsat_u(double r, unsigned eb) {
         memcpy(&dv, s->v[rd] + sizeof(T) * l, sizeof(T));                                           \
         uint64_t m = mask_eb(eb);                                                                   \
         int cmp = -1;                                                                               \
-        /* ARM's NaN rule is applied before the arithmetic, so no host and no optimizer gets a say. */ \
+        /* ARM's NaN RULE IS APPLIED BEFORE THE ARITHMETIC, so no host and no optimizer gets a say. */ \
         T nan_; int hasnan_ = NAN2_(x, y, &nan_);                                                   \
         switch ((U << 5) | opcode) {                                                                \
         case 0x18: r = a1 ? a64_vminnm##SUF(x, y) : a64_vmaxnm##SUF(x, y); break;   /* FMINNM / FMAXNM */    \
         case 0x19: r = FMA_(a1 ? -x : x, y, dv); break;                     /* FMLS / FMLA, fused */ \
         case 0x1a: {                                                        /* FSUB / FADD */        \
-            /* Both are computed and one is selected. Written as `a1 ? x - y : x + y` the compiler sinks  \
-                  the common add and emits `x + (a1 ? -y : y)` — which is the same value and the wrong     \
-                  NaN: negating flips the sign of a propagated NaN, so fsub(+inf, qNaN) returns ffc00000   \
-                  where hardware gives 7fc00000. ARM's FPSub propagates the original operand. */            \
+            /*  BOTH ARE COMPUTED AND ONE IS SELECTED. Written as `a1 ? x - y : x + y` the compiler sank  \
+                  the common add and emitted `x + (a1 ? -y : y)` — which is the same VALUE and the wrong   \
+                  NaN: negating flips the sign of a propagated NaN, so fsub(+inf, qNaN) returned ffc00000  \
+                  where the M4 gives 7fc00000. ARM's FPSub propagates the ORIGINAL operand. */            \
             if (hasnan_) { r = nan_; break; }                                                       \
             r = a1 ? x - y : x + y;                                                                 \
             break;                                                                                  \
@@ -67,12 +67,12 @@ static uint64_t fsat_u(double r, unsigned eb) {
             if (hasnan_) { r = nan_; break; }                                                       \
             r = a1 ? a64_vmin##SUF(x, y) : a64_vmax##SUF(x, y); break;                              \
         case 0x1f:                                                          /* FRSQRTS / FRECPS */   \
-            /* One fma, not a multiply then an fma. The architecture computes (-op1)*(op2/2) + 1.5 \
-                  and 2.0 - op1*op2 as single fused steps; rounding the product first differs from    \
-                  hardware. The 0 x inf case is defined to give the step's own constant. */            \
-            /* The negate comes first. The architecture computes these as FPMulAdd(.., FPNeg(op1), ..),  \
-                  so a NaN propagated out of op1 carries the flipped sign: hardware answers 7fffffff for an  \
-                  ffffffff input, and taking the NaN from the un-negated operand gives ffffffff. */          \
+            /* ONE fma, NOT a multiply then an fma. The architecture computes (-op1)*(op2/2) + 1.5 \
+                  and 2.0 - op1*op2 as single fused steps; rounding the product first differed from  \
+                  the M4. The 0 x inf case is defined to give the step's own constant. */            \
+            /*  THE NEGATE COMES FIRST. The architecture computes these as FPMulAdd(.., FPNeg(op1), ..),  \
+                  so a NaN propagated out of op1 carries the FLIPPED sign: the M4 answers 7fffffff for an    \
+                  ffffffff input, and taking the NaN from the un-negated operand gave ffffffff. */          \
             { T nn_; if (NAN2_(-x, y, &nn_)) { r = nn_; break; } }                                  \
             if ((x == 0 && isinf(y)) || (y == 0 && isinf(x))) r = a1 ? (T)1.5 : (T)2;                \
             else if (a1) r = FMA_(-x, y * (T)0.5, (T)1.5);                                           \
@@ -80,8 +80,8 @@ static uint64_t fsat_u(double r, unsigned eb) {
             break;                                                                                  \
         case 0x3a:                                                          /* FABD (a=1) */         \
             if (!a1) return A64_UNDEF;                                      /* a=0 is FADDP */       \
-            /* FABD is FPAbs(FPSub(..)): the absolute value applies to a propagated NaN too, which is  \
-                  why hardware answers 7fffffff where the raw NaN is ffffffff. */                             \
+            /*  FABD IS FPAbs(FPSub(..)): the ABSOLUTE VALUE APPLIES TO A PROPAGATED NaN TOO, which is   \
+                  why the M4 answers 7fffffff where the raw NaN is ffffffff. */                             \
             if (hasnan_) { r = ABS_(nan_); break; }                                                 \
             r = ABS_(x - y); break;                                                                 \
         case 0x3b:                                                          /* FMUL (a=0) */         \
@@ -203,7 +203,7 @@ int a64_simdfp(a64 *s, uint32_t i) {
                 if (!Q) memset(s->v[rd] + 8, 0, 8);
                 return A64_NEXT;
             }
-            const uint8_t *src = s->v[rn] + (Q ? 8 : 0);    /* FCVTL2 lengthens the high half */
+            const uint8_t *src = s->v[rn] + (Q ? 8 : 0);    /* FCVTL2 lengthens the HIGH half */
             if (size) for (unsigned l = 0; l < 2; l++) {
                 float f; memcpy(&f, src + 4 * l, 4);
                 double dv = (double)f; memcpy(t.b + 8 * l, &dv, 8);
@@ -236,7 +236,7 @@ int a64_simdfp(a64 *s, uint32_t i) {
             case (0 << 6) | (1 << 5) | 0x0e: cmp = (x < 0.0); break;        /* FCMLT #0 */
             case (1 << 6) | (1 << 5) | 0x0c: cmp = (x >= 0.0); break;       /* FCMGE #0 */
             case (1 << 6) | (1 << 5) | 0x0d: cmp = (x <= 0.0); break;       /* FCMLE #0 */
-            /* FABS and FNEG are bit operations, so they are done on the bits: through a double they would
+            /* FABS and FNEG ARE BIT OPERATIONS, so they are done on the bits: through a double they would
                   canonicalise a signalling NaN, and the architecture says they only touch the sign. */
             case (0 << 6) | (1 << 5) | 0x0f: {
                 uint64_t b = lrd(s->v[rn], l, eb);
@@ -280,14 +280,14 @@ int a64_simdfp(a64 *s, uint32_t i) {
                 if (dbl) r.d = (double)lrd(s->v[rn], l, 8);
                 else r.f = (float)(uint32_t)lrd(s->v[rn], l, 4);
                 break;
-            /* FRECPE / FRSQRTE: the hardware estimate tables, ported from the lifter (a64_est.c) */
+            /* FRECPE / FRSQRTE: the measured tables, ported from the lifter (a64_est.c) */
             case (0 << 6) | (1 << 5) | 0x1d:
                 lwr(t.b, l, eb, a64_frecpe(lrd(s->v[rn], l, eb), (int)eb * 8));
                 continue;
             case (1 << 6) | (1 << 5) | 0x1d:
                 lwr(t.b, l, eb, a64_frsqrte(lrd(s->v[rn], l, eb), (int)eb * 8));
                 continue;
-            /* Any other estimate or crypto form is reported, not guessed. The exact tables were read from hardware;
+            /* ANY OTHER ESTIMATE OR CRYPTO FORM IS REPORTED, NOT GUESSED. The exact tables were measured off this
                   AES and SHA families are each a well-defined block of work; until they are written, an
                   unimplemented report names the instruction and nothing executes a plausible wrong answer. */
             default: return A64_UNDEF;

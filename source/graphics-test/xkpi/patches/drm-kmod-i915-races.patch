@@ -1,0 +1,97 @@
+Two use-after-free fixes in drm-kmod's i915 GT, applied to the drm-kmod checkout by xkpi/apply-patches.sh.
+
+Base: https://github.com/freebsd/drm-kmod.git at c16de0f9fa84f70b9551f69fde837a7f3a73c0e9 ("drm: Reduce diff with Linux 6.14").
+Licence: the files patched are MIT (i915), and these changes are offered under the same terms.
+
+ gt/intel_breadcrumbs.c   signal_irq_work() reads the next signaler before the loop body can drop the last reference to the
+                          current one (the intel_context_put() at the end of the body; GuC parallel children are freed at
+                          once). This is the change of the upstream Linux patch "drm/i915/gt: Fix ce use-after-free in
+                          signal_irq_work()" (Wentao Liang, linux-kernel, 2026-09-16), written for LinuxKPI's RCU list
+                          macros. Found on Meteor Lake by VedCloud/Meteor-Lake-Xe-LPG-Metal-Graphics and carried by
+                          watchthelight-labs/WTLIntelGfx; see THIRD_PARTY.md.
+ gt/intel_engine_heartbeat.c
+                          the heartbeat's pending request is taken with xchg() before it is tested or put, so the worker,
+                          a park and a retire cannot put the same request twice. Same source (WTLIntelGfx, xkpi/src/i915).
+
+diff --git a/drivers/gpu/drm/i915/gt/intel_breadcrumbs.c b/drivers/gpu/drm/i915/gt/intel_breadcrumbs.c
+index cc86677..9f84b38 100644
+--- a/drivers/gpu/drm/i915/gt/intel_breadcrumbs.c
++++ b/drivers/gpu/drm/i915/gt/intel_breadcrumbs.c
+@@ -172,7 +172,7 @@ static void signal_irq_work(struct irq_work *work)
+ 	struct intel_breadcrumbs *b = container_of(work, typeof(*b), irq_work);
+ 	const ktime_t timestamp = ktime_get();
+ 	struct llist_node *signal, *sn;
+-	struct intel_context *ce;
++	struct intel_context *ce, *cn;
+ 
+ 	signal = NULL;
+ 	if (unlikely(!llist_empty(&b->signaled_requests)))
+@@ -208,9 +208,16 @@ static void signal_irq_work(struct irq_work *work)
+ 
+ 	rcu_read_lock();
+ 	atomic_inc(&b->signaler_active);
+-	list_for_each_entry_rcu(ce, &b->signalers, signal_link) {
++	/*
++	 * Take the next signaler before the body runs: the intel_context_put() at the end of the body can drop the last
++	 * reference to ce (GuC parallel children), and the list link of a freed context must not be followed.
++	 */
++	for (ce = list_entry_rcu(b->signalers.next, typeof(*ce), signal_link);
++	     &ce->signal_link != &b->signalers; ce = cn) {
+ 		struct i915_request *rq;
+ 
++		cn = list_entry_rcu(ce->signal_link.next, typeof(*ce), signal_link);
++
+ 		list_for_each_entry_rcu(rq, &ce->signals, signal_link) {
+ 			bool release;
+ 
+diff --git a/drivers/gpu/drm/i915/gt/intel_engine_heartbeat.c b/drivers/gpu/drm/i915/gt/intel_engine_heartbeat.c
+index 8d4bb95..cc0d4d1 100644
+--- a/drivers/gpu/drm/i915/gt/intel_engine_heartbeat.c
++++ b/drivers/gpu/drm/i915/gt/intel_engine_heartbeat.c
+@@ -145,10 +145,13 @@ static void heartbeat(struct work_struct *wrk)
+ 	/* Just in case everything has gone horribly wrong, give it a kick */
+ 	intel_engine_flush_submission(engine);
+ 
+-	rq = engine->heartbeat.systole;
+-	if (rq && i915_request_completed(rq)) {
+-		i915_request_put(rq);
+-		engine->heartbeat.systole = NULL;
++	/* take the pending request out first so a concurrent park or retire cannot put it a second time */
++	rq = xchg(&engine->heartbeat.systole, NULL);
++	if (rq) {
++		if (i915_request_completed(rq))
++			i915_request_put(rq);
++		else
++			engine->heartbeat.systole = rq;
+ 	}
+ 
+ 	if (!intel_engine_pm_get_if_awake(engine))
+@@ -229,8 +232,11 @@ static void heartbeat(struct work_struct *wrk)
+ unlock:
+ 	mutex_unlock(&ce->timeline->mutex);
+ out:
+-	if (!engine->i915->params.enable_hangcheck || !next_heartbeat(engine))
+-		i915_request_put(fetch_and_zero(&engine->heartbeat.systole));
++	if (!engine->i915->params.enable_hangcheck || !next_heartbeat(engine)) {
++		rq = xchg(&engine->heartbeat.systole, NULL);
++		if (rq)
++			i915_request_put(rq);
++	}
+ 	intel_engine_pm_put(engine);
+ }
+ 
+@@ -244,8 +250,12 @@ void intel_engine_unpark_heartbeat(struct intel_engine_cs *engine)
+ 
+ void intel_engine_park_heartbeat(struct intel_engine_cs *engine)
+ {
+-	if (cancel_delayed_work(&engine->heartbeat.work))
+-		i915_request_put(fetch_and_zero(&engine->heartbeat.systole));
++	if (cancel_delayed_work(&engine->heartbeat.work)) {
++		struct i915_request *rq = xchg(&engine->heartbeat.systole, NULL);
++
++		if (rq)
++			i915_request_put(rq);
++	}
+ }
+ 
+ void intel_gt_unpark_heartbeats(struct intel_gt *gt)

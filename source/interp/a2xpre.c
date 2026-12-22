@@ -12,14 +12,15 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "a2x_setid.h"
 
 #define NEEDLE "/System/iOSSupport"
 
 
-/* Read the guest file, never mmap(fd). The adopt half (a2x_adopt_signature) registers the app's signature
+/* READ the guest file, never mmap(fd). The adopt half (a2x_adopt_signature) registers the app's signature
       with codeLimit cut to 4K-page slots, and the kernel keeps it on the vnode until it is recycled. A file mapping of
       that app is then validated against the cut blob: every page past ~100 KB is "Invalid" and the union-entitled host
-      is SIGKILLed (CS_KILL). With mmap, TextEdit exited with rc=137 on every launch after its first adopt. */
+      is SIGKILLed (CS_KILL). Measured b14: TextEdit rc=137 on every launch after its first adopt, adopt on OR off. */
 static void *a2xpre_readall(int fd, size_t len) {
     uint8_t *b = mmap(0, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (b == MAP_FAILED) return MAP_FAILED;
@@ -60,19 +61,36 @@ __attribute__((constructor))
 static void a2xpre_init(int argc, const char **argv, const char **envp, const char **apple) {
     (void)envp; (void)apple;
     char self[4096]; uint32_t sz = sizeof self;
-    if (getenv("A2X_GUEST") || argc < 2) return;
+    /* Set-id launch (a2x_setid.h): nothing the caller set counts, and A2X_GUEST least of all (a set one used to make
+       this return at once and the host ran whatever it named). The caller's variables go before anything is read, the
+       guest is the kernel's argv[1] and must be the set-id program itself; the host's guard checks it again and sets
+       the same state from the same argv. */
+    static char srp[PATH_MAX];
+    const char *guest = argc >= 2 ? argv[1] : NULL;
+    int setid = a2x_setid_process();
+    if (setid) {
+        if (!a2x_setid_choose_guest(argc, (char **)argv, srp)) return;   /* the host's guard refuses it and says why */
+        guest = srp;
+    } else if (getenv("A2X_GUEST")) return;
+    if (argc < 2) return;
     if (_NSGetExecutablePath(self, &sz) != 0) return;
     const char *b = strrchr(self, '/'); b = b ? b + 1 : self;
-    if (strcmp(b, "a2xhost") != 0) return;
+    /* "a2xhost-cat": the exec hook starts a Mac Catalyst app's main executable in this host directly (a second exec
+       would give the process a new pid version after the system registered it, and the scene server refuses the app).
+       No launcher ran, so the guest's path and arguments are set up here, exactly as for "a2xhost". A start through
+       the launcher has A2X_GUEST set and returned above. */
+    if (strcmp(b, "a2xhost") != 0 && strcmp(b, "a2xhost-cat") != 0) return;
     int cat = 0;
-    if (!inspect(argv[1], &cat)) return;
-    setenv("CFProcessPath", argv[1], 1);
-    setenv("A2X_GUEST", argv[1], 1);
+    if (!inspect(guest, &cat)) return;
+    setenv("CFProcessPath", guest, 1);
+    setenv("A2X_GUEST", guest, 1);
     *_NSGetArgc() = argc - 1;                           /* CoreFoundation/Foundation snapshot these */
     *_NSGetArgv() = (char **)(argv + 1);
+    setenv("A2X_ARGV_SHIFT", "1", 1);                   /* the host's main still holds [host, guest, args...] */
 #ifdef A2XPRE_CAT_BUILD
     if (!cat) {                                         /* AppKit guest: the mac host, as the dispatcher did */
-        execv("/usr/libexec/a2x/a2xhost-mac", (char *const *)(argv + 1));
+        /* set-id: the mac host trusts only its argv, so it gets the kernel's shape [interpreter, program, args...] */
+        execv("/usr/libexec/a2x/a2xhost-mac", (char *const *)(setid ? argv : argv + 1));
         { static const char m[] = "a2xpre: execv /usr/libexec/a2x/a2xhost-mac failed\n"; ssize_t r = write(2, m, sizeof m - 1); (void)r; }
         _exit(5);
     }

@@ -21,7 +21,9 @@ def cut(start, end):
 
 WANT = cut('WANT_ARGS="nvfb=1', "\n# The NVIDIA display card").strip()
 HELPERS = cut("native_macpro() {", "\n# Every log query has its own time cap")
-NATIVE = cut('[ -z "$CFG" ] && [ "$EFI" = auto ] && native_macpro && NATIVE=1', "else   # the OpenCore path")
+# the trigger line stays in main(); the native branch itself is phase_native (nullmoth-setup.sh), cut from its `if` to the `else`
+NATIVE = (cut('[ -z "$CFG" ] && [ "$EFI" = auto ] && native_macpro && NATIVE=1', "\nphase_native\n")
+          + "\n" + cut('if [ $NATIVE = 1 ]; then', "else   # the OpenCore path"))
 PREP = cut('if [ "$UPD" = prepare ] && oclp_real_mac; then', "# Existing BAR and kernel-placement settings")
 
 

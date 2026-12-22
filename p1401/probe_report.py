@@ -43,7 +43,66 @@ def _pci_entry(d, name=None):
     return e
 
 
+_SNIFFER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "upstream", "Hardware-Sniffer", "Scripts", "datasets")
+
+
+def _sniffer_table(name):
+    """A dataset module of the vendored Hardware Sniffer, loaded by path (its package is also called Scripts)."""
+    import importlib.util  # noqa: PLC0415
+    spec = importlib.util.spec_from_file_location("hs_" + name, os.path.join(_SNIFFER, name + ".py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _intel_codename(cpu):
+    """The codename the Windows scan gives an Intel CPU, from the same table (CPUID family, model, stepping + name hint). Every
+    Booter quirk the builder sets is keyed on it; the probe wrote 'Unknown' and the quirks came out wrong for all Intel PCs."""
+    ident = f"Family {cpu.get('family')} Model {cpu.get('model')} Stepping {cpu.get('stepping')}"
+    name = cpu.get("brand", "")
+    try:
+        table = _sniffer_table("cpu_data").identifier
+    except (OSError, AttributeError, ImportError):
+        return "Unknown"
+    if ident in "Family 6 Model 142 Stepping 10" and ("0U" in name or "7U" in name) and "82" not in name:
+        return "Kaby Lake-R"
+    for entry in table[::-1]:
+        codename, ident_key = entry[:2]
+        hint = entry[-1] if len(entry) > 2 else None
+        if ident_key in ident and (not hint or hint in name):
+            return codename
+    return "Unknown"
+
+
+def _chipset(pci, board_name, amd):
+    """The Windows scan names the chipset from the LPC bridge's PCI ID (Intel) or the board name (AMD)."""
+    if not amd:
+        table = _sniffer_table("chipset_data").chipset_controllers
+        for d in pci:
+            if (d.get("class") or "").startswith("0x0601"):
+                hit = table.get(f"{_id(d.get('vendor'))}-{_id(d.get('device'))}")
+                if hit:
+                    return hit
+    m = (AMD_CHIPSET if amd else INTEL_CHIPSET).search(board_name or "")
+    return m.group(1) if m else "Unknown"
+
+
+def _gpu_type(d, vendor):
+    """Integrated or discrete, from the adapter itself. The probe used to call a CPU's own graphics 'discrete' whenever it was the
+    boot display (a desktop without a graphics card), which changes the SMBIOS model, the ACPI patches and the kexts."""
+    name = d.get("device_name") or ""
+    if vendor == "Intel":
+        return "Discrete GPU" if (_id(d.get("device")).startswith(("56", "E2")) or "Arc" in name) else "Integrated GPU"
+    if vendor == "AMD":
+        integrated = any(w in name for w in ("Radeon Graphics", "Granite Ridge", "Raphael", "Phoenix", "Rembrandt", "Barcelo", "Cezanne",
+                                             "Renoir", "Lucienne", "Picasso", "Raven", "Vega 8", "Vega 10", "Vega 11"))
+        return "Integrated GPU" if integrated else "Discrete GPU"
+    return "Discrete GPU"
+
+
 def _codename(cpu):
+    if cpu.get("vendor") == "GenuineIntel":
+        return _intel_codename(cpu)
     if cpu.get("vendor") != "AuthenticAMD":
         return "Unknown"
     fam, mod = cpu.get("family", 0), cpu.get("model", 0)
@@ -58,22 +117,16 @@ def convert(probe_dir, out_dir):
     dmi, cpu, pci = rep.get("dmi") or {}, rep.get("cpu") or {}, rep.get("pci") or []
     amd = cpu.get("vendor") == "AuthenticAMD"
     board = " ".join(x for x in (dmi.get("board_vendor"), dmi.get("board_name")) if x)
-    m = (AMD_CHIPSET if amd else INTEL_CHIPSET).search(dmi.get("board_name") or "")
+    (AMD_CHIPSET if amd else INTEL_CHIPSET).search(dmi.get("board_name") or "")
     by_class = lambda pre: [d for d in pci if (d.get("class") or "").startswith(pre)]  # noqa: E731
 
     gpus = []
     for d in by_class("0x03"):
         vendor = {"0x10de": "NVIDIA", "0x1002": "AMD", "0x8086": "Intel"}.get(d.get("vendor"), "Unknown")
         e = _pci_entry(d)
-        e.update({"Manufacturer": vendor, "Codename": "Unknown",
-                  # the CPU's own graphics sits on the root complex's internal bus; a card has its own slot
-                  "Device Type": "Integrated GPU" if (vendor in ("AMD", "Intel") and d.get("boot_vga") != "1"
-                                                      and (vendor == "Intel" or "Radeon" in (d.get("device_name") or "")
-                                                           or "Granite Ridge" in (d.get("device_name") or "")
-                                                           or "Raphael" in (d.get("device_name") or "")))
-                  else "Discrete GPU"})
-        if vendor == "AMD" and e["Device Type"] == "Integrated GPU":
-            e["Codename"] = _codename(cpu)
+        e.update({"Manufacturer": vendor, "Codename": "Unknown", "Device Type": _gpu_type(d, vendor)})
+        if vendor in ("AMD", "Intel") and e["Device Type"] == "Integrated GPU":
+            e["Codename"] = _codename(cpu)      # a CPU's own graphics carries the CPU's codename in the Windows scan
         # A BAR of 4 GB or more is only possible with Resizable BAR on (a card without it exposes 256 MB).
         big = [b for b in d.get("bars") or [] if b.get("prefetch") and (b.get("size") or 0) >= (4 << 30)]
         e["Resizable BAR"] = "Enabled" if big else "Disabled"
@@ -81,7 +134,7 @@ def convert(probe_dir, out_dir):
         gpus.append(e)
 
     report = {
-        "Motherboard": {"Name": board, "Chipset": m.group(1) if m else "Unknown",
+        "Motherboard": {"Name": board, "Chipset": _chipset(pci, dmi.get("board_name"), amd),
                         "Platform": "Laptop" if str(dmi.get("chassis_type")) in LAPTOP_CHASSIS else "Desktop"},
         "BIOS": {"Version": dmi.get("bios_version") or "", "Firmware Type": (rep.get("firmware") or {}).get("boot_mode", "UEFI"),
                  "Secure Boot": "Enabled" if (rep.get("firmware") or {}).get("SecureBoot") == 1 else "Disabled"},
@@ -100,9 +153,16 @@ def convert(probe_dir, out_dir):
         "Sound": [{"name": a.get("codec", ""), "Bus Type": "HDAUDIO",
                    "Device ID": f"{a.get('vendor_id', '')[2:6].upper()}-{a.get('vendor_id', '')[6:10].upper()}"}
                   for a in rep.get("audio") or [] if isinstance(a, dict)],
+        # The PCI audio functions with their class (0401 = DSP mode, 0403 = HD Audio). A separate key, not "Sound":
+        # the upstream compatibility check reads every "Sound" entry as a codec and would misjudge a PCI function.
+        "Audio Functions": [dict(_pci_entry(d), **{"PCI Class": (d.get("class") or "")[2:6].upper()}) for d in pci
+                            if (d.get("class") or "")[:6] in ("0x0401", "0x0403")],
         "Input": [],
         "Monitor": [],
-        "Bluetooth": [],
+        "Bluetooth": [{"name": d.get("product") or "Bluetooth adapter", "Bus Type": "USB",
+                       "Device ID": f"{str(d.get('vid', '')).upper().zfill(4)}-{str(d.get('pid', '')).upper().zfill(4)}"}
+                      for d in ((rep.get("usb") or {}).get("devices") or [])
+                      if any((i.get("class"), i.get("subclass"), i.get("protocol")) == ("e0", "01", "01") for i in d.get("interfaces") or [])],
     }
     # The Windows report keys each device section by device name (Hardware Sniffer layout); repeats get "_#n".
     for k, v in list(report.items()):

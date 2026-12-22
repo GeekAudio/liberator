@@ -1,4 +1,6 @@
 """Saved-report firmware advice stays available without building or changing EFI."""
+import sys as _sys, os as _os
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import hashlib
 import json
 import os
@@ -167,7 +169,7 @@ class FirmwareReview(unittest.TestCase):
             self.assertNotIn(value, text)
 
     def test_ui_has_prebuild_path_and_returns_without_usb_progress(self):
-        source = (ROOT / 'windows/App/MainForm.cs').read_text()
+        source = __import__('winsrc').main_form()
         self.assertIn('scanned = true; LoadFacts(); await PrepareFirmwareGuide();', source)
         prepare = source[source.index('async Task PrepareFirmwareGuide()'):source.index('async void OnNext()')]
         self.assertIn('p1401.guide --bios-only ', prepare)

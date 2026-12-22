@@ -47,6 +47,31 @@ MEDIATEK_WIFI_IDS = [
     "14C3-0717",  # MT7925 (Wi-Fi 7)
     "14C3-7925",  # MT7925
 ]
+# Every PCI id the Linux mt76 driver binds for the chips the macOS 27 port will cover (mt7925/pci.c and mt7921/pci.c, v6.14).
+# NOT BUILT YET: while MT76_PORT_BUILT is False these ids only change the notice text ("in development"); no kext or
+# daemon is added. 0B48 is ITTIM, which mt7921/pci.c also binds for the MT7922. The flag flips when the port ships.
+MT76_PORT_BUILT = False
+MT76_PORT_IDS = {
+    "14C3-7925": "MT7925", "14C3-0717": "MT7925",
+    "14C3-7961": "MT7921", "14C3-0608": "MT7921", "14C3-7920": "MT7920",
+    "14C3-7922": "MT7922", "14C3-0616": "MT7922", "0B48-7922": "MT7922",
+}
+MT76_IN_DEVELOPMENT_NOTICE = ("MediaTek Wi-Fi: this card (%s) has no macOS driver in this build. A driver for it is "
+                              "in development. ")
+
+
+def _mediatek_no_driver_notice(mt7925, in_development=None):
+    """The notice for a MediaTek Wi-Fi card no kext here drives. in_development is the chip name while the mt76 port is
+    unbuilt (the notice then says so first); the advice after it is the same either way."""
+    head = MT76_IN_DEVELOPMENT_NOTICE % in_development if in_development else None
+    return ((head or "MediaTek Wi-Fi: this card (RZ616 / MT7925 class) has no macOS driver that 1401 installs, so Ethernet is the way in. ")
+            + ("A community driver for the MT7925 exists (WTLWireless by watchthelight, ISC, "
+               "github.com/watchthelight-labs/WTLWireless; Tahoe, experimental). 1401 does not add it "
+               "because its default settings join open networks named Boingo by themselves; install it "
+               "yourself if you accept that. " if mt7925 else "")
+            + "Otherwise use Ethernet or a USB Wi-Fi adapter, replace the card with an Intel AX200 or an Intel AX210 "
+            "(M.2, Key E; macOS 15 and 26), or write a full offline installer.")
+
 MEDIATEK_BT_IDS = [
     "0E8D-7961", "0E8D-0608",  # MT7921
     "0E8D-0616", "0E8D-7922",  # MT7922
@@ -58,6 +83,9 @@ MEDIATEK_BT_IDS = [
     "13D3-3585", "13D3-3567", "13D3-3568", "13D3-3614",  # Azurewave MT7922/MT7925
     "0489-E0F6",                                          # Foxconn MT7922
     "04CA-3802",                                          # Lite-On MT7921
+    # in the field's no-driver list, named MediaTek by btusb.c and matched by SimpleMtkBtFw 1.0.0's Info.plist
+    "0489-E0D8",                                          # Foxconn RZ616 (MT7922)
+    "04CA-3804",                                          # Lite-On MT7922
 ]
 
 MTK_WIFI_KEXT = "SimpleMtkWlan"
@@ -73,7 +101,7 @@ MEDIATEK_WIFI_KEXT_IDS = ["14C3-7961", "14C3-0608", "14C3-7922"]
 # IONetworkController::outputStart, which Apple dropped from the public macOS SDK headers). The built kext and the
 # matching GPL-2.0 source are hosted on NullMoth's own content-addressed mirror and pinned here by URL + SHA-256,
 # which gathering_files verifies on download (a changed or substituted file is refused and the build fails). Built on
-# the macOS 15 SDK; see tools/build_mtkwlan.sh and p1401/mirror.json. Licences (checked live with `gh api .../license`):
+# the macOS 15 SDK; see tools/build/build_mtkwlan.sh and p1401/mirror.json. Licences (checked live with `gh api .../license`):
 # SimpleMtkWlan GPL-2.0, SimpleMtkBtFw GPL-3.0 - both redistributable.
 MTK_WIFI_COMMIT = "37ba676ad18273b7e622ec6db45afc25db238109"
 MTK_WIFI_MKSDK_COMMIT = "3f750085caa17ec3a7880f11c11bf4f48cd6a164"
@@ -96,6 +124,21 @@ def _devices(hardware_report, section):
         if isinstance(props, dict) and props.get("Device ID"):
             out.append(props["Device ID"])
     return out
+
+
+VMWARE_SUBSYS_VENDOR = "15AD"
+INTEL_82574L = "8086-10D3"
+
+
+def _vmware_e1000e(hardware_report):
+    """True when a Network device is VMware's emulated 82574L (subsystem id ends in the VMware vendor 15AD)."""
+    for props in (hardware_report.get("Network") or {}).values():
+        if not isinstance(props, dict):
+            continue
+        sub = str(props.get("Subsystem ID") or "").upper()
+        if str(props.get("Device ID") or "").upper() == INTEL_82574L and sub.endswith(VMWARE_SUBSYS_VENDOR):
+            return True
+    return False
 
 
 def network_support(hardware_report, wifi_native, wifi_experimental, bluetooth_known, ethernet_known,
@@ -131,6 +174,15 @@ def network_support(hardware_report, wifi_native, wifi_experimental, bluetooth_k
     installer_online = eth or wifi == "native"
     offline_recommended = not installer_online
 
+    if _vmware_e1000e(hardware_report):
+        # VMware's default virtual NIC is an Intel 82574L (8086-10D3, subsystem vendor 15AD). macOS 26 ships no
+        # driver for it (checked on a Tahoe 26.7.1 IONetworkingFamily: no Intel82574L plugin), but it does ship
+        # AppleVmxnet3Ethernet. Field uploads 12-02: 324 of ~380 82574L sightings were this virtual card.
+        vm = ("This is a VMware virtual machine whose network adapter is the emulated Intel 82574L, which macOS "
+              "has no driver for. Shut the VM down and set its adapter to vmxnet3 (add "
+              "ethernet0.virtualDev = \"vmxnet3\" to the .vmx file); macOS drives vmxnet3 itself.")
+        if not installer_online:
+            return {"wifi": wifi, "ethernet": eth, "offline_recommended": True, "notice": vm}
     if installer_online:
         notice = ""
     elif wifi == "experimental":
@@ -216,10 +268,12 @@ def apply_kexts(ocpe, customization, macos_version, notices, experimental=False)
                 notices.append("MediaTek Wi-Fi: added the experimental SimpleMtkWlan driver (MT7921/MT7922) because "
                                "experimental drivers are turned on. It may be unstable and may not work inside the "
                                "macOS installer - have Ethernet ready for the install.")
+        elif not MT76_PORT_BUILT and any(d in MT76_PORT_IDS for d in net):
+            chip = next(MT76_PORT_IDS[d] for d in net if d in MT76_PORT_IDS)
+            notices.append(_mediatek_no_driver_notice(any(d in ("14C3-7925", "14C3-0717") for d in net), chip))
         elif any(d in MEDIATEK_WIFI_IDS for d in net):
             # A MediaTek Wi-Fi card SimpleMtkWlan does not match (RZ616 0616, MT7925 0717/7925): no driver to install.
-            notices.append("MediaTek Wi-Fi: this card (RZ616 / MT7925 class) has no macOS driver. Use Ethernet or a "
-                           "USB Wi-Fi adapter, or write a full offline installer.")
+            notices.append(_mediatek_no_driver_notice(any(d in ("14C3-7925", "14C3-0717") for d in net)))
         if any(d in MEDIATEK_BT_IDS for d in bt):
             idx = kext_data.kext_index_by_name.get(MTK_BT_KEXT)
             if idx is not None:
@@ -227,6 +281,31 @@ def apply_kexts(ocpe, customization, macos_version, notices, experimental=False)
                 notices.append("MediaTek Bluetooth: added SimpleMtkBtFw.")
     except Exception as e:  # noqa: BLE001 - a networking add-on must never break the whole build
         notices.append(f"MediaTek network support could not be applied: {type(e).__name__}: {e}")
+
+
+# Intel 82574L emulated by a hypervisor. The scan reports it as 8086-10D3 with the hypervisor's subsystem vendor
+# (the last four digits of "Subsystem ID": device first, vendor second). macOS has no driver for the emulated card, so
+# it is not a hardware gap in the field counts; the fix is the VM's adapter type.
+EMULATED_82574L = "8086-10D3"
+HYPERVISOR_SUBSYSTEM_VENDORS = {"15AD": "VMware", "1AB8": "Parallels"}
+
+
+def virtual_nic_notice(hardware_report):
+    """One line when the only reason a NIC has no driver is that it is a hypervisor's emulated Intel 82574L.
+
+    A real 82574L (any other subsystem vendor) and every other NIC return "". The text names the VM setting that
+    fixes it. Returns "" when nothing matches.
+    """
+    for props in (hardware_report.get("Network") or {}).values():
+        if not isinstance(props, dict):
+            continue
+        if str(props.get("Device ID", "")).upper() != EMULATED_82574L:
+            continue
+        vendor = HYPERVISOR_SUBSYSTEM_VENDORS.get(str(props.get("Subsystem ID", ""))[-4:].upper())
+        if vendor:
+            return (f"This {vendor} virtual machine's network card (an emulated Intel 82574L Ethernet adapter) has no macOS driver. "
+                    "Set the virtual machine's network adapter type to vmxnet3, the Ethernet adapter type macOS includes a driver for.")
+    return ""
 
 
 def support_from_pci(customization, notices):
@@ -238,6 +317,9 @@ def support_from_pci(customization, notices):
                              pci_data.EthernetIDs, unsupported)
     if status["notice"]:
         notices.append(status["notice"])
+    virtual = virtual_nic_notice(customization)
+    if virtual:
+        notices.append(virtual)
     return status
 
 

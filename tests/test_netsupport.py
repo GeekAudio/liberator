@@ -58,6 +58,23 @@ class Classifier(unittest.TestCase):
         self.assertTrue(s["offline_recommended"])
         self.assertIn("offline installer", s["notice"])
 
+    def test_vmware_emulated_82574l_names_the_vmxnet3_route(self):
+        r = {"Network": {"e": {"Device ID": "8086-10D3", "Subsystem ID": "07D015AD"}}, "Bluetooth": {}}
+        st = netsupport.network_support(r, set(), set(), set(), set())
+        self.assertTrue(st["offline_recommended"])
+        self.assertIn("vmxnet3", st["notice"])
+
+    def test_a_real_82574l_is_not_called_a_vm(self):
+        r = {"Network": {"e": {"Device ID": "8086-10D3", "Subsystem ID": "83691043"}}, "Bluetooth": {}}
+        st = netsupport.network_support(r, set(), set(), set(), set())
+        self.assertNotIn("vmxnet3", st["notice"])
+
+    def test_vmware_with_a_supported_nic_gets_no_notice(self):
+        r = {"Network": {"e": {"Device ID": "8086-10D3", "Subsystem ID": "07D015AD"},
+                         "v": {"Device ID": "15AD-07B0"}}, "Bluetooth": {}}
+        st = netsupport.network_support(r, set(), set(), set(), {"15AD-07B0"})
+        self.assertEqual(st["notice"], "")
+
     def test_no_adapter_is_flagged_with_a_reason(self):
         s = _classify()
         self.assertEqual(s["wifi"], "none")
@@ -265,6 +282,36 @@ class OfflineMarker(unittest.TestCase):
         # An older build (no marker) must keep the previous behaviour, not stop the writer.
         with tempfile.TemporaryDirectory() as d:
             self.assertFalse(netsupport.needs_local_image(d))
+
+
+@unittest.skipUnless(os.path.isdir(os.path.join(REPO, "upstream", "OpCore-Simplify")), "engine datasets not present")
+class Mt7925Route(unittest.TestCase):
+    """WIF-W5 / W7: a MediaTek MT7925 card names the community driver we do not add and why; every no-driver card names a way out."""
+    @classmethod
+    def setUpClass(cls):
+        up = os.path.join(REPO, "upstream", "OpCore-Simplify")
+        if up not in sys.path:
+            sys.path.insert(0, up)
+        netsupport.register()
+
+    def run_notice(self, dev):
+        km = type("M", (), {"check_kext": lambda s, i, mv, f=False: None})()
+        o = type("O", (), {"k": km})()
+        notices = []
+        netsupport.apply_kexts(o, _report(net={"x": dev}), "24.0.0", notices)
+        return " ".join(notices)
+
+    def test_mt7925_names_wtlwireless_and_the_boingo_default_reason(self):
+        for dev in ("14C3-7925", "14C3-0717"):
+            n = self.run_notice(dev)
+            self.assertIn("WTLWireless", n, dev)
+            self.assertIn("Boingo", n, dev)
+            self.assertIn("Intel AX210", n, dev)
+
+    def test_rz616_gets_the_card_advice_without_the_mt7925_paragraph(self):
+        n = self.run_notice("14C3-0616")
+        self.assertNotIn("WTLWireless", n)
+        self.assertIn("Intel AX210", n)
 
 
 if __name__ == "__main__":

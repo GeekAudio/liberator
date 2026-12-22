@@ -9,10 +9,11 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[2] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 src = (ROOT / "Sources/UpdateChannel.swift").read_text()
-main = (ROOT / "Sources/main.swift").read_text()
+main = read_swift(ROOT / "Sources/main.swift")
 js = (ROOT / "Resources/app.js").read_text()
 html = (ROOT / "Resources/index.html").read_text()
 fails = 0
@@ -32,7 +33,7 @@ arm("early updates read the channels file first and fall back to the full releas
     and 'nvidia-macos-driver/releases/latest")' not in check)
 arm("the release check takes the release UpdateChannel picks for the channel", "UpdateChannel.pick(payload, early: early)" in check)
 arm("the page is told which channel answered and whether it is a pre-release", '"channel": early ? "early" : "stable", "prerelease": prerelease' in check)
-arm("the early switch is a web view action that reports its state", 'case "early":' in main and 'send("early", ["on": UpdateChannel.isOn])' in main)
+arm("the early switch is a web view action that reports its state", 'case "early":' in main and 'send("early", ["on": UpdateChannel.isOn, "saved": saved])' in main)
 arm("the page has the switch and asks where it stands on load",
     'id="earlyon"' in html and 'id="earlyoff"' in html and 'post({ act: "early" })' in js and 'm.event === "early"' in js)
 arm("a pre-release is named as such in the update line", 'data.prerelease ? "early release "' in js)
@@ -81,7 +82,7 @@ print(UpdateChannel.newer("v3.0.0", than: "v3.0.0-beta.9"), UpdateChannel.newer(
 print(UpdateChannel.newer("v2.3.10", than: "v2.3.9"), UpdateChannel.newer("v2.3.2", than: "v2.3.2"))
 ''')
     try:
-        subprocess.run(["xcrun", "swiftc", "-Onone", str(ROOT / "Sources/UpdateChannel.swift"), str(d / "main.swift"), "-o", str(d / "t")],
+        subprocess.run(["xcrun", "swiftc", "-Onone", str(ROOT / "Sources/UpdateChannel.swift"), str(ROOT / "Sources/StateFile.swift"), str(d / "main.swift"), "-o", str(d / "t")],
                        check=True, capture_output=True, text=True, timeout=600)
         out = subprocess.run([str(d / "t")], capture_output=True, text=True, timeout=60).stdout.split("\n")
     except subprocess.CalledProcessError as e:

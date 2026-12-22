@@ -1,0 +1,25 @@
+#!/bin/bash
+#
+# postinstall
+# RTW89 for macOS
+#
+# Sets ownership and permissions on the installed files and starts rtw89d. The daemon waits for
+# RTW89Legacy.kext; until the kernel extensions are loaded through OpenCore it exits and launchd
+# restarts it every ten seconds.
+#
+# Copyright (c) 2026 NullMoth Systems. All rights reserved.
+# SPDX-License-Identifier: BSD-3-Clause
+#
+ROOT="$3"
+SUPPORT="$ROOT/Library/Application Support/RTW89"
+PLIST="$ROOT/Library/LaunchDaemons/com.nullmoth.rtw89d.plist"
+
+/usr/sbin/chown -R root:wheel "$SUPPORT" "$PLIST"
+/bin/chmod 755 "$SUPPORT/rtw89d" "$SUPPORT/uninstall.sh"
+/bin/chmod 644 "$PLIST"
+/usr/bin/touch "$ROOT/var/log/rtw89d.log"
+
+if [ "$ROOT" = "/" ]; then
+	/bin/launchctl bootstrap system "$PLIST" 2>/dev/null || /bin/launchctl kickstart -k system/com.nullmoth.rtw89d
+fi
+exit 0

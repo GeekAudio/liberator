@@ -1,13 +1,13 @@
 /* guest_sections.c — make the guest's identity segments visible to main-executable section lookups.
  *
  * reuses: guest_infoplist.c's arm point in host.c and its bounded load-command walk; slice_arm64() supplies the slice.
- * new-because: on an unmodified macOS 27 system, WindowServer hit SIGABRT at SkyBridge.m:41 "this functionality can only be
- *   used from the WindowServer process". FURunningInWindowServer is getsectbyname("__SLSERVER", "__slserver") != NULL.
+ * new-because: stock-27 bench: WindowServer SIGABRT, SkyBridge.m:41 "this functionality can only be used from
+ *   the WindowServer process". FURunningInWindowServer is getsectbyname("__SLSERVER", "__slserver") != NULL.
  *
- * The bug: getsectbyname walks the running image's x86_64 header, which is our host. Apple's __SLSERVER and
+ * THE BUG: getsectbyname walks the running image's x86_64 header, which is our host. Apple's __SLSERVER and
  *    __CGSERVER sit in the arm64e slice, so a stock WindowServer did not look like WindowServer to the x86 frameworks.
  *    Same class as __TEXT,__info_plist: identity carried in Mach-O sections that only the guest slice holds.
- * __interpose in the host does not work: dyld ignores it in a main executable (armed = 0).
+ * __interpose in the host DOES NOT WORK: measured with this ruler, dyld ignores it in a main executable (armed = 0).
  * So the host appends those segments to its own in-memory header. Only read-only guest segments the host lacks are
  *    copied, never __LINKEDIT. A guest with none of them never touches the page. dyld read this header before main,
  *    so its image bookkeeping does not change. Section addresses point at the bytes in the guest file map.
@@ -104,13 +104,13 @@ void a2x_guest_sections(const uint8_t *macho, size_t len) {
     fprintf(stderr, "[host] guest sections: added %u segment(s), %zu bytes, reprotect %d\n", nseg, used, kr);
 }
 
-/* The swift @main of an extension is found by section, in __TEXT. ExtensionFoundation (EXExtensionMain) reads
+/* THE SWIFT @main OF AN EXTENSION IS FOUND BY SECTION, IN __TEXT. ExtensionFoundation (EXExtensionMain) reads
       the main image's __TEXT,__swift5_entry: under us that is this host, which has none, so every ExtensionKit/WidgetKit
       extension logged "SwiftUI: Swift entry point data not found" and then trapped (ud2 at -[_EXConnectionHandlerExtension
       willFinishLaunching]+0x43a, "Failed to instantiate connection handler class: (null) principal class: (null)") —
       ~25 widget/control extensions per login, and no extension ever ran.
-   The host already has a __TEXT, so the segment pass above skips it. This adds a second, read-only segment named __TEXT
-      holding only the guest's entry section(s), pointing at the guest's loaded copy (the executable's slide is 0, so the
+    The host already has a __TEXT, so the segment pass above skips it. This adds a SECOND, read-only segment named __TEXT
+      holding only the guest's entry section(s), pointing at the guest's LOADED copy (the executable's slide is 0, so the
       file's section addr is where it is mapped): the int32 in __swift5_entry is relative to its own address, and resolving it
       against the file map would land in the file, not in code. getsectbyname/getsectiondata walk every segment of that
       name; the first __TEXT (the host's, fileoff 0) still decides the slide, which is 0 for this -no_pie host. */
@@ -163,7 +163,7 @@ void a2x_guest_text_entry(const uint8_t *macho, size_t len, uint64_t slide) {
     seg.s.cmd = LC_SEGMENT_64;
     seg.s.cmdsize = (uint32_t)(sizeof seg.s + n * sizeof(struct section_64));
     strncpy(seg.s.segname, "__TEXT", 16);
-    /* libmacho getsectiondata sets slide = mh - vmaddr at every segment named __TEXT, the last one
+    /* MEASURED (gsect-test.sh): libmacho getsectiondata sets slide = mh - vmaddr at EVERY segment named __TEXT, the last one
           passed wins, so vmaddr = the guest section returned the host's base (0x400000000). This segment carries the host
           __TEXT's own vmaddr and no size: the slide stays the host's, and the sections keep their absolute addresses. */
     { const struct segment_command_64 *ht = getsegbyname("__TEXT"); seg.s.vmaddr = ht ? ht->vmaddr : (uint64_t)(uintptr_t)h; }

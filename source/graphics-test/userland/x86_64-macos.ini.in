@@ -1,0 +1,15 @@
+[binaries]
+c = ['@CC@', '-arch', 'x86_64', '-mmacosx-version-min=15.0']
+cpp = ['@CXX@', '-arch', 'x86_64', '-mmacosx-version-min=15.0']
+objc = ['@CC@', '-arch', 'x86_64', '-mmacosx-version-min=15.0']
+ar = 'ar'
+strip = 'strip'
+pkg-config = '@PKGCONFIG@'
+[host_machine]
+system = 'darwin'
+cpu_family = 'x86_64'
+cpu = 'x86_64'
+endian = 'little'
+[properties]
+pkg_config_libdir = '@PKGDIR@'
+sys_root = '@SYSROOT@'

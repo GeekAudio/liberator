@@ -9,6 +9,7 @@
 #include <libkern/c++/OSNumber.h>
 #include "cpuint.h"
 #include "crumb.h"
+#include "s3.h"
 #include <kern/debug.h>
 #include <mach/mach_time.h>
 
@@ -25,7 +26,7 @@ void A2XDumpVectorCounts(void)
     int n = 0, off = 0;
     for (int v = 0; v < 256 && off < (int)sizeof line - 32; v++) {
         if (gA2XVecCount[v]) {
-            off += snprintf(line + off, sizeof line - off, " %02x:%u/%u", v, gA2XVecCount[v], gA2XVecClaimed[v]);
+            off += snprintf(line + off, sizeof line - (size_t)off, " %02x:%u/%u", v, gA2XVecCount[v], gA2XVecClaimed[v]);
             n++;
         }
     }
@@ -118,10 +119,15 @@ bool A2XBootCPU::initNumber(UInt32 n)
     return true;
 }
 
-void A2XBootCPU::initCPU(bool boot) {}
-void A2XBootCPU::quiesceCPU(void) {}
+// The kernel calls these on the processor itself: initCPU when it starts (at boot and after sleep), quiesceCPU when
+// it is taken down for sleep (cpu_sleep, before the halt loop). The sleep code checks the state after waking: a
+// non-boot CPU still marked Running is "Spurious wakeup of cpu N" (IOCPUSleepKernel); only Stopped ones are woken.
+void A2XBootCPU::initCPU(bool boot) { setCPUState(3); }   // kIOCPUStateRunning
+void A2XBootCPU::quiesceCPU(void) { setCPUState(2); }   // kIOCPUStateStopped
 kern_return_t A2XBootCPU::startCPU(vm_offset_t, vm_offset_t) { return KERN_FAILURE; }
-void A2XBootCPU::haltCPU(void) {}
+// Intel sleeps inside the boot CPU's haltCPU (IOCPUSleepKernel); the others are parked by the kernel itself.
+void A2XBootCPU::haltCPU(void) { if (getCPUNumber() == 0) (void)A2XS3SleepBootCPU(); }
+processor_t A2XBootCPU::getMachProcessor(void) { return fMachProc; }
 const OSSymbol *A2XBootCPU::getCPUName(void)
 {
     char n[16];
@@ -212,11 +218,12 @@ bool A2XCPUInterruptController::initController(IOService *platform, const UInt32
         for (UInt32 i = 0; i < fCPUCount; i++) {
             kern_return_t kr = ml_processor_register(fCPU[i], fCPULapic[i], &proc, i == 0, FALSE);
             if (kr != KERN_SUCCESS) IOLog("ACPI: CPU%u (local APIC 0x%x) register: %d\n", i, fCPULapic[i], kr);
+            else fCPU[i]->keepMachProcessor(proc);
         }
     }
 
     // The source count is also the kernel's maximum CPU count (ml_set_max_cpus).
-    if (IOCPUInterruptController::initCPUInterruptController(fCPUCount, fCPUCount) != kIOReturnSuccess) return false;
+    if (IOCPUInterruptController::initCPUInterruptController((int)fCPUCount, (int)fCPUCount) != kIOReturnSuccess) return false;
 
     fBootCPU = fCPU[0];
 
@@ -247,6 +254,7 @@ void A2XCPUInterruptController::startProcessors(void)
     for (UInt32 i = 0; i < fCPUCount; i++) {
         kern_return_t kr = ml_processor_register(fCPU[i], fCPULapic[i], &proc, i == 0, TRUE);
         IOLog("ACPI: CPU%u (local APIC 0x%x) start: %s\n", i, fCPULapic[i], kr == KERN_SUCCESS ? "ok" : "refused");
+        if (kr == KERN_SUCCESS) fCPU[i]->keepMachProcessor(proc);
         if (i) enableCPUInterrupt(fCPU[i]);
     }
 }
@@ -258,8 +266,17 @@ void A2XCPUInterruptController::noteController(IOInterruptController *ctl)
     bool hb, hc;
     UInt32 base  = a2xNumberProp(ctl, "Base Vector Number", 0, &hb);
     UInt32 count = a2xNumberProp(ctl, "Vector Count", 0, &hc);
+    // The platform start makes this controller through IOPCIFamily's IOPCIPlatformInitialize, with 400 vectors from
+    // base 0x70 (read from IOPCIFamily's code in the macOS 27 collections; nothing there makes one without a base).
+    // A controller with no base is refused all the same: an x86 MSI's data word is the vector itself
+    // (GetMessagedInterruptAddress: data = source & 0xff), so sources from 0 would raise the processor's exception
+    // vectors. The line names the controller and what it carried.
     if (!hb || !hc || !count) {
-        IOLog("ACPI: PCI message controller without a vector range; MSI will not be delivered\n");
+        IOLog("ACPI: PCI message controller %s carries %s%s; MSI will not be delivered. A controller without a base "
+              "vector is IOPCIFamily's own, whose sources start at 0: an MSI built from them would carry a processor "
+              "exception vector\n", ctl->getMetaClass()->getClassName(),
+              hb ? "a base vector number" : "no base vector number",
+              hc ? (count ? " and a vector count" : " and an empty vector count") : " and no vector count");
         return;
     }
     fMSIBase  = base;
@@ -309,9 +326,18 @@ static thread_call_t gA2XKickCall;
 static UInt32 gA2XKickVec[8], gA2XKickApic[8];
 static volatile UInt32 gA2XKickN;
 static volatile UInt64 gA2XKicks[8];
-static UInt32 gA2XKickUS = 1000;
+// Off unless a2x_gpukick=<microseconds> asks for it. The kick calls the display driver's interrupt handler without
+// a real event. After the driver re-enables a card's event ring, the card's memory copy of the write position still
+// holds the old value; a handler call at that moment consumes stale entries and leaves the read position ahead of
+// the card's write position, and the card then interrupts without end (about 70,000 a second on one processor).
+// Display interrupts are delivered normally, so the kick is only a diagnostic.
+static UInt32 gA2XKickUS = 0;
 #include <IOKit/pci/IOPCIDevice.h>
 static UInt32 gA2XKickTick;
+// The IOKit PCI family is the PCI interface a kernel extension has. The SDK's "Use PCIDriverKit" deprecation
+// names a user-space framework a kext cannot use, so it is silenced for this PCI code only.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 // Thread context (the kick's own thread call): every display function with MSI enabled, its vector and destination.
 static void A2XKickScan(void)
 {
@@ -361,6 +387,7 @@ static void A2XKickScan(void)
     }
     __atomic_store_n(&gA2XKickN, n, __ATOMIC_RELEASE);
 }
+#pragma clang diagnostic pop
 static void A2XKickFire2(thread_call_param_t, thread_call_param_t)
 {
     if ((gA2XKickTick++ % (1000000 / gA2XKickUS + 1)) == 0) A2XKickScan();   // about once a second

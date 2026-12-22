@@ -20,15 +20,41 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
 sys.path.insert(0, str(REPO))
-sys.path.insert(0, str(REPO / "tools"))
+sys.path[0:0] = [str(REPO / "tools" / g) for g in ("build", "check", "corpus")]
 sys.path.insert(0, str(REPO / "tests"))
 from p1401 import golden_gate as gg, v3_macos27  # noqa: E402
 from test_v3_macos27 import Fixture  # noqa: E402
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[2] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 
 SCRIPT = str(ROOT / "Resources/nullmoth-golden-gate.sh")
 TOOLS = tempfile.mkdtemp(prefix="gg-tools-")
+# The script makes its private copy of a kit with `mktemp -d -t 1401-golden-gate`, and macOS's mktemp -t ignores $TMPDIR (it
+# uses the per-user temp folder), so a second test run sharing the machine saw this run's copy come and go and the leftover
+# check failed. The script also resets PATH, so a stand-in on PATH would not be found. Every script run here therefore gets a
+# BASH_ENV file that defines a `mktemp` function, which puts -t files in a folder private to this run; the leftover check
+# reads only that folder.
+SCRIPT_TMP = os.path.realpath(tempfile.mkdtemp(prefix="gg-tmp-"))
+SHIM_DIR = tempfile.mkdtemp(prefix="gg-shim-")
+SHIM = os.path.join(SHIM_DIR, "mktemp-shim.sh")
+with open(SHIM, "w") as fh:
+    fh.write('# -t NAME -> $GG_TEST_TMP/NAME.XXXXXXXXXX; every other form is the real mktemp\n'
+             'mktemp() {\n  local args=() name=""\n  while [ $# -gt 0 ]; do\n'
+             '    if [ "$1" = -t ] && [ $# -ge 2 ]; then name="$2"; shift 2; else args+=("$1"); shift; fi\n  done\n'
+             '  if [ -n "$name" ]; then /usr/bin/mktemp "${args[@]}" "$GG_TEST_TMP/$name.XXXXXXXXXX"; else /usr/bin/mktemp "${args[@]}"; fi\n}\n')
+
+
+def script_env():
+    env = {k: v for k, v in os.environ.items() if k != v3_macos27.KIT_ENV}
+    env["GG_TEST_TMP"] = SCRIPT_TMP
+    env["BASH_ENV"] = SHIM
+    return env
+
+
+def leftover_copies(folder):
+    return [p for p in os.listdir(folder) if p.startswith("1401-golden-gate")]
 READY = ["--macos-major", "26", "--gpu-id", "2D05", "--disk-free-gb", "110", "--cpu-vendor", "GenuineIntel", "--laptop", "no", "--tools", TOOLS]
 fails = 0
+# private kit folders that were already in the temp folder before this run (left by an earlier killed run) are not this run's
 
 
 def arm(name, ok, detail=""):
@@ -81,6 +107,8 @@ key=$3; [ "$key" = / ] && key=root
 """
 
 
+
+
 def run(step, root, kit="", *more):
     flat, i, more = [], 0, list(more)
     while i < len(more):                       # a Vols, with or without the old option name before it, becomes its options
@@ -94,8 +122,7 @@ def run(step, root, kit="", *more):
             flat.append(more[i])
             i += 1
     args = ["/bin/bash", SCRIPT, step, "--root", root] + (["--kit", kit] if kit else []) + flat
-    env = {k: v for k, v in os.environ.items() if k != v3_macos27.KIT_ENV}
-    r = subprocess.run(args, capture_output=True, text=True, timeout=300, env=env)
+    r = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=300, env=script_env())
     return r.returncode, r.stdout + r.stderr
 
 
@@ -199,10 +226,10 @@ with tempfile.TemporaryDirectory() as td:
         rc == 0 and "NOTE macOS 27 has been started on one desktop PC so far. On a different board or processor generation it is untried" in out
         and "the 1401 USB stick still starts macOS 26" in out, out)
     arm("PC 1 (RTX 5060, Intel desktop, the card it has run on): passes with no extra notice",
-        rc == 0 and "OK NVIDIA card NVIDIA GeForce RTX 5060 (2D05) is one the driver takes" in out and "has not been run on" not in out and SEND not in out, out)
+        rc == 0 and "OK   NVIDIA card NVIDIA GeForce RTX 5060 (2D05) is one the driver takes" in out and "has not been run on" not in out and SEND not in out, out)
     rc, out = run("preflight", fx.efi, fx.kit_path, *pc("2484"))
     arm("PC 2 (RTX 3070, Intel desktop): passes, and is told macOS 27 has not been run on this card, that it is a beta, and how a failure reaches us",
-        rc == 0 and "FAIL" not in out and "OK NVIDIA card NVIDIA GeForce RTX 3070 (2484) is one the driver takes" in out
+        rc == 0 and "FAIL" not in out and "OK   NVIDIA card NVIDIA GeForce RTX 3070 (2484) is one the driver takes" in out
         and "NOTE macOS 27 has not been run on NVIDIA GeForce RTX 3070 yet (so far: NVIDIA GeForce RTX 5060 (2D05)). This is a beta: it may not start. "
         "If macOS 27 does not reach its desktop, " + SEND in out and tree(fx.efi) == before, out)
     rc, out = run("preflight", fx.efi, fx.kit_path, *pc("1B80"))
@@ -265,7 +292,7 @@ with tempfile.TemporaryDirectory() as td:
         "this kit has no macOS 27 graphics for it yet (it carries: nvidia)" in out and tree(fx.efi) == before, out)
     rc, out = run("preflight", fx.efi, applek, *mac([POLARIS], APPLE))
     arm("a kit that carries Apple's drivers accepts a Mac with a Radeon Apple shipped, on the apple path, and says it is untried",
-        rc == 0 and "FAIL" not in out and "OK this Mac has AMD graphics (1002:67DF), which Apple's own driver in this macOS runs, and this kit carries macOS 27 graphics for it" in out
+        rc == 0 and "FAIL" not in out and "OK   this Mac has AMD graphics (1002:67DF), which Apple's own driver in this macOS runs, and this kit carries macOS 27 graphics for it" in out
         and "NOTE graphics path: apple" in out and "macOS 27 has not been started on AMD graphics with this kit yet" in out and out.count(SEND) == 1, out)
     rc, out = run("preflight", fx.efi, applek, *mac([UHD630], APPLE))
     arm("the same kit accepts a Mac whose only graphics are Intel's on Apple's driver", rc == 0 and "Intel graphics (8086:3E92), which Apple's own driver" in out and "NOTE graphics path: apple" in out, out)
@@ -277,6 +304,22 @@ with tempfile.TemporaryDirectory() as td:
     rc, out = run("preflight", fx.efi, applek, *mac([KEPLER], APPLE))
     arm("the same NVIDIA chip with NO driver here that runs it is still refused (no graphics path), naming what was found",
         rc == 1 and out.count("FAIL ") == 1 and "no NVIDIA card the driver takes was found" in out and "10DE:0FE9" in out, out)
+    # A Kepler card on a PC: Apple's macOS 11 Kepler drivers (1401's older-card kit in macOS 26) match by architecture, read
+    # as 10DE:GK100 from NVDAGK100Hal's Info.plist, never as a PCI id
+    GT720, GK = "10DE:1288", "10DE:GK100"
+    rc, out = run("preflight", fx.efi, applek, *mac([GT720], (GK,), card="1288"))
+    arm("a PC whose only NVIDIA card is Kepler, with Apple's Kepler drivers in macOS 26, is accepted on the apple path",
+        rc == 0 and "FAIL" not in out and "NVIDIA graphics (10DE:1288), which Apple's own driver in this macOS runs" in out
+        and "NOTE graphics path: apple" in out and "is a Kepler card" not in out, out)
+    rc, out = run("preflight", fx.efi, applek, *mac([GT720], (), card="1288"))
+    arm("the same card without Apple's Kepler drivers in macOS 26 is refused and told how to get them",
+        rc == 1 and "NOTE NVIDIA card 1288 is a Kepler card" in out and "install the Kepler drivers under Older graphics card drivers" in out, out)
+    rc, out = run("preflight", fx.efi, applek, *mac([GT720, "10DE:2D05"], (GK,), card="2D05"), "--gpu-id", "1288")
+    arm("a Kepler card beside an RTX card keeps the NVIDIA path, with no Kepler note",
+        rc == 0 and "NOTE graphics path: nvidia" in out and "is a Kepler card" not in out, out)
+    rc, out = run("preflight", fx.efi, applek, *mac(["10DE:13C2"], (GK,), card="13C2"))
+    arm("a Maxwell card is not put on Apple's Kepler drivers, even with them in macOS 26",
+        rc == 1 and "graphics path: apple" not in out and "is a Kepler card" not in out, out)
     rc, out = run("preflight", fx.efi, applek, *mac([XE], APPLE))
     arm("that kit refuses Intel graphics only a test driver runs, naming the test path", rc == 1 and out.count("FAIL ") == 1
         and "Intel graphics (8086:9A49), which 1401's test driver runs; this kit has no macOS 27 graphics for it yet (it carries: nvidia, apple)" in out, out)
@@ -287,11 +330,91 @@ with tempfile.TemporaryDirectory() as td:
     rc, out = run("preflight", fx.efi, allk, *mac([XE, POLARIS], APPLE))
     arm("with both kinds present, the chip on Apple's own driver is the one chosen", rc == 0 and "NOTE graphics path: apple" in out and "1002:67DF" in out, out)
     rc, out = run("preflight", fx.efi, allk, *mac([XE, POLARIS], APPLE, card="2D05"))
-    arm("an NVIDIA card the driver takes still wins over both", rc == 0 and "NOTE graphics path: nvidia" in out and "OK NVIDIA card NVIDIA GeForce RTX 5060 (2D05)" in out and "test driver" not in out, out)
+    arm("an NVIDIA card the driver takes still wins over both", rc == 0 and "NOTE graphics path: nvidia" in out and "OK   NVIDIA card NVIDIA GeForce RTX 5060 (2D05)" in out and "test driver" not in out, out)
     rc, out = run("preflight", fx.efi, allk, *mac(["1234:1111"], APPLE))
     arm("a display device from no maker we have a driver for is refused, and named", rc == 1 and "FAIL no NVIDIA card the driver takes was found (found: none; other graphics: 1234:1111)" in out, out)
     rc, out = run("preflight", fx.efi, allk, *mac([], APPLE))
     arm("no graphics at all is refused", rc == 1 and "FAIL no NVIDIA card the driver takes was found (found: none)" in out, out)
+    # NVIDIA cards older than Kepler (Tesla, Fermi): no Metal driver exists for them from anyone. Alone they go on the
+    # test path (firmware framebuffer, no NVRM); beside another chip that chip keeps its route. Either way one sentence.
+    OLDNV = "is older than Kepler (Tesla or Fermi) and no Metal driver exists for it: Liberator cannot accelerate it. A macOS 27 desktop without acceleration on the firmware's screen has started on one PC and has failed on a Mac"
+    for old, kind in (("10DE:06C0", "a Fermi GTX 480"), ("10DE:1080", "a Fermi GTX 580 between the Kepler ranges"),
+                      ("10DE:1244", "a Fermi GTX 550 Ti between the Kepler ranges"), ("10DE:0A65", "a Tesla GT 210")):
+        rc, out = run("preflight", fx.efi, allk, *mac([old], APPLE))
+        arm("a PC whose only graphics is %s is accepted on the test path and told it gets no acceleration on that card" % kind,
+            rc == 0 and "FAIL" not in out and "NOTE graphics path: test" in out
+            and "an NVIDIA card older than Kepler (%s), which no driver accelerates" % old in out
+            and "NOTE NVIDIA card %s %s" % (old[5:], OLDNV) in out and "is a Kepler card" not in out, out)
+    rc, out = run("preflight", fx.efi, allk, *mac(["10DE:06C0", POLARIS], APPLE))
+    arm("a Fermi card beside a Radeon on Apple's driver: the Radeon keeps its route, and the Fermi sentence is said",
+        rc == 0 and "NOTE graphics path: apple" in out and "1002:67DF" in out and OLDNV in out, out)
+    rc, out = run("preflight", fx.efi, allk, *mac(["10DE:06C0", XE], APPLE))
+    arm("a Fermi card beside Intel graphics only a test driver runs: the Intel chip is the one named",
+        rc == 0 and "NOTE graphics path: test" in out and "Intel graphics (8086:9A49), which 1401's test driver runs" in out and OLDNV in out, out)
+    rc, out = run("preflight", fx.efi, applek, *mac(["10DE:06C0"], APPLE))
+    arm("negative: a kit without the test drivers refuses a Fermi-only PC, naming what it carries",
+        rc == 1 and "this kit has no macOS 27 graphics for it yet (it carries: nvidia, apple)" in out and OLDNV in out, out)
+    rc, out = run("preflight", fx.efi, allk, *mac(["10DE:06C0", "10DE:2D05"], APPLE, card="2D05"))
+    arm("control: a Fermi card beside an RTX card keeps the NVIDIA path", rc == 0 and "NOTE graphics path: nvidia" in out
+        and "graphics path: test" not in out, out)
+    rc, out = run("preflight", fx.efi, allk, *mac([GT720], (), card="1288"))
+    arm("control: a Kepler card is not called older than Kepler", "is a Kepler card" in out and OLDNV not in out
+        and "graphics path: test" not in out, out)
+    rc, out = run("preflight", fx.efi, allk, *mac(["10DE:13C2"], APPLE, card="13C2"))
+    arm("control: a Maxwell card alone is not put on the test path as an old card", rc == 1 and OLDNV not in out
+        and "graphics path: test" not in out, out)
+    rc, out = run("preflight", fx.efi, allk, *mac(["10DE:06C0", "10DE:1288"], APPLE))
+    arm("control: a Fermi card beside a Kepler one is not routed as Fermi-only", "graphics path: test" not in out and OLDNV not in out, out)
+    # Sandy Bridge (and Ironlake) Intel graphics: no Metal driver from anyone, like the cards older than Kepler.
+    OLDIG = "is Sandy Bridge or older (HD 2000/3000) and no Metal driver exists for it: Liberator cannot accelerate it. A macOS 27 desktop without acceleration on the firmware's screen has started on one PC and has failed on a Mac"
+    for snb in ("8086:0116", "8086:0102", "8086:0126", "8086:0046"):
+        rc, out = run("preflight", fx.efi, allk, *mac([snb], APPLE))
+        arm("a PC whose only graphics is %s is accepted on the test path, named as unaccelerated, not as a test-driver chip" % snb,
+            rc == 0 and "NOTE graphics path: test" in out and "Intel graphics older than Ivy Bridge (%s), which no driver accelerates" % snb in out
+            and "NOTE Intel graphics %s %s" % (snb[5:], OLDIG) in out and "which 1401's test driver runs" not in out, out)
+    rc, out = run("preflight", fx.efi, allk, *mac(["8086:0116", RX7600], APPLE))
+    arm("Sandy Bridge beside an AMD card the test driver runs: the AMD card is the one named, and the Sandy Bridge sentence is said",
+        rc == 0 and "AMD graphics (1002:7480), which 1401's test driver runs" in out and OLDIG in out, out)
+    rc, out = run("preflight", fx.efi, allk, *mac(["8086:0116", "10DE:06C0"], APPLE))
+    arm("Sandy Bridge beside a Fermi card: the test path, and both sentences", rc == 0 and "NOTE graphics path: test" in out
+        and OLDIG in out and OLDNV in out, out)
+    rc, out = run("preflight", fx.efi, allk, *mac(["8086:0116", "10DE:13C2"], APPLE, card="13C2"))
+    arm("negative: Sandy Bridge beside a Maxwell card without its driver is not a test-path machine", rc == 1 and "graphics path: test" not in out, out)
+    rc, out = run("preflight", fx.efi, applek, *mac(["8086:0116"], APPLE))
+    arm("negative: a kit without the test drivers refuses a Sandy Bridge-only PC, naming what it carries",
+        rc == 1 and "this kit has no macOS 27 graphics for it yet (it carries: nvidia, apple)" in out, out)
+    for ivb in ("8086:0152", "8086:0166"):
+        rc, out = run("preflight", fx.efi, allk, *mac([ivb], APPLE))
+        arm("control: Ivy Bridge %s is not called Sandy Bridge" % ivb, rc == 0 and OLDIG not in out and "older than Ivy Bridge" not in out, out)
+    # Skylake: Apple's Kaby Lake driver runs it when macOS 26 shows it as a Kaby Lake chip (registry device-id 5916).
+    SKL = "is a Skylake chip (HD 510-580): macOS 27 starts it on the test driver"
+    rc, out = run("preflight", fx.efi, allk, *mac(["8086:1912"], APPLE))
+    arm("a Skylake chip shown as itself goes on the test path, and is told how to get Apple's Kaby Lake driver",
+        rc == 0 and "NOTE graphics path: test" in out and "NOTE Intel graphics 1912 " + SKL in out
+        and "as startup files built by 1401 do: build them with 1401, restart macOS 26, then run Golden Gate again" in out, out)
+    rc, out = run("preflight", fx.efi, allk, *mac(["8086:5916"], APPLE + ("8086:5916",)))
+    arm("a Skylake chip macOS 26 shows as Kaby Lake (5916, on Apple's driver there) goes on the apple path, with no Skylake sentence",
+        rc == 0 and "NOTE graphics path: apple" in out and SKL not in out, out)
+    rc, out = run("preflight", fx.efi, allk, *mac(["8086:1912"], APPLE + ("8086:1912",)))
+    arm("control: a Skylake chip a driver in this macOS runs is on the apple path, with no Skylake sentence",
+        rc == 0 and "NOTE graphics path: apple" in out and SKL not in out, out)
+    rc, out = run("preflight", fx.efi, allk, *mac(["8086:5912"], APPLE))
+    arm("control: a Kaby Lake chip on the test path gets no Skylake sentence", "NOTE graphics path: test" in out and SKL not in out, out)
+    # Ivy Bridge, Haswell, Broadwell: Apple's macOS 12 drivers once 1401's Intel set is in macOS 26, else the test driver.
+    SETTEST = "(Ivy Bridge, Haswell or Broadwell) starts on macOS 27's test driver, which is not proven to accelerate it. For Apple's accelerated driver, install it in macOS 26 first: in 1401, Build and install under Older graphics card drivers (Intel HD 4000 - Iris Pro 6200)"
+    SETAPPLE = "(Ivy Bridge, Haswell or Broadwell) runs on Apple's macOS 12 Intel drivers that 1401 installed in macOS 26, and macOS 27 carries them over"
+    for ig in ("8086:0162", "8086:0412", "8086:1616"):
+        rc, out = run("preflight", fx.efi, allk, *mac([ig], APPLE))
+        arm("%s without 1401's Intel set in macOS 26: the test path, and one sentence on how to get Apple's accelerated driver" % ig,
+            rc == 0 and "NOTE graphics path: test" in out and "NOTE Intel graphics %s %s" % (ig[5:], SETTEST) in out and SETAPPLE not in out, out)
+        rc, out = run("preflight", fx.efi, allk, *mac([ig], APPLE + (ig,)))
+        arm("%s with the set's accelerator in macOS 26: the apple path, and one sentence saying so" % ig,
+            rc == 0 and "NOTE graphics path: apple" in out and "NOTE Intel graphics %s %s" % (ig[5:], SETAPPLE) in out and SETTEST not in out, out)
+    rc, out = run("preflight", fx.efi, allk, *mac(["8086:0162", POLARIS], APPLE))
+    arm("control: Ivy Bridge beside a Radeon on Apple's driver: the apple path, and no test-driver sentence for the Intel chip",
+        rc == 0 and "NOTE graphics path: apple" in out and SETTEST not in out and SETAPPLE not in out, out)
+    rc, out = run("preflight", fx.efi, allk, *mac([UHD630], APPLE))
+    arm("control: Coffee Lake on Apple's driver gets neither Intel set sentence", SETTEST not in out and SETAPPLE not in out, out)
     rc, out = run("preflight", fx.efi, fx.kit_path, "--macos-major", "26", "--gpu-id", "2D05", "--disk-free-gb", "91", "--cpu-vendor", "GenuineIntel", "--laptop", "no", "--tools", TOOLS)
     rc2, out2 = run("preflight", fx.efi, fx.kit_path, "--macos-major", "26", "--gpu-id", "2D05", "--disk-free-gb", "92", "--cpu-vendor", "GenuineIntel", "--laptop", "no", "--tools", TOOLS)
     arm("room is one number, from the kit scripts' own figures: 92 GB passes, 91 GB is refused",
@@ -312,7 +435,7 @@ with tempfile.TemporaryDirectory() as td:
     rc, out = run("preflight", fx.efi, fx.kit_path, *kept, "--disk-free-gb", "66")
     arm("a link in that folder is not counted as a download", rc == 0 and "66 GB needed (26 GB is already downloaded)" in out, out)
     rc, out = run("preflight", fx.efi, fx.kit_path, "--macos-major", "15", "--gpu-id", "2D05", "--disk-free-gb", "110", "--cpu-vendor", "GenuineIntel", "--laptop", "no", "--tools", TOOLS)
-    arm("Golden Gate starts from macOS 15 as well as 26", rc == 0 and "OK this Mac runs macOS 15; Golden Gate starts from macOS 15 or 26" in out, out)
+    arm("Golden Gate starts from macOS 15 as well as 26", rc == 0 and "OK   this Mac runs macOS 15; Golden Gate starts from macOS 15 or 26" in out, out)
     # what the later steps need from the running macOS is probed before anything is staged; a miss is said in one
     # fixed sentence that names the way out, and no version number is refused by itself
     SYSMSG = "cannot prepare macOS 27. Update to macOS 26.7.1, then run Golden Gate again. Reason: "
@@ -328,8 +451,10 @@ with tempfile.TemporaryDirectory() as td:
         tdir = stand_in_tools(os.path.join(td, "tools-old-" + os.path.basename(rel)), broken=(rel,))
         rc, out = run("preflight", fx.efi, fx.kit_path, *[tdir if a == TOOLS else a for a in READY])
         arm(f"a macOS whose {os.path.basename(rel)} answers differently: the same sentence, with that reason", rc == 1 and SYSMSG + word in out, out)
-    # the model: this card's generation by default, the kit's own when asked (the second attempt if 27 does not start)
-    for name, more, model, word in (("by default an RTX 50 PC is staged as the model for its generation", [], "Mac17,15", "NOTE model: Mac17,15"),
+    # the model: this kind of machine's by default, the kit's own when asked (the second attempt if 27 does not start)
+    for name, more, model, word in (("by default a desktop PC is staged as the model for its kind of machine, and is told the model, the board ID and the rule",
+                                     [], "Mac15,14", "NOTE model: Mac15,14 (Mac Studio, board ID J575dAP, which Apple's Software Update keys its macOS 27 updates on). The model follows the kind of machine: "
+                                     "a desktop is a Mac Studio, a laptop on built-in graphics a MacBook Air, a laptop with a graphics card a MacBook Pro"),
                                     ("with --kit-model the same PC keeps the model the kit sets", ["--kit-model"], "Mac15,14", "NOTE model: Mac15,14 (kept from the kit, as asked)")):
         m = fresh(td, "model" + str(len(more)))
         serial0 = plistlib.load(open(os.path.join(m.efi, "EFI", "OC", "config.plist"), "rb"))["PlatformInfo"]["Generic"].get("SystemSerialNumber")
@@ -337,12 +462,44 @@ with tempfile.TemporaryDirectory() as td:
         g = plistlib.load(open(os.path.join(m.efi, "EFI", gg.STAGED, "config.plist"), "rb"))["PlatformInfo"]["Generic"]
         arm(name + (", and the serial is left as it was" if more else ""),
             rc == 0 and g["SystemProductName"] == model and word in out and (not more or g.get("SystemSerialNumber") == serial0), out + repr(g))
+    _bq = plistlib.load(open(os.path.join(m.efi, "EFI", gg.STAGED, "config.plist"), "rb")).get("Booter", {}).get("Quirks", {})
+    arm("an NVIDIA PC's macOS 27 startup files cap the GPU BAR macOS is given at 256 MB (ResizeAppleGpuBars 8)",
+        _bq.get("ResizeAppleGpuBars") == 8, repr(_bq.get("ResizeAppleGpuBars")))
+    # The cap is kept off a value someone chose: at staging one in the PC's own files that 1401 and OpenCore do not
+    # write themselves (not -1, not 0, not absent); on a renewal one in the macOS 27 files in use other than the 8.
+    def bar_of(path):
+        return plistlib.load(open(path, "rb")).get("Booter", {}).get("Quirks", {}).get("ResizeAppleGpuBars")
+
+    def set_bar(path, value):
+        c = plistlib.load(open(path, "rb"))
+        q = c.setdefault("Booter", {}).setdefault("Quirks", {})
+        q.pop("ResizeAppleGpuBars", None) if value is None else q.update({"ResizeAppleGpuBars": value})
+        plistlib.dump(c, open(path, "wb"))
+    for own, want in ((None, 8), (-1, 8), (0, 8), (5, 5), (10, 10)):
+        b = fresh(td, "bar" + str(own))
+        set_bar(os.path.join(b.efi, "EFI", "OC", "config.plist"), own)
+        rc, out = run("stage", b.efi, b.kit_path, "--gpu-id", "2D05", "--device-id", "0BDA-8922", "--laptop", "no")
+        arm(f"an NVIDIA PC whose own files have ResizeAppleGpuBars {'absent' if own is None else own}: staged with {want}"
+            + (", kept and said so" if want != 8 else " (not a choice of the user's)"),
+            rc == 0 and bar_of(os.path.join(b.efi, "EFI", gg.STAGED, "config.plist")) == want
+            and ("ResizeAppleGpuBars %d" % want in out) == (want != 8), out)
+    for in_use, want in ((-1, -1), (8, 8)):
+        b = fresh(td, "barrf" + str(in_use))
+        run("stage", b.efi, b.kit_path, "--gpu-id", "2D05", "--device-id", "0BDA-8922", "--laptop", "no")
+        rc0, out0 = run("activate", b.efi, b.kit_path, "--confirm")
+        set_bar(os.path.join(b.efi, "EFI", "OC", "config.plist"), in_use)
+        mp = os.path.join(b.kit_path, v3_macos27.MANIFEST)
+        m = json.load(open(mp)); m["kit"] = m.get("kit", "kit") + " (newer)"; json.dump(m, open(mp, "w"))
+        rc, out = run("refresh", b.efi, b.kit_path, "--confirm", "--macos-major", "26", "--gpu-id", "2D05", "--device-id", "0BDA-8922", "--laptop", "no")
+        arm(f"a renewal where the macOS 27 files in use have ResizeAppleGpuBars {in_use}: the new files have {want}"
+            + (" (changed by hand after 1401 wrote 8: kept, and said so)" if want != 8 else " (1401's own value, nothing said)"),
+            rc0 == 0 and rc == 0 and "are now this kit's" in out and bar_of(os.path.join(b.efi, "EFI", "OC", "config.plist")) == want
+            and ("ResizeAppleGpuBars %d" % want in out) == (want != 8), out)
     setup_text = (ROOT / "Resources/nullmoth-setup.sh").read_text()
-    # The app's own flow keeps the kit's model (the one that has started macOS 27) unless the card's model is asked
-    # for: the model for the card's generation has not started macOS 27 on a real PC yet.
-    arm("setup keeps the kit's model by default, hands --kit-model to the stage step only, and takes --card-model to turn it off",
-        "--card-model) GGCARDMODEL=1;;" in setup_text and '$([ "$1" = stage ] && [ -z "${GGCARDMODEL:-}" ] && echo --kit-model)' in setup_text
-        and '[ -n "${GGKITMODEL:-}" ] && echo --kit-model' not in setup_text)
+    # The app's own flow gives the model for the kind of machine; --kit-model (the second attempt) keeps the kit's.
+    arm("setup gives the kind-of-machine model by default and hands --kit-model to the stage step only when asked",
+        "--kit-model) GGKITMODEL=1;;" in setup_text and '$([ "$1" = stage ] && [ -n "${GGKITMODEL:-}" ] && echo --kit-model)' in setup_text
+        and '[ -z "${GGCARDMODEL:-}" ] && echo --kit-model' not in setup_text)
     os.remove(os.path.join(fx.efi, ".1401-build"))
     rc, out = run("preflight", fx.efi, fx.kit_path, *READY)
     # testers with their own PC OpenCore files were refused and got past it by creating the marker by hand; the rest
@@ -372,6 +529,10 @@ with tempfile.TemporaryDirectory() as td:
         c["Kernel"]["Add"] += [kx("RestrictEvents.kext", "27.99.99"), kx("CatalinaIntelI210Ethernet.kext", ""),
                                kx("AppleIntelCPUPowerManagement.kext", ""), kx("OldOnly.kext", "24.99.99")]
         c["PlatformInfo"]["Generic"]["SystemProductName"] = ""  # a patcher config keeps the Mac's own identity
+        c.setdefault("Booter", {})["Patch"] = [   # the patcher's boot loader patches for macOS 26
+            {"Comment": "Skip Board ID check", "Enabled": True, "Find": b"", "Replace": b""},
+            {"Comment": "Patch SkipLogo", "Enabled": True, "Find": b"", "Replace": b""},
+            {"Comment": "Reroute HW_BID to OC_BID", "Enabled": True, "Find": b"", "Replace": b""}]
         plistlib.dump(c, open(cp, "wb"))
         return m
 
@@ -408,7 +569,12 @@ with tempfile.TemporaryDirectory() as td:
     arm("what the kit marks for an NVIDIA machine is left out on other graphics, and the rest of the kit is there",
         "NetArm2x86IOAPIC.kext" not in lim and "A2XACPIPlatform.kext" in lim and "a2x_exec_hook.kext" in lim, repr(sorted(lim)))
     arm("what the kit marks for a PC is left out on a Mac, and the other kit arguments are added", " -vsmcbeta " not in args27 and " -no_compat_check " in args27, args27)
-    arm("a real Mac keeps its own model, and is told so", sc["PlatformInfo"]["Generic"].get("SystemProductName") == "" and "NOTE model: this Mac's own (not changed)" in out, out)
+    _mq = plistlib.load(open(os.path.join(mac1.efi, "EFI", "OC", "config.plist"), "rb")).get("Booter", {}).get("Quirks", {})
+    arm("a real Mac keeps its own GPU BAR setting",
+        sc.get("Booter", {}).get("Quirks", {}).get("ResizeAppleGpuBars") == _mq.get("ResizeAppleGpuBars") != 8,
+        repr((sc.get("Booter", {}).get("Quirks", {}).get("ResizeAppleGpuBars"), _mq.get("ResizeAppleGpuBars"))))
+    arm("a real Mac keeps its own model, gets no board ID argument, and is told so",
+        sc["PlatformInfo"]["Generic"].get("SystemProductName") == "" and "a2xtarget" not in args27 and "NOTE model: this Mac's own (not changed)" in out, out + args27)
     # 2d-i. an OpenCore Legacy Patcher config is the same place and shape as any Mac's own: it is taken, and a config
     # that is not whole (or not there at all) is refused with the reason, not with a bare "not a 1401 build"
     def oclp_variant(name, change):
@@ -457,7 +623,70 @@ with tempfile.TemporaryDirectory() as td:
         '[ "$1" = apple ] && [ -n "${EFIKIND:-}" ] && [ "$EFIKIND" != mac ] && return 1' not in open(SCRIPT).read(), "")
     arm("the kit's Apple package is selected by the graphics path for a real Mac, and the driver installer is told the machine kind",
         'case "$GFX" in apple|test) khas "driver_$GFX.dir"' in open(SCRIPT).read()
-        and open(SCRIPT).read().count('GG_EFIKIND=$(is_mac_efi && echo mac || echo pc)') == 2, "")
+        and open(SCRIPT).read().count('GG_EFIKIND=$(is_mac_efi && echo mac || echo pc)') == 3   # finish's two runs + the Maxwell/Pascal copy's dry run
+        and open(SCRIPT).read().count('GG_EFIKIND=$(machine_kind)') == 2, "")  # finish reads the config; local asks the running system
+    # On macOS 27 (local) the startup partition is not opened: the loaded drivers say which kind of machine this is
+    def kind_with(loaded):
+        with tempfile.TemporaryDirectory() as td:
+            os.makedirs(os.path.join(td, "usr/bin"))
+            k = os.path.join(td, "usr/bin/kmutil")
+            with open(k, "w") as f: f.write("#!/bin/bash\n" + ("printf '%s\\n' " + " ".join(repr(x) for x in loaded) if loaded else "exit 1") + "\n")
+            os.chmod(k, 0o755)
+            src = open(SCRIPT).read(); fn = src[src.index("machine_kind() {"):src.index("\n}\n", src.index("machine_kind() {")) + 3]
+            return subprocess.run(["/bin/bash", "-c", fn + 'C=/nonexistent; TOOLS="$1"; machine_kind', "_", td],
+                                  capture_output=True, text=True).stdout.strip()
+    k = kind_with(["com.apple.driver.AppleSMC (3.1.9)", "as.vit9696.VirtualSMC (1.3.8)"])
+    arm("local on a PC: VirtualSMC is loaded, so the driver installer is told pc", k == "pc", k)
+    k = kind_with(["com.apple.driver.AppleSMC (3.1.9)", "com.apple.driver.ACPI_SMC_PlatformPlugin (1.0.0)"])
+    arm("local on a real Mac: only Apple's SMC is loaded, so the driver installer is told mac", k == "mac", k)
+    k = kind_with([])
+    arm("local when the loaded drivers cannot be read: pc, the narrower carry", k == "pc", k)
+    arm("refresh on macOS 27: a real Mac on Apple's graphics is renewed there, a PC on other graphics is sent to macOS 26",
+        '[ "$GFX" = nvidia ] || { [ "$GFX" = apple ] && is_mac_efi; } || from_ok || { rm -rf "$SCR"; stop "on this PC' in open(SCRIPT).read()
+        and open(SCRIPT).read().index('C="$EFI/$KEPT/config.plist"') < open(SCRIPT).read().index('[ "$GFX" = apple ] && is_mac_efi; }'), "")
+    # A Mac renewed on macOS 27 keeps its own boot loader patch settings and its own efiruntime: the Mac Pro 6,1 starts
+    # macOS 27 with the board ID patch on, which a first setup turns off.
+    def keep_booter(staged, own):
+        with tempfile.TemporaryDirectory() as td:
+            for d, pats in (("SCR/OC", staged), ("EFI/OC", own)):
+                os.makedirs(os.path.join(td, d))
+                plistlib.dump({"Booter": {"Patch": [{"Comment": c, "Enabled": e} for c, e in pats]}}, open(os.path.join(td, d, "config.plist"), "wb"))
+            src = open(SCRIPT).read()
+            pex = src[src.index("pex() {"):src.index("\n", src.index("pex() {")) + 1]
+            i = src.index("    # The boot loader patches (board ID, logo) are turned off for a first macOS 27 setup")
+            loop = src[i:src.index("\n    done\n", i) + len("\n    done\n")]
+            r = subprocess.run(["/bin/bash", "-c", 'stop() { echo "STOP $*"; exit 1; }; note() { echo "NOTE $*"; }; ' + pex
+                                + 'EFI="$1/EFI"; SCR="$1/SCR"\n' + loop, "_", td], capture_output=True, text=True)
+            got = [x["Enabled"] for x in plistlib.load(open(os.path.join(td, "SCR/OC/config.plist"), "rb"))["Booter"]["Patch"]]
+            return got, r.stdout + r.stderr
+    BID, LOGO, HW = "Skip Board ID check", "Patch SkipLogo", "Reroute HW_BID to OC_BID"
+    got, o = keep_booter([(BID, False), (LOGO, False), (HW, True)], [(BID, True), (LOGO, False), (HW, True)])
+    arm("renewal on macOS 27: a Mac that starts with the board ID patch on keeps it on (and its logo patch off), and says so",
+        got == [True, False, True] and "kept this Mac's own setting of the boot loader patch 'Skip Board ID check' (true)" in o, o + repr(got))
+    got, o = keep_booter([(BID, False), (LOGO, False)], [(BID, False), (LOGO, False)])
+    arm("control: a Mac that starts with both off keeps them off, with no note", got == [False, False] and "kept" not in o, o + repr(got))
+    got, o = keep_booter([(BID, False), (HW, True)], [(HW, False)])
+    arm("control: a patch the Mac's own files do not have keeps the kit's setting, and other patches are not touched",
+        got == [False, True] and "kept" not in o, o + repr(got))
+    arm("renewal keeps a Mac's own efiruntime beside its platform driver and exec hook",
+        "for k in A2XACPIPlatform.kext a2x_exec_hook.kext efiruntime.kext; do" in open(SCRIPT).read(), "")
+    # chain_trusted: a group-writable folder is refused unless it is the mount point of a read-only volume
+    src_gg = open(SCRIPT).read()
+    arm("chain_trusted lets a group-writable folder pass only as a read-only mount point",
+        'case "$(stat -f %Lp "$d" 2>/dev/null)" in \'\'|*[2367]|*[2367]?) ro_mount "$d" || return 1;; esac' in src_gg, "")
+    def ro(info, d):
+        with tempfile.TemporaryDirectory() as td:
+            os.makedirs(os.path.join(td, "usr/sbin")); m = os.path.join(td, "usr/sbin/diskutil")
+            with open(m, "w") as f: f.write("#!/bin/bash\n[ \"$2\" = / ] || exit 1\ncat <<'X'\n" + info + "\nX\n")
+            os.chmod(m, 0o755); src = open(SCRIPT).read(); fn = src[src.index("ro_mount() {"):src.index("\nchain_trusted() {")]
+            return subprocess.run(["/bin/bash", "-c", fn + '\nTOOLS="$1"; ro_mount "$2" && echo ro || echo rw', "_", td, d],
+                                  capture_output=True, text=True).stdout.strip()
+    ro_info = "   Volume Name:               macOS 27\n   Volume Read-Only:          Yes (read-only mount flag set)"
+    rw_info = "   Volume Name:               macOS 27\n   Volume Read-Only:          No"
+    r = ro(ro_info, "/"); arm("ro_mount: the PC's read-only system volume at / reads read-only", r == "ro", r)
+    r = ro(rw_info, "/"); arm("ro_mount: a writable system volume at / is not excepted", r == "rw", r)
+    r = ro(ro_info, "/Volumes/Image"); arm("ro_mount: only / is ever excepted, never another read-only mount", r == "rw", r)
+    r = ro("   Volume Name:  Read-Only: Yes\n   Volume Read-Only:          No", "/"); arm("ro_mount: a volume name that imitates the flag does not pass", r == "rw", r)
     base_args = json.load(open(os.path.join(fx.kit_path, v3_macos27.MANIFEST))).get("boot_args", [])
     mp_kit = mac_kit("kit-mp6", graphics=["nvidia", "apple"], boot_args=base_args + ["a2x_pcibus=0x10010fe", "a2x_nondrv=1"],
                      only={"nvidia": ["NetArm2x86IOAPIC.kext"], "pc": ["-vsmcbeta"], "macpro6": ["a2x_pcibus=0x10010fe", "a2x_nondrv=1"]},
@@ -479,16 +708,36 @@ with tempfile.TemporaryDirectory() as td:
     for other in ("MacBookPro11,1", "MacPro7,1", "iMac14,2"):
         rc, out, a = staged_args("mp6-" + other.replace(",", ""), "--model", other)
         arm(f"{other} never gets them", rc == 0 and "a2x_pcibus" not in a and "a2x_nondrv" not in a and " -no_compat_check " in a, out + a)
+    rc, out, a = staged_args("imac19", "--model", "iMac19,1")
+    arm("a real Mac whose macOS 26 config lacks macOS 27's AMFI arguments gets them once, and the VT-d mapper off",
+        rc == 0 and all(f" {x} " in a for x in v3_macos27.NEED27_ARGS) and a.split().count("amfi=0x80") == 1
+        and sum(t.startswith("amfi=") for t in a.split()) == 1 and " a2x_vtdmap=0 " in a, out + a)
+    rc, out, a = staged_args("mp6-vtd", "--model", "MacPro6,1")
+    arm("control: the Mac Pro (Late 2013) keeps the VT-d mapper", rc == 0 and "a2x_vtdmap" not in a, out + a)
+    im = real_mac("imac19-booter")
+    rc, out = run("stage", im.efi, mp_kit, *STAGEARGS, "--model", "iMac19,1")
+    _bp27 = [p["Enabled"] for p in plistlib.load(open(os.path.join(im.efi, "EFI", gg.STAGED, "config.plist"), "rb")).get("Booter", {}).get("Patch", [])] if rc == 0 else []
+    _bp26 = [p["Enabled"] for p in plistlib.load(open(os.path.join(im.efi, "EFI", "OC", "config.plist"), "rb")).get("Booter", {}).get("Patch", [])]
+    arm("a real Mac's board ID and logo boot loader patches are off in the macOS 27 copy only; others and macOS 26's stay on",
+        rc == 0 and _bp27 == [False, False, True] and _bp26 == [True, True, True] and "is off for macOS 27" in out, out + repr((_bp27, _bp26)))
+    pcb = fresh(td, "pc-booter")
+    _cp = os.path.join(pcb.efi, "EFI", "OC", "config.plist"); _c = plistlib.load(open(_cp, "rb"))
+    _c.setdefault("Booter", {})["Patch"] = [{"Comment": "Skip Board ID check", "Enabled": True, "Find": b"", "Replace": b""}]
+    plistlib.dump(_c, open(_cp, "wb"))
+    rc, out = run("stage", pcb.efi, pcb.kit_path, "--macos-major", "26", "--gpu-id", "2D05", "--cpu-vendor", "GenuineIntel", "--laptop", "no")
+    _pb = [p["Enabled"] for p in plistlib.load(open(os.path.join(pcb.efi, "EFI", gg.STAGED, "config.plist"), "rb")).get("Booter", {}).get("Patch", [])] if rc == 0 else []
+    arm("control: a PC's boot loader patches are left as they are", rc == 0 and _pb == [True], out + repr(_pb))
 
     # 2d-iii. the startup log (opt-in): boot arguments that make a failed start say why; off by default
     rc, out, a = staged_args("sl-on", "--startlog", "yes")
-    arm("the startup log adds the verbose screen, the heartbeat and the break-in argument, and says so",
-        rc == 0 and " -v " in a and " a2xbusydump=2 " in a and " debug=0x104 " in a and "NOTE startup log: on" in out, out + a)
+    arm("the startup log adds the verbose screen and the break-in argument, and says so",
+        rc == 0 and " -v " in a and " debug=0x104 " in a and "a2xbusydump" not in a and "NOTE startup log: on" in out, out + a)
     rc, out, a = staged_args("sl-off")
     arm("without it none of them is added, and a2x_conlive never is", rc == 0 and " debug=0x104 " not in a and "a2xbusydump" not in a
         and "a2x_conlive" not in a and "startup log: on" not in out, out + a)
     rc, out, a = staged_args("sl-both", "--startlog", "yes", "--model", "MacPro6,1")
-    arm("it composes with the Mac Pro arguments and adds each name once", rc == 0 and a.count(" a2xbusydump=2 ") == 1 and " a2x_pcibus=0x10010fe " in a
+    arm("it composes with the Mac Pro arguments and adds each name once, and never the busy-dump diagnostic",
+        rc == 0 and "a2xbusydump" not in a and " a2x_pcibus=0x10010fe " in a and " debug=0x104 " in a
         and "a2x_conlive" not in a, out + a)
 
     # 2e. kernel patches. A patch list written for macOS 26 ends at 25.99.99, and an AMD PC does not start without
@@ -537,7 +786,7 @@ with tempfile.TemporaryDirectory() as td:
         second.get("Find") == b"\x48\x3b\x0f\x82" and second.get("Base") == "_second" and second.get("Limit") == 64
         and second.get("MinKernel") == "27.0.0" and [p["Comment"] for p in sp].count("NullMoth | exact - second place | macOS 27") == 1, repr(second))
     arm("a patch the kit does not name keeps its limit and is named in the result, with nothing of its text run",
-        lim("stranger; `rm -rf` $(x)") == "25.99.99" and "1 kernel patch(es) of this PC were not checked against macOS 27 and stay off there: stranger" in out, out)
+        lim("stranger; `rm -rf` $(x)") == "25.99.99" and "1 kernel patch(es) of this PC were never checked against macOS 27 and stay off there: stranger" in out, out)
     arm("the result says how many were carried and how many replaced", "NOTE kernel patches for macOS 27: 2 carried as they are" in out and "1 replaced by the kit's own" in out, out)
     arm("a patch that ended before macOS 26, one that is switched off and one that already reaches 27 are left exactly as they were",
         lim("known bytes, ended before 26") == "24.99.99" and lim("known bytes, switched off") == "25.99.99" and by["known bytes, switched off"]["Enabled"] is False
@@ -614,8 +863,9 @@ with tempfile.TemporaryDirectory() as td:
     # 3. stage makes what the builder makes, and leaves EFI/OC alone
     a, b = fresh(td, "py"), fresh(td, "sh")
     oc_before = tree(os.path.join(b.efi, "EFI", "OC"))
-    gg.stage(a.efi, a.kit_path, a.report)
-    rc, out = run("stage", b.efi, b.kit_path, "--device-id", "0BDA-8922", "--gpu-id", "0000")
+    # with the kit's model kept: the configuration these are compared with below carries that model
+    gg.stage(a.efi, a.kit_path, a.report, kit_model=True)
+    rc, out = run("stage", b.efi, b.kit_path, "--device-id", "0BDA-8922", "--gpu-id", "0000", "--kit-model")
     arm("stage succeeds", rc == 0 and "RESULT ok" in out, out)
     arm("stage left EFI/OC byte for byte", tree(os.path.join(b.efi, "EFI", "OC")) == oc_before)
     pa, sb = (tree(os.path.join(x.efi, "EFI", gg.STAGED), parsed=True) for x in (a, b))
@@ -650,8 +900,8 @@ with tempfile.TemporaryDirectory() as td:
     arm("and match the configuration that booted macOS 27.2",
         bool(cfg) and v3_macos27.diff_reference(cfg, b.ref, b.kit, os.path.join(b.efi, "EFI", gg.STAGED, "Kexts"), b.ref_kexts) == [],
         v3_macos27.diff_reference(cfg, b.ref, b.kit) if cfg else "no config")
-    # model identity: the script and the builder give an RTX 50 the same model, and leave an RTX 30 with the kit's
-    for did, want in (("2D05", "Mac17,15"), ("2504", "Mac15,14")):
+    # model identity: the script and the builder give a desktop the same model (the kit's Mac15,14) whatever its card
+    for did in ("2D05", "2504"):
         ia, ib = fresh(td, "idpy" + did), fresh(td, "idsh" + did)
         for x in (ia, ib):                                    # a PC's own serial and UUID, as every real config has
             cp = os.path.join(x.efi, "EFI", "OC", "config.plist"); c0 = plistlib.load(open(cp, "rb"))
@@ -660,20 +910,106 @@ with tempfile.TemporaryDirectory() as td:
         gg.stage(ia.efi, ia.kit_path, {"GPU": {"card": {"Manufacturer": "NVIDIA", "Device Type": "Discrete GPU", "Device ID": "10DE-" + did}}})
         run("stage", ib.efi, ib.kit_path, "--device-id", "none", "--gpu-id", did)
         ca, cb = (plistlib.load(open(os.path.join(x.efi, "EFI", gg.STAGED, "config.plist"), "rb")) for x in (ia, ib))
-        arm(f"card {did}: the script and the builder agree, and the model is {want}",
-            ca == cb and cb["PlatformInfo"]["Generic"]["SystemProductName"] == want, cb["PlatformInfo"]["Generic"])
-        base = plistlib.load(open(os.path.join(ib.efi, "EFI", "OC", "config.plist"), "rb"))["PlatformInfo"]["Generic"]
-        was, now = base.get("SystemSerialNumber"), cb["PlatformInfo"]["Generic"].get("SystemSerialNumber")
-        if did == "2D05":
-            arm(f"card {did}: the model changed, so the serial follows it: a new 10-character serial, the same from the script and the builder",
-                bool(was) and now != was and len(now or "") == 10 and set(now) <= set(v3_macos27.SERIAL_ALPHABET)
-                and now == ca["PlatformInfo"]["Generic"].get("SystemSerialNumber")
-                and now == v3_macos27.serial_for_model(was, base.get("SystemUUID"), want), (was, now))
-            run("cancel", ib.efi, ib.kit_path, "--confirm"); run("stage", ib.efi, ib.kit_path, "--device-id", "none", "--gpu-id", did)
-            again = plistlib.load(open(os.path.join(ib.efi, "EFI", gg.STAGED, "config.plist"), "rb"))["PlatformInfo"]["Generic"].get("SystemSerialNumber")
-            arm(f"card {did}: staging the same PC again gives the same serial, never a third identity", again == now, (now, again))
-        else:
-            arm(f"card {did}: no model is chosen for this card, so the serial is kept", bool(was) and now == was, (was, now))
+        arm(f"card {did}: the script and the builder agree, and a desktop's model is the kit's Mac15,14",
+            ca == cb and cb["PlatformInfo"]["Generic"]["SystemProductName"] == "Mac15,14", cb["PlatformInfo"]["Generic"])
+        arm(f"card {did}: a desktop keeps its own serial, since the model did not change from the kit's",
+            cb["PlatformInfo"]["Generic"].get("SystemSerialNumber") == "C02ABCDEHX87", cb["PlatformInfo"]["Generic"].get("SystemSerialNumber"))
+
+    # The kind of machine decides the model and the board ID. Every row of the table, and a laptop with a card alone:
+    # the script (told the machine through its test inputs) and the builder (told it through a scan report) give the
+    # same model and serial. The board ID is handed to the system installer at finish time, so it is never in the config.
+    ROWS = {"desktop": ("Mac15,14", "J575dAP"), "air": ("Mac17,3", "J813AP"), "pro": ("Mac17,9", "J714sAP")}   # as decided; not read from the code
+    SER0, UUID0 = "C02ABCDEHX87", "11111111-2222-3333-4444-555555555555"
+
+    def target_args(cfg):    # the board ID never reaches boot-args
+        return [a for v in cfg["NVRAM"]["Add"].values() if isinstance(v, dict) for a in (v.get("boot-args") or "").split() if "target" in a]
+
+    def own_numbers(x):
+        cp = os.path.join(x.efi, "EFI", "OC", "config.plist"); c0 = plistlib.load(open(cp, "rb"))
+        c0["PlatformInfo"]["Generic"].update({"SystemSerialNumber": SER0, "SystemUUID": UUID0})
+        plistlib.dump(c0, open(cp, "wb"))
+
+    NV_GPU = {"Manufacturer": "NVIDIA", "Device Type": "Discrete GPU", "Device ID": "10DE-28A0"}
+    RADEON = {"Manufacturer": "AMD", "Device Type": "Discrete GPU", "Device ID": "1002-7340"}
+    INTEL = {"Manufacturer": "Intel", "Device Type": "Integrated GPU", "Device ID": "8086-A7A0"}
+    APU = {"Manufacturer": "AMD", "Device Type": "Integrated GPU", "Device ID": "1002-1681"}
+
+    def scan(platform, gpus):
+        return {"Motherboard": {"Name": "board", "Platform": platform}, "GPU": {f"g{i}": dict(g) for i, g in enumerate(gpus)}}
+
+    NOCARD = ["--gpu-id", ""]            # the cards were looked for and there is no NVIDIA one
+    KINDS = (
+        ("a desktop with an NVIDIA card", "desktop", ["--laptop", "no", "--gpu-id", "2504"], scan("Desktop", [NV_GPU])),
+        ("a desktop on built-in graphics alone", "desktop", ["--laptop", "no", *NOCARD, "--display", "8086:3E92"], scan("Desktop", [INTEL])),
+        ("a laptop on Intel built-in graphics", "air", ["--laptop", "yes", *NOCARD, "--display", "8086:A7A0"], scan("Laptop", [INTEL])),
+        ("a laptop on AMD built-in graphics", "air", ["--laptop", "yes", *NOCARD, "--display", "1002:1681"], scan("Laptop", [APU])),
+        ("a laptop with an NVIDIA card and Intel graphics", "pro", ["--laptop", "yes", "--gpu-id", "28A0", "--display", "8086:A7A0"], scan("Laptop", [NV_GPU, INTEL])),
+        ("a laptop with a Radeon card and Intel graphics", "pro", ["--laptop", "yes", *NOCARD, "--display", "8086:3E9B", "--display", "1002:7340"], scan("Laptop", [RADEON, INTEL])),
+        ("a laptop with an NVIDIA card and AMD graphics", "pro", ["--laptop", "yes", "--gpu-id", "2520", "--display", "1002:1681"], scan("Laptop", [NV_GPU, APU])),
+        ("a laptop with a card and no built-in graphics", "pro", ["--laptop", "yes", "--gpu-id", "28A0"], scan("Laptop", [NV_GPU])),
+    )
+    for i, (name, form, args, report) in enumerate(KINDS):
+        model, board = ROWS[form]
+        ka, kb = fresh(td, f"kindpy{i}"), fresh(td, f"kindsh{i}")
+        for x in (ka, kb):
+            own_numbers(x)
+        gg.stage(ka.efi, ka.kit_path, report)
+        rc, out = run("stage", kb.efi, kb.kit_path, "--device-id", "none", *args)
+        ca, cb = (plistlib.load(open(os.path.join(x.efi, "EFI", gg.STAGED, "config.plist"), "rb")) if os.path.exists(os.path.join(x.efi, "EFI", gg.STAGED, "config.plist"))
+                  else {"PlatformInfo": {"Generic": {}}, "NVRAM": {"Add": {}}} for x in (ka, kb))
+        ga, gb = ca["PlatformInfo"]["Generic"], cb["PlatformInfo"]["Generic"]
+        arm(f"{name}: the script stages {model}, with no board ID in boot-args, and names the model, the board ID and the rule",
+            rc == 0 and gb.get("SystemProductName") == model and target_args(cb) == []
+            and f"NOTE model: {model} (" in out and f"board ID {board}, which Apple's Software Update keys" in out, out[-700:] + repr(target_args(cb)))
+        arm(f"{name}: the builder gives the same model and no board ID in boot-args",
+            ga.get("SystemProductName") == model and target_args(ca) == [], (ga.get("SystemProductName"), target_args(ca)))
+        want_serial = SER0 if model == "Mac15,14" else v3_macos27.serial_for_model(SER0, UUID0, model)   # a desktop is already the kit's model: its own serial is kept
+        arm(f"{name}: the serial follows the model, the same from the script and the builder",
+            gb.get("SystemSerialNumber") == ga.get("SystemSerialNumber") == want_serial and gb.get("SystemUUID") == UUID0,
+            (ga.get("SystemSerialNumber"), gb.get("SystemSerialNumber"), want_serial))
+    # --kit-model on a laptop: the kit's own model, its serial as it was, and no board ID named
+    kk = fresh(td, "kindkit"); own_numbers(kk)
+    rc, out = run("stage", kk.efi, kk.kit_path, "--device-id", "none", "--laptop", "yes", "--gpu-id", "28A0", "--display", "8086:A7A0", "--kit-model")
+    ck = plistlib.load(open(os.path.join(kk.efi, "EFI", gg.STAGED, "config.plist"), "rb"))
+    arm("with --kit-model a laptop with a card keeps the kit's model and its own serial, and names no board ID",
+        rc == 0 and ck["PlatformInfo"]["Generic"]["SystemProductName"] == "Mac15,14" and ck["PlatformInfo"]["Generic"]["SystemSerialNumber"] == SER0
+        and target_args(ck) == [] and "NOTE model: Mac15,14 (kept from the kit, as asked)" in out and "board ID" not in out, out[-500:] + repr(target_args(ck)))
+    # control: a copy of the script whose table gives the MacBook Pro model another row's board ID names that wrong pair
+    mixed = os.path.join(td, "mixed-table.sh")
+    with open(mixed, "w") as fh:
+        fh.write(open(SCRIPT).read().replace("pro:Mac17,9:J714sAP", "pro:Mac17,9:J813AP"))
+    shutil.copy(str(ROOT / "Resources/nvidia_gsp_ids.json"), td)      # the card list the script reads from beside itself
+    km = fresh(td, "kindmixed"); own_numbers(km)
+    r = subprocess.run(["/bin/bash", mixed, "stage", "--root", km.efi, "--kit", km.kit_path, "--device-id", "none", "--laptop", "yes", "--gpu-id", "28A0", "--display", "8086:A7A0"],
+                       capture_output=True, text=True, timeout=300, env={k: v for k, v in os.environ.items() if k != v3_macos27.KIT_ENV})
+    cm = plistlib.load(open(os.path.join(km.efi, "EFI", gg.STAGED, "config.plist"), "rb")) if r.returncode == 0 else None
+    arm("control: a copy of the script whose table gives the MacBook Pro model the Air's board ID stages Mac17,9 and names board ID J813AP, not a decided pair",
+        cm is not None and cm["PlatformInfo"]["Generic"]["SystemProductName"] == "Mac17,9" and "board ID J813AP" in r.stdout
+        and ("Mac17,9", "J813AP") not in ROWS.values(), r.stdout[-400:] + r.stderr[-300:])
+    # refresh run on macOS 27 does not read the kind of machine again: the model in use is kept
+    kr = fresh(td, "kindrefresh"); own_numbers(kr)
+    LAP = ["--laptop", "yes", "--gpu-id", "28A0", "--display", "8086:A7A0"]   # a laptop with a card: the MacBook Pro
+    run("stage", kr.efi, kr.kit_path, "--device-id", "none", *LAP); run("activate", kr.efi, kr.kit_path, "--confirm")
+    in_use = lambda: plistlib.load(open(os.path.join(kr.efi, "EFI", "OC", "config.plist"), "rb"))   # noqa: E731
+
+    def newer(kit, word):                # the same kit as a later release: its manifest names itself differently
+        path = os.path.join(kit, v3_macos27.MANIFEST)
+        m = json.load(open(path))
+        m["kit"] = m.get("kit", "kit") + word
+        json.dump(m, open(path, "w"))
+    first = in_use()
+    newer(kr.kit_path, " (newer)")
+    rc, out = run("refresh", kr.efi, kr.kit_path, "--confirm", "--device-id", "none", "--macos-major", "27", "--gpu-id", "28A0", "--laptop", "no")
+    second = in_use()
+    arm("refresh from macOS 27, where the battery is not read again, keeps the model in use and its serial",
+        rc == 0 and "are now this kit's" in out and first["PlatformInfo"]["Generic"]["SystemProductName"] == "Mac17,9"
+        and second["PlatformInfo"]["Generic"]["SystemProductName"] == "Mac17,9" and target_args(second) == []
+        and second["PlatformInfo"]["Generic"]["SystemSerialNumber"] == first["PlatformInfo"]["Generic"]["SystemSerialNumber"], out[-500:] + repr(target_args(second)))
+    newer(kr.kit_path, " (newer still)")
+    rc, out = run("refresh", kr.efi, kr.kit_path, "--confirm", "--device-id", "none", "--macos-major", "26", "--gpu-id", "28A0", "--laptop", "no")
+    third = in_use()
+    arm("control: the same refresh from macOS 26 reads the machine again (here told it is a desktop) and follows it",
+        rc == 0 and third["PlatformInfo"]["Generic"]["SystemProductName"] == "Mac15,14" and target_args(third) == [], out[-500:] + repr(target_args(third)))
     c = fresh(td, "nobt")
     run("stage", c.efi, c.kit_path, "--device-id", "8087-0026", "--gpu-id", "0000")
     arm("without a Realtek adapter the Realtek firmware kext stays out (control: with one it is in)",
@@ -753,7 +1089,7 @@ me=%s; mode=install; pay=; data=; sys=; esp=
 while [ $# -gt 0 ]; do case "$1" in --dry-run) mode=dry;; --apply) mode=apply;; --payload) pay=$2; shift;;
   --data) data=$2; shift;; --system) sys=$2; shift;; --esp) esp=$2; shift;; *) echo "unknown $1"; exit 9;; esac; shift; done
 [ -f "$pay/$(basename "$0")" ] && [ -d "$sys/System" ] && [ -d "$esp/EFI" ] || exit 8
-echo "$me $mode $pay" >> "$data/Library/calls.log"
+echo "$me $mode $pay ${A2X_BOARD:--}" >> "$data/Library/calls.log"
 [ ! -e "$data/Library/refuse-$me-$mode" ]
 """
 
@@ -819,7 +1155,9 @@ echo "$me $mode $pay" >> "$data/Library/calls.log"
             package(f.kit_path, "driver", "driver", "install-macos27.sh")
         if system:
             package(f.kit_path, "system", "system", "install-system.sh")
-        run("stage", f.efi, f.kit_path, "--device-id", "0BDA-8922")
+        # staged as a desktop (an NVIDIA card, not a laptop): the model is the kit's Mac15,14, so the installer is
+        # given its board ID J575dAP
+        run("stage", f.efi, f.kit_path, "--device-id", "0BDA-8922", "--gpu-id", "2D05", "--laptop", "no")
         rc, out = run("activate", f.efi, f.kit_path, "--confirm")
         assert rc == 0, out
         return f
@@ -866,6 +1204,8 @@ echo "$me $mode $pay" >> "$data/Library/calls.log"
     arm("finish runs system dry run, driver dry run, then each again with --apply, system first",
         rc == 0 and [c[:2] for c in got] == [["system", "dry"], ["driver", "dry"], ["system", "apply"], ["driver", "apply"]]
         and "RESULT ok" in out and tree(g.efi) == before, out + repr(got))
+    arm("the system installer is given the board ID for the model in the macOS 27 config (a desktop: J575dAP) as A2X_BOARD; the driver installer is given none",
+        [c[3] for c in got if c[0] == "system"] == ["J575dAP", "J575dAP"] and [c[3] for c in got if c[0] == "driver"] == ["-", "-"], repr(got))
     arm("each installer gets its own package folder as --payload, from the private copy and never from the kit folder or the startup partition",
         len(got) == 4 and [os.path.basename(c[2]) for c in got] == ["system", "driver", "system", "driver"]
         and all(not c[2].startswith(g.kit_path) and not c[2].startswith(g.efi) and not os.path.exists(c[2]) for c in got), got)
@@ -910,6 +1250,35 @@ echo "$me $mode $pay" >> "$data/Library/calls.log"
     vols = volumes("vols-old", versions=("26.7",))
     rc, out = run("finish", g.efi, g.kit_path, *FIN, vols)
     arm("a recorded volume that does not hold macOS 27 is refused", rc == 1 and "does not hold macOS 27" in out and calls(vols) == [], out)
+    # --- a stale record: the folders it names are gone because new startup files were made over the partition ---
+    PCA = ["--macos-major", "26", "--gpu-id", "2D05", "--cpu-vendor", "GenuineIntel", "--laptop", "no"]
+    for label, extra in (("stale", ""), ("stale27", " a2xbootarm=1"), ("stalebad", "BAD")):
+        sf = fresh(td, label)
+        cfgp = os.path.join(sf.efi, "EFI", "OC", "config.plist")
+        cfg = plistlib.load(open(cfgp, "rb"))
+        nv = cfg.setdefault("NVRAM", {}).setdefault("Add", {}).setdefault("7C436110-AB2A-4BBB-A880-FE41995C9F82", {})
+        nv["boot-args"] = (nv.get("boot-args", "") + extra).strip()
+        plistlib.dump(cfg, open(cfgp, "wb"))
+        if extra == "BAD":
+            open(cfgp, "w").write("<plist>not a plist")      # a config that cannot be read must keep the stop
+        json.dump({"state": "active", "from_major": 26, "target": "27", "staged_at": 1, "driver": "", "driver_installer": "",
+                   "system": "", "kit_md5": ""}, open(os.path.join(sf.efi, "EFI", "golden-gate.json"), "w"))
+        rc_s, out_s = run("status", sf.efi)
+        rc_g, out_g = run("stage", sf.efi, sf.kit_path, *PCA)
+        stale = [n for n in os.listdir(os.path.join(sf.efi, "EFI")) if n.startswith("golden-gate.json.stale-")]
+        if label == "stale":
+            rec = json.load(open(os.path.join(sf.efi, "EFI", "golden-gate.json")))
+            arm("a record saying active over a partition with only a non-27 EFI/OC reads as none in status",
+                rc_s == 0 and "Golden Gate state: none" in out_s, out_s)
+            arm("staging there moves the stale record aside and stages as a first run",
+                rc_g == 0 and len(stale) == 1 and rec.get("state") == "staged" and "starts as a first one" in out_g, out_g[-600:])
+        elif label == "stalebad":
+            arm("an unreadable config does not count as a fresh one: stage still stops and keeps the record",
+                rc_g == 1 and "not in the state its Golden Gate record says (active)" in out_g and not stale, out_g[-300:])
+        else:
+            arm("control: the same record over a macOS 27 EFI/OC (a2xbootarm=1) still stops and keeps the record",
+                rc_g == 1 and "not in the state its Golden Gate record says (active)" in out_g and not stale
+                and "Golden Gate state: active" in out_s, out_g[-400:] + out_s)
     # --- which kit the startup files came from: an update of the app must be able to tell an older kit's files ---
     kc = fresh(td, "kit-current")
     PCARGS = ["--macos-major", "26", "--gpu-id", "2D05", "--cpu-vendor", "GenuineIntel", "--laptop", "no"]
@@ -929,7 +1298,7 @@ echo "$me $mode $pay" >> "$data/Library/calls.log"
     want_md5 = kit_id(kc.kit_path)
     arm("stage records the checksum of the kit's manifest in the state record", rc == 0 and rec.get("kit_md5") == want_md5, out + repr(rec))
     rc, out = run("kit-current", kc.efi, kc.kit_path)
-    arm("kit-current says yes for the kit the files were staged from", rc == 0 and "OK the macOS 27 startup files were staged from this kit" in out, out)
+    arm("kit-current says yes for the kit the files were staged from", rc == 0 and "OK   the macOS 27 startup files were staged from this kit" in out, out)
     rc, out = run("activate", kc.efi, kc.kit_path, "--confirm")
     rec = json.load(open(os.path.join(kc.efi, "EFI", "golden-gate.json")))
     arm("the switch carries the recorded kit on", rc == 0 and rec.get("state") == "active" and rec.get("kit_md5") == want_md5, out + repr(rec))
@@ -972,7 +1341,17 @@ echo "$me $mode $pay" >> "$data/Library/calls.log"
     arm("refresh from macOS 27 on a PC whose graphics path is not the NVIDIA one is refused, and nothing is changed",
         rc == 1 and "renewed from macOS 26" in out and os.path.exists(marker) and rstate()["kit_md5"] == old_md5
         and not os.path.exists(os.path.join(rf.efi, "EFI", ".golden-gate-scratch")), out)
+    # An older kit's platform driver drew the on-screen breadcrumbs on every start; a user updated from macOS 27 keeps it
+    # until refresh replaces it with this kit's (which draws them only with the a2xcrumbs boot argument).
+    acpi_rel = os.path.join("Kexts", "A2XACPIPlatform.kext", "Contents", "MacOS", "A2XACPIPlatform")
+    acpi_efi, acpi_kit = os.path.join(rf.efi, "EFI", "OC", acpi_rel), os.path.join(rf.kit_path, acpi_rel)
+    planted = os.path.isfile(acpi_efi) and os.path.isfile(acpi_kit)
+    if planted:
+        open(acpi_efi, "wb").write(b"OLD PLATFORM DRIVER: ACPI: crumbs on: framebuffer, box at top right (always)")
     rc, out = run("refresh", rf.efi, rf.kit_path, "--confirm", "--macos-major", "27", "--gpu-id", "2D05", "--cpu-vendor", "GenuineIntel", "--laptop", "no")
+    arm("refresh replaces an older platform driver (breadcrumbs always on) with this kit's own, byte for byte",
+        planted and os.path.isfile(acpi_efi) and md5_of(acpi_efi) == md5_of(acpi_kit) and b"always" not in open(acpi_efi, "rb").read(),
+        f"planted={planted} efi={os.path.isfile(acpi_efi)} kit={os.path.isfile(acpi_kit)}")
     efi_names = sorted(os.listdir(os.path.join(rf.efi, "EFI")))
     arm("refresh with a newer kit, run on macOS 27, replaces the startup files in use with ones made from the kept macOS 26 files",
         rc == 0 and "are now this kit's" in out and not os.path.exists(marker)
@@ -991,6 +1370,48 @@ echo "$me $mode $pay" >> "$data/Library/calls.log"
     edit(rs.kit_path, lambda m: m.update({"kit": m.get("kit", "kit") + " (newer)"}))
     rc, out = run("refresh", rs.efi, rs.kit_path, "--confirm", *PCARGS)
     arm("refresh is refused where the macOS 27 startup files are only staged", rc == 1 and "nothing to renew" in out, out)
+    # A startup partition full of our own earlier backups: the oldest is moved to this Mac's disk, copied whole first.
+    rb = fresh(td, "refresh-room"); run("stage", rb.efi, rb.kit_path, *PCARGS); run("activate", rb.efi, rb.kit_path, "--confirm")
+    edit(rb.kit_path, lambda m: m.update({"kit": m.get("kit", "kit") + " (newer)"}))
+    bks = os.path.join(rb.efi, "EFI", "NullMoth-backups")
+    for n in ("OC-20261101-010101", "OC-20261120-010101"):
+        os.makedirs(os.path.join(bks, n, "Kexts"))
+        open(os.path.join(bks, n, "config.plist"), "wb").write(b"\0" * 300000)
+        open(os.path.join(bks, n, "._config.plist"), "wb").write(b"\0" * 4096)
+    def du_k(p):
+        return int(subprocess.run(["du", "-sk", p], capture_output=True, text=True).stdout.split()[0])
+    need_kb = du_k(os.path.join(rb.efi, "EFI", "OC")) + du_k(os.path.join(rb.kit_path, "Kexts")) + 8192
+    dest = os.path.join(td, "refresh-room-backups")
+    R27 = ["--macos-major", "27", "--gpu-id", "2D05", "--cpu-vendor", "GenuineIntel", "--laptop", "no"]
+    rc, out = run("refresh", rb.efi, rb.kit_path, "--confirm", *R27, "--esp-free-kb", "1", "--esp-backup", dest)
+    arm("control: when moving every earlier backup would still not make room, none is moved and nothing is changed",
+        rc == 1 and "MB free" in out and "Nothing was changed" in out and not os.path.exists(dest)
+        and all(os.path.isdir(os.path.join(bks, n)) for n in ("OC-20261101-010101", "OC-20261120-010101")), out)
+    rc, out = run("refresh", rb.efi, rb.kit_path, "--confirm", *R27, "--esp-free-kb", str(need_kb - 100), "--esp-backup", dest)
+    arm("refresh short of room moves the oldest earlier backup to this Mac's disk, copied whole, and goes on",
+        rc == 0 and "moved earlier backups of the startup files off the startup partition" in out
+        and os.path.getsize(os.path.join(dest, "OC-20261101-010101", "config.plist")) == 300000
+        and not os.path.exists(os.path.join(bks, "OC-20261101-010101")) and not os.path.exists(os.path.join(dest, "OC-20261120-010101"))
+        and "are now this kit's" in out, out)
+    # Old boot logs and earlier backups that make the room only together (each alone falls short): both go and the step
+    # goes on. Measured on a Mac Pro 6,1: 3 MB free, 46 MB of logs, 37 MB of backups, 75 MB needed, and it stopped.
+    rl = fresh(td, "refresh-both"); run("stage", rl.efi, rl.kit_path, *PCARGS); run("activate", rl.efi, rl.kit_path, "--confirm")
+    edit(rl.kit_path, lambda m: m.update({"kit": m.get("kit", "kit") + " (newer)"}))
+    for d in range(1, 11):
+        open(os.path.join(rl.efi, "opencore-2026-11-%02d-101010.txt" % d), "wb").write(b"\0" * 200000)
+    bl = os.path.join(rl.efi, "EFI", "NullMoth-backups", "OC-20261101-010101")
+    os.makedirs(os.path.join(bl, "Kexts"))
+    open(os.path.join(bl, "config.plist"), "wb").write(b"\0" * 900000)
+    logs_k = sum(du_k(os.path.join(rl.efi, "opencore-2026-11-%02d-101010.txt" % d)) for d in range(1, 8))   # all but the 3 newest
+    back_k = du_k(bl)
+    need2 = du_k(os.path.join(rl.efi, "EFI", "OC")) + du_k(os.path.join(rl.kit_path, "Kexts")) + 8192
+    free2 = need2 - logs_k - back_k + 64                 # short by more than either alone gives, enough with both
+    assert free2 + logs_k < need2 and free2 + back_k < need2 <= free2 + logs_k + back_k
+    dest2 = os.path.join(td, "refresh-both-backups")
+    rc, out = run("refresh", rl.efi, rl.kit_path, "--confirm", *R27, "--esp-free-kb", str(free2), "--esp-backup", dest2)
+    arm("refresh short of room clears old boot logs AND moves earlier backups when only both together make the room",
+        rc == 0 and "removed old OpenCore start-up logs" in out and "moved earlier backups" in out
+        and os.path.getsize(os.path.join(dest2, "OC-20261101-010101", "config.plist")) == 900000 and "are now this kit's" in out, out)
     setup_all = (ROOT / "Resources/nullmoth-setup.sh").read_text()
     i_kc = setup_all.find('"$GGS" kit-current'); i_cancel = setup_all.find('"$GGS" cancel --root', i_kc); i_case = setup_all.find('none) ggmark "STAGE check"; gg preflight')
     arm("the one-button run asks kit-current first, takes an older kit's startup files back, and then runs as a first run does",
@@ -1009,7 +1430,12 @@ echo "$me $mode $pay" >> "$data/Library/calls.log"
                            ("Companion.kext", "", {"CFBundleIdentifier": "com.test.Companion",
                             "IOKitPersonalities": {"pad": {"CFBundleIdentifier": "com.test.Mystery", "IOProviderClass": "IOPCIDevice"}}}),
                            ("Loner.kext", "", {"CFBundleIdentifier": "com.test.Loner",
-                            "IOKitPersonalities": {"pad": {"CFBundleIdentifier": "com.apple.driver.AppleACPIPlatform"}}})):
+                            "IOKitPersonalities": {"pad": {"CFBundleIdentifier": "com.apple.driver.AppleUSBHostMergeProperties"}}}),
+                           ("CPUFriendDataProvider.kext", "", {"CFBundleIdentifier": "org.test.CPUFriendDataProvider",
+                            "IOKitPersonalities": {"cf": {"CFBundleIdentifier": "com.apple.driver.AppleACPIPlatform", "IOClass": "AppleACPICPU",
+                                                          "IONameMatch": "processor", "IOProviderClass": "IOACPIPlatformDevice"}}}),
+                           ("AirPortBrcmNIC_Injector.kext", "", {"CFBundleIdentifier": "org.test.BrcmInjector",
+                            "IOKitPersonalities": {"w": {"CFBundleIdentifier": "com.apple.driver.AirPort.BrcmNIC", "IOProviderClass": "IOPCIDevice"}}})):
         e = dict(base); e.update({"BundlePath": nm, "ExecutablePath": exe, "MaxKernel": "", "MinKernel": "", "Enabled": True, "Comment": nm,
                                   "PlistPath": "Contents/Info.plist"})
         c0["Kernel"]["Add"].append(e)
@@ -1023,6 +1449,12 @@ echo "$me $mode $pay" >> "$data/Library/calls.log"
         rc == 0 and cm.get("Mystery.kext") == "26.99.99" and cm.get("Companion.kext") == "26.99.99"
         and "Companion.kext has no code of its own and only serves Mystery.kext" in out, out + repr(cm))
     arm("control: a codeless kext that serves a driver still on macOS 27 is left alone", cm.get("Loner.kext") == "", repr(cm))
+    arm("a codeless kext that serves Apple's ACPI platform driver stays on macOS 26: macOS 27 never loads that driver",
+        cm.get("CPUFriendDataProvider.kext") == "26.99.99"
+        and "CPUFriendDataProvider.kext has no code of its own and only serves Apple's ACPI platform driver" in out, out[-600:] + repr(cm))
+    arm("a codeless kext that serves an Apple driver macOS 27 no longer has stays on macOS 26",
+        cm.get("AirPortBrcmNIC_Injector.kext") == "26.99.99"
+        and "AirPortBrcmNIC_Injector.kext has no code of its own and only serves an Apple driver that macOS 27 no longer has" in out, out[-600:] + repr(cm))
 
     # --- a PC on Apple's own Intel driver keeps its graphics plug-in on macOS 27; the same plug-in on an NVIDIA PC stops at 26 ---
     def weg_pc(name):
@@ -1124,7 +1556,7 @@ echo "$me $mode $pay" >> "$data/Library/calls.log"
     rc, out = run("drivers", dv.efi, dv.kit_path, "--on", "all", "--confirm")
     arm("with nothing turned off, turning everything back on says so", rc == 0 and "no driver is off by your choice" in out, out)
     page_d = (ROOT / "Resources/index.html").read_text(); js_d = (ROOT / "Resources/app.js").read_text()
-    sw_d = (ROOT / "Sources/OSGate.swift").read_text(); main_d = (ROOT / "Sources/main.swift").read_text()
+    sw_d = (ROOT / "Sources/OSGate.swift").read_text(); main_d = read_swift(ROOT / "Sources/main.swift")
     arm("the app has the two driver buttons, sends them as their own steps, asks first, and setup hands them to the drivers step",
         'id="ggdoff" disabled' in page_d and 'id="ggdon" disabled' in page_d and '["ggdoff", "drivers-off"], ["ggdon", "drivers-on"]' in js_d
         and '.union(["drivers-off", "drivers-on"])' in sw_d and 'step == "drivers-off" || step == "drivers-on"' in main_d
@@ -1133,7 +1565,7 @@ echo "$me $mode $pay" >> "$data/Library/calls.log"
     setup_drv = (ROOT / "Resources/nullmoth-setup.sh").read_text()
     arm("Send logs carries the driver choices and the log of changes from the startup partition",
         '"$mp/EFI/golden-gate-drivers.txt"' in setup_drv and '"$mp/EFI/golden-gate-drivers.log"' in setup_drv and "driver changes (newest 40)" in setup_drv, "")
-    kit_tool = (ROOT.parent / "tools/v3_kit.py").read_text()
+    kit_tool = (ROOT.parent / "tools/build/v3_kit.py").read_text()
     arm("the kit tool writes both driver lists into every kit it makes, and no driver is on both or on the known list",
         'manifest["try_27"] = list(TRY_27)' in kit_tool and 'manifest["may_27"] = list(MAY_27)' in kit_tool, "")
     # --- preflight on a Mac where macOS 27 is already laid down (an update to a newer release of this app) ---
@@ -1147,7 +1579,7 @@ echo "$me $mode $pay" >> "$data/Library/calls.log"
     vols = volumes("pre-laid")
     rc, out = run("preflight", pf.efi, pf.kit_path, *LOW, vols)
     arm("with macOS 27 already on its recorded volumes, 51 GB free is not refused for room, and the line says why",
-        rc == 0 and "OK room for macOS 27: macOS 27 is already on its own volumes, so no download room is needed (51 GB free)" in out
+        rc == 0 and "OK   room for macOS 27: macOS 27 is already on its own volumes, so no download room is needed (51 GB free)" in out
         and "FAIL" not in out and pre_calls(vols) == [], out + repr(pre_calls(vols)))
     vols = volumes("pre-laid-unmounted", mounted=False, mountable=True)
     for uuid in (SYS_UUID, DATA_UUID):
@@ -1173,7 +1605,7 @@ echo "$me $mode $pay" >> "$data/Library/calls.log"
     vols = volumes("pre-roomy")
     rc, out = run("preflight", pf.efi, pf.kit_path, *LOW[:-1], "110", vols)
     arm("with room to spare the volumes are not asked about and the room line is the usual one",
-        rc == 0 and "OK room for macOS 27: 110 GB free, 92 GB needed" in out and pre_calls(vols) == [], out)
+        rc == 0 and "OK   room for macOS 27: 110 GB free, 92 GB needed" in out and pre_calls(vols) == [], out)
     # --- Remove macOS 27: the startup files go back and the two recorded volumes are taken away, nothing else ---
     GROUP = DATA_UUID
 
@@ -1398,7 +1830,7 @@ case " $* " in *" --apply "*) [ "$1" = --out ] && echo boot > "$2/BootKernelExte
     vols = volumes("pre-laid-dry")
     rc, out = run("preflight", fl.efi, fl.kit_path, *LOW, vols)
     arm("with macOS 27 already laid down, the lay-down step's dry run is not asked and the check passes",
-        rc == 0 and "OK macOS 27 is already laid down, so the lay-down step is not asked" in out and "Asking the lay-down step" not in out
+        rc == 0 and "OK   macOS 27 is already laid down, so the lay-down step is not asked" in out and "Asking the lay-down step" not in out
         and not os.path.exists(prelog), out)
     vols = volumes("pre-none-dry", record=False)
     rc, out = run("preflight", fl.efi, fl.kit_path, *LOW[:-1], "110", vols)
@@ -1454,7 +1886,7 @@ case " $* " in *" --apply "*) [ "$1" = --out ] && echo boot > "$2/BootKernelExte
     slog = os.path.join(lv.gg, "steps.log")
     text1 = open(slog).read() if os.path.exists(slog) else ""
     arm("a step's lines are also appended to the step log, under a line that names the step and the time",
-        "STEP Laying macOS 27 down" in text1 and "OK macOS 27 is on its own volumes" in text1 and text1.startswith("== 20") and " installer\n" in text1, text1[-600:])
+        "STEP Laying macOS 27 down" in text1 and "OK   macOS 27 is on its own volumes" in text1 and text1.startswith("== 20") and " installer\n" in text1, text1[-600:])
     rc, out, got = lay(f, "collections")
     text2 = open(slog).read()
     arm("the next step appends to the same log, and a step that stops leaves its reason there",
@@ -1517,13 +1949,23 @@ case " $* " in *" --apply "*) [ "$1" = --out ] && echo boot > "$2/BootKernelExte
     arm("control: a refusal that is not about the running macOS (exit 1) keeps its own words", rc == 1 and "Update to macOS 26.7.1" not in out and "refused its dry run" in out, out)
     rc, out = run("status", f.efi, "", "--step-log", os.path.join(td, "status.log"))
     arm("status writes no step log", rc == 0 and not os.path.exists(os.path.join(td, "status.log")), out)
+    # The one-button run reads the state from status's OK line with its own sed. That line once expected one space
+    # after OK while ok() prints three, so every app run stopped with "state could not be read". Run the exact sed.
+    import re as _re
+    ggline = [l for l in (ROOT / "Resources/nullmoth-setup.sh").read_text().splitlines() if l.strip().startswith('ggst=$(/bin/bash "$GGS" status')]
+    sedprog = _re.search(r"sed -n '([^']+)'", ggline[0]).group(1) if len(ggline) == 1 else ""
+    parsed = subprocess.run(["/usr/bin/sed", "-n", sedprog], input=out, capture_output=True, text=True).stdout.strip() if sedprog else ""
+    arm("the one-button run reads the state from status's real output (none, staged or active)",
+        parsed in ("none", "staged", "active"), repr((ggline, parsed, out[:120])))
+    bad = subprocess.run(["/usr/bin/sed", "-n", "s/^OK Golden Gate state: //p"], input=out, capture_output=True, text=True).stdout.strip()
+    arm("control: the one-space sed that shipped in Beta 8 and 9 reads nothing from the same output", bad == "", repr(bad))
     appjs_flow = (ROOT / "Resources/app.js").read_text()
     arm("the app shows the newest line of the step log while a step runs, and gives the install step hours",
         'if (event === "ggprogress") $("ggt").textContent = data;' in appjs_flow
-        and "limit = GoldenGate.timeLimit(step: extra.count > 1 ? extra[1] : \"\")" in (ROOT / "Sources/main.swift").read_text()
-        and "let run = Privileged.run(cmd, timeout: limit)" in (ROOT / "Sources/main.swift").read_text())
+        and "limit = GoldenGate.timeLimit(step: extra.count > 1 ? extra[1] : \"\")" in read_swift(ROOT / "Sources/main.swift")
+        and "let run = Privileged.run(cmd, timeout: limit)" in read_swift(ROOT / "Sources/main.swift"))
     setup_flow = (ROOT / "Resources/nullmoth-setup.sh").read_text()
-    main_flow = (ROOT / "Sources/main.swift").read_text()
+    main_flow = read_swift(ROOT / "Sources/main.swift")
     page = (ROOT / "Resources/index.html").read_text()
     appjs_flow = (ROOT / "Resources/app.js").read_text()
     arm("the app: the account is brought over unless the box for a new Mac is ticked (unticked as shipped), the user is told which before the run, and setup passes the name on",
@@ -1563,8 +2005,7 @@ echo "$me $mode" >> "@LOG@"
 
     def local(f, *more):
         args = ["/bin/bash", SCRIPT, "local", "--kit", f.kit_path] + list(more)
-        r = subprocess.run(args, capture_output=True, text=True, timeout=300,
-                           env={k: v for k, v in os.environ.items() if k != v3_macos27.KIT_ENV})
+        r = subprocess.run(args, capture_output=True, text=True, timeout=300, env=script_env())
         return r.returncode, r.stdout + r.stderr
 
     def lines(log):
@@ -1602,18 +2043,177 @@ echo "$me $mode" >> "@LOG@"
     v3end = setup_src.index('V3REFRESH=1', v3i)
     arm("setup hands a macOS 27 install to the local step only with a kit, before any disk is looked at or a package opened, and confirms only for apply",
         0 < setup_src.index('[ "$(id -u)" = 0 ] ||') < v3i < setup_src.index("driver_os_ok() {") < setup_src.index('step "Checking the driver package"')
-        and '[ -f "${GGKIT:-}/v3-kit.json" ] || { echo "STOP macOS 27 is not offered by this build of 1401. Nothing was changed"' in setup_src[v3i:v3end]
-        and 'if [ "$V3I" = apply ]; then /bin/bash "$GGS" local --kit "$GGKIT" --confirm; v3rc=$?; else /bin/bash "$GGS" local --kit "$GGKIT"; exit $?; fi\n  [ $v3rc = 0 ] || exit $v3rc' in setup_src[v3i:v3end]
+        and '[ "$ggst" = absent ] || [ -f "${GGKIT:-}/v3-kit.json" ] || { echo "STOP macOS 27 is not offered by this build of 1401. Nothing was changed"' in setup_src[v3i:v3end]
+        and 'if [ "$V3I" = apply ]; then /bin/bash "$GGS" local --kit "$GGKIT" ${GGAI:+--local-ai yes} --confirm; v3rc=$?; else /bin/bash "$GGS" local --kit "$GGKIT" ${GGAI:+--local-ai yes}; exit $?; fi\n  [ $v3rc = 0 ] || exit $v3rc' in setup_src[v3i:v3end]
         and "--pkg" not in setup_src[v3i:v3end] and "$PKG" not in setup_src[v3i:v3end])
     # The macOS 27 update first gets this build's kit when the one on the Mac is another release's - only for a real
     # install (a check only says so), only when the kit script says "other", and checked against the pin either way.
     fetch = setup_src[v3i:v3end]
-    arm("a macOS 27 install gets this build's kit first only when the Mac's kit is another release's, and only for apply",
-        'status 2>/dev/null | sed -n \'s/^RESULT //p\')" = other ]' in fetch
-        and fetch.index('= other ]') < fetch.index('if [ "$V3I" = apply ]; then\n      echo "STEP Getting the macOS 27 kit')
-        < fetch.index('"$GGK" get --file "$ggf"') < fetch.index('/bin/bash "$GGS" local --kit "$GGKIT" --confirm')
+    arm("a macOS 27 install gets this build's kit first when the Mac's kit is another release's or missing, and only for apply",
+        '[ "$ggst" = other ] || [ "$ggst" = absent ]; then' in fetch
+        and fetch.index('= absent ]; then') < fetch.index('if [ "$V3I" = apply ]; then\n      echo "STEP Getting the macOS 27 kit')
+        < fetch.index('"$GGK" get --file "$ggf"') < fetch.index('/bin/bash "$GGS" local --kit "$GGKIT" ${GGAI:+--local-ai yes} --confirm')
         and 'Install gets this build\'s kit first' in fetch)
+    # Start reports name their kit: the tag is read from the pin beside setup ($HERE was never set, so it was empty).
+    arm("setup reads the kit tag for finish from the pin beside it",
+        "$HERE" not in setup_src
+        and '--kit-tag $(sed -n \'s/^tag //p\' "$(dirname "$0")/v3-kit.pin"' in setup_src, "")
+    os.makedirs(os.path.join(td, "pinprobe"))
+    open(os.path.join(td, "pinprobe", "v3-kit.pin"), "w").write("name v3-kit-test.tar.gz\ntag v3.0.0-beta.7\n")
+    p = subprocess.run(["/bin/bash", "-c", 'sed -n \'s/^tag //p\' "$(dirname "$0")/v3-kit.pin" 2>/dev/null | head -n 1 | tr -cd \'A-Za-z0-9._-\'',
+                        os.path.join(td, "pinprobe", "setup.sh")], capture_output=True, text=True, timeout=10)
+    arm("the kit tag read the way setup reads it is the pin's tag", p.stdout == "v3.0.0-beta.7", repr(p.stdout + p.stderr))
+    # The same block, run: stand-ins for the kit script and the Golden Gate script log what they were asked.
+    blk_end = setup_src.index("\nfi\n", v3end) + 4
+    block = setup_src[v3i:blk_end]
+    for name, status, mode, kit_there, want_rc, want_calls, want_text in (
+            ("no kit on this macOS, install", "absent", "apply", False, 0, ["get", "local --kit /Library/NullMoth/v3-kit --confirm"], ""),
+            ("no kit on this macOS, check", "absent", "dry", False, 0, [], "Install gets this build's kit first"),
+            ("another release's kit, install", "other", "apply", True, 0, ["get", "local --kit /Library/NullMoth/v3-kit --confirm"], ""),
+            ("another release's kit, check (Beta 9 ran the old kit's checks and stopped)", "other", "dry", True, 0, [], "Install gets this build's kit first and checks it then"),
+            ("control: this build's kit, check runs its real checks", "current", "dry", True, 0, ["local --kit KIT"], ""),
+            ("this build's kit, install", "current", "apply", True, 0, ["local --kit KIT --confirm"], ""),
+            ("no pin in this build", "stop", "apply", False, 1, [], "not offered")):
+        d = os.path.join(td, "v3i-" + status + "-" + mode); os.makedirs(d)
+        kd = os.path.join(d, "kit"); os.makedirs(kd)
+        if kit_there:
+            open(os.path.join(kd, "v3-kit.json"), "w").close()
+        calls_log = os.path.join(d, "calls")
+        open(os.path.join(d, "nullmoth-v3-kit.sh"), "w").write(
+            f'case "$1" in status) echo "RESULT {status}";; get) echo get >> "{calls_log}";; esac\n')
+        open(os.path.join(d, "nullmoth-golden-gate.sh"), "w").write(
+            f'echo "$*" >> "{calls_log}"; exit 0\n')
+        open(os.path.join(d, "v3-kit.pin"), "w").write("name v3-kit-test.tar.gz\n")
+        open(os.path.join(d, "block.sh"), "w").write(f'V3I={mode}; GGKIT="{kd}"\n' + block + 'echo "REFRESH ${V3REFRESH:-0}"\n')
+        p = subprocess.run(["/bin/bash", os.path.join(d, "block.sh")], capture_output=True, text=True, timeout=30)
+        # the kit path is swapped for KIT here, not in the stand-in: a bash ${a//...} pattern breaks on the slashes
+        got = [ln.replace(kd, "KIT") for ln in open(calls_log).read().split("\n")[:-1]] if os.path.exists(calls_log) else []
+        arm(f"setup's macOS 27 install, {name}: the steps it runs",
+            p.returncode == want_rc and got == want_calls and want_text in p.stdout
+            and ("REFRESH 1" in p.stdout) == (want_rc == 0 and mode == "apply"), p.stdout + p.stderr + repr(got))
 
+    # 7c. Apple's graphics drivers that do not link (the dry run of driver_apple ends with code 3): a PC whose kit
+    # carries the test drivers takes those, and the staged startup files are made again for them, so they start with
+    # the test path's take-the-screen argument. Anywhere else, or on any other refusal, nothing is installed.
+    APPLEGFX = ["--gpu-id", "", "--display", "8086:3E92", "--apple-id", "8086:3E92", "--laptop", "no"]
+    # the package for Apple's drivers: a dry run given --kdk-keep "downloads" the Debug Kit image there; a refusal file
+    # holds the exit code
+    APPLE_STUB = """#!/bin/bash
+mode=install; data=; keep=; kdk=
+while [ $# -gt 0 ]; do case "$1" in --dry-run) mode=dry;; --apply) mode=apply;; --data) data=$2; shift;; --kdk-keep) keep=$2; shift;;
+  --kdk) kdk=$2; shift;; --payload|--system|--esp) shift;; *) echo "unknown $1"; exit 9;; esac; shift; done
+[ -z "$keep" ] || { mkdir -p "$keep" && echo image > "$keep/KDK.dmg" && echo "$keep" >> "$data/Library/downloads.log"; }
+echo "driver_apple $mode kdk=${kdk:--}" >> "$data/Library/calls.log"
+[ ! -e "$data/Library/refuse-driver_apple-$mode" ] || exit "$(cat "$data/Library/refuse-driver_apple-$mode")"
+"""
+
+    def link_kit(name, test=True):
+        f = fresh(td, name)
+        package(f.kit_path, "system", "system", "install-system.sh")
+        package(f.kit_path, "driver", "driver", "install-macos27.sh")
+        package(f.kit_path, "driver_apple", "driver_apple", "install-apple.sh")
+        with open(os.path.join(f.kit_path, "driver_apple", "install-apple.sh"), "w") as fh:
+            fh.write(APPLE_STUB)
+        if test:
+            package(f.kit_path, "driver_test", "driver_test", "install-test.sh")
+
+        def only(m):
+            m.setdefault("only", {})["test"] = ["nmxintel=3"]
+            m["boot_args"] = m["boot_args"] + ["nmxintel=3"]
+        edit(f.kit_path, only)
+        rc, out = run("stage", f.efi, f.kit_path, *APPLEGFX)
+        assert rc == 0 and "graphics path: apple" in out, out
+        return f
+
+    def staged_args(f):
+        c = plistlib.load(open(os.path.join(f.efi, "EFI", gg.STAGED, "config.plist"), "rb"))
+        return c["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"].split()
+
+    def refuse(vols, who, mode, code):
+        with open(os.path.join(vols, "New0 - Data", "Library", f"refuse-{who}-{mode}"), "w") as fh:
+            fh.write(str(code))
+
+    f = link_kit("link-fb")
+    before = staged_args(f)
+    model = plistlib.load(open(os.path.join(f.efi, "EFI", gg.STAGED, "config.plist"), "rb"))["PlatformInfo"]["Generic"]["SystemProductName"]
+    vols = volumes("vols-link-fb")
+    refuse(vols, "driver_apple", "dry", 3)
+    rc, out = run("finish", f.efi, f.kit_path, *APPLEGFX, *FIN, vols)
+    got = [c[:2] for c in calls(vols)]
+    arm("Apple's drivers do not link (dry run code 3) on a PC whose kit has the test drivers: finish installs the test drivers, and the staged startup files now hold the test path's take-the-screen argument",
+        rc == 0 and "nmxintel=3" not in before and "nmxintel=3" in staged_args(f) and "graphics path: test" in out
+        and got == [["system", "dry"], ["driver_apple", "dry"], ["driver_test", "dry"], ["system", "apply"], ["driver_test", "apply"]]
+        and plistlib.load(open(os.path.join(f.efi, "EFI", gg.STAGED, "config.plist"), "rb"))["PlatformInfo"]["Generic"]["SystemProductName"] == model
+        and not os.path.exists(os.path.join(f.efi, "EFI", ".golden-gate-scratch")),
+        out + repr(got) + repr(before))
+    rc, out = run("activate", f.efi, f.kit_path, "--confirm")
+    arm("after the fallback the restaged files switch in like any staged ones, with the test path's argument in use",
+        rc == 0 and "nmxintel=3" in plistlib.load(open(os.path.join(f.efi, "EFI", "OC", "config.plist"), "rb"))["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"].split(), out)
+    f = link_kit("fermi-only")
+    run("cancel", f.efi, "", "--confirm")              # link_kit staged it once for Apple's drivers
+    rc, out = run("stage", f.efi, f.kit_path, "--gpu-id", "", "--display", "10DE:06C0", "--laptop", "no")
+    arm("a PC whose only graphics is a Fermi card is staged on the test path, which leaves the kit's only.nvidia set (NVRM) out",
+        rc == 0 and "graphics path: test" in out, out)
+    run("cancel", f.efi, "", "--confirm")
+    rc, out = run("stage", f.efi, f.kit_path, "--gpu-id", "", "--display", "8086:0116", "--laptop", "no")
+    arm("a Sandy Bridge-only PC is staged on the test path without NMXGPU's take-the-screen argument, so the firmware keeps the screen",
+        rc == 0 and "graphics path: test" in out and "nmxintel=3" not in staged_args(f), out + repr(staged_args(f)) if rc == 0 else out)
+    run("cancel", f.efi, "", "--confirm")
+    rc, out = run("stage", f.efi, f.kit_path, "--gpu-id", "", "--display", "8086:0166", "--laptop", "no")
+    arm("control: an Ivy Bridge PC on the test path keeps the argument", rc == 0 and "graphics path: test" in out
+        and "nmxintel=3" in staged_args(f), out)
+
+    def as_mac(f):   # the startup files in use read as a Mac's own: no SMC stand-in is turned on
+        p = os.path.join(f.efi, "EFI", "OC", "config.plist")
+        c = plistlib.load(open(p, "rb"))
+        for k in c["Kernel"]["Add"]:
+            if k.get("BundlePath", "").endswith(("VirtualSMC.kext", "FakeSMC.kext")):
+                k["Enabled"] = False
+        plistlib.dump(c, open(p, "wb"))
+
+    for name, code, test, prep, says in (
+            ("the dry run refuses with another code (1)", 1, True, None, "refused its dry run"),
+            ("the kit carries no test drivers", 3, False, None, "refused its dry run"),
+            ("the machine is a Mac", 3, True, as_mac, "refused its dry run"),
+            ("the startup files are already in use (active)", 3, True,
+             lambda f: run("activate", f.efi, f.kit_path, "--confirm"), "Start macOS 26, cancel Golden Gate there and run Install again")):
+        f = link_kit("link-no" + str(abs(hash(name))), test)
+        if prep:
+            prep(f)
+        before = tree(f.efi)
+        vols = volumes("vols-link-no" + str(abs(hash(name))))
+        refuse(vols, "driver_apple", "dry", code)
+        rc, out = run("finish", f.efi, f.kit_path, *APPLEGFX, *FIN, vols)
+        got = [c[:2] for c in calls(vols)]
+        arm(f"no fallback when {name}: finish stops after the dry runs, installs nothing and leaves the startup partition as it was",
+            rc == 1 and says in out and got[-1:] == [["driver_apple", "dry"]] and not any(c[1] == "apply" for c in got)
+            and tree(f.efi) == before, out + repr(got))
+    # the Debug Kit a dry run of the package for Apple's drivers downloads is kept in the run's private folder and given
+    # to the install, so it is downloaded once; the folder is gone when the run ends
+    f = link_kit("link-kdk")
+    vols = volumes("vols-link-kdk")
+    rc, out = run("finish", f.efi, f.kit_path, *APPLEGFX, *FIN, vols)
+    dl = os.path.join(vols, "New0 - Data", "Library", "downloads.log")
+    kept = open(dl).read().split() if os.path.exists(dl) else []
+    got = [" ".join(c) for c in calls(vols) if c[0] == "driver_apple"]
+    arm("Apple's drivers: the dry run keeps the Debug Kit image in the run's private folder (not on the volumes) and the install is given it: one download",
+        rc == 0 and len(kept) == 1 and os.path.realpath(kept[0]).startswith(SCRIPT_TMP + os.sep) and not os.path.exists(kept[0])
+        and got == ["driver_apple dry kdk=-", f"driver_apple apply kdk={kept[0]}/KDK.dmg"], out + repr(got) + repr(kept))
+    # on macOS 27 itself (local) the startup files cannot be made again for the test drivers: it stops before installing
+    f = fresh(td, "link-local")
+    log = os.path.join(td, "link-local.calls")
+    for key in ("system", "driver", "driver_apple", "driver_test"):
+        os.makedirs(os.path.join(f.kit_path, key))
+        with open(os.path.join(f.kit_path, key, "install.sh"), "w") as fh:
+            fh.write(f'#!/bin/bash\nfor a; do case "$a" in --dry-run) m=dry;; --apply) m=apply;; esac; done\n'
+                     f'echo "{key} $m" >> "{log}"\n[ "{key} $m" != "driver_apple dry" ] || exit 3\n')
+        edit(f.kit_path, lambda m, key=key: m.update({key: {"dir": key, "installer": "install.sh"}}))
+    r = subprocess.run(["/bin/bash", SCRIPT, "local", "--kit", f.kit_path, "--macos-major", "27", "--confirm", "--tools", TOOLS, *APPLEGFX],
+                       capture_output=True, text=True, timeout=300, env=script_env())
+    got = open(log).read().split("\n")[:-1] if os.path.exists(log) else []
+    arm("no fallback on macOS 27 itself (local): Apple's drivers that do not link stop it before anything is installed, with the way that works",
+        r.returncode == 1 and got == ["system dry", "driver_apple dry"] and "Start macOS 26, cancel Golden Gate there and run Install again" in r.stdout,
+        r.stdout + r.stderr + repr(got))
     # 7b. the kit is trusted by owner and place only, and what its manifest may change is a fixed list
     for name, loosen in (("the kit folder is writable by others", lambda k: os.chmod(k, 0o757)),
                          ("the kit folder is writable by its group", lambda k: os.chmod(k, 0o775)),
@@ -1690,32 +2290,61 @@ echo "$me $mode" >> "@LOG@"
     arm("the script refuses a link as a package folder or installer on its own, apart from the walk of the tree",
         script_text.count('[ ! -L "$PAY/$inst" ]') == 1 and script_text.count('[ ! -L "$SPAY/$sinst" ]') == 1
         and script_text.count('links_inside "$1" || return 1') == 1)
-    left = [p for p in os.listdir(tempfile.gettempdir()) if p.startswith("1401-golden-gate")]
+    left = leftover_copies(SCRIPT_TMP)
     arm("no private copy of a kit is left behind", not left, left)
+    # control: the check sees a copy that is left behind, and another run's copy in the shared temp dir does not count
+    planted = os.path.join(SCRIPT_TMP, "1401-golden-gate.PLANTED"); os.mkdir(planted)
+    arm("control: a planted leftover in this run's temp folder is found", leftover_copies(SCRIPT_TMP) == ["1401-golden-gate.PLANTED"])
+    os.rmdir(planted)
+    arm("control: the check reads this run's own temp folder, not the shared one", SCRIPT_TMP != os.path.realpath(tempfile.gettempdir()))
+    probe = subprocess.run(["/bin/bash", "-c", 'mktemp -d -t 1401-golden-gate'], capture_output=True, text=True, env=script_env())
+    arm("control: the script's `mktemp -d -t` lands in this run's folder (so a leftover would be seen)",
+        probe.returncode == 0 and os.path.dirname(probe.stdout.strip()) == SCRIPT_TMP, probe.stdout + probe.stderr)
+    shutil.rmtree(probe.stdout.strip(), ignore_errors=True)
     script = open(SCRIPT).read()
     arm("as root only root may own the kit: the running user is accepted only because the script has that user's rights",
         'ME=$(id -u)\n# test-hook-end\n# ship: ME=0\nowner_ok() { [ "$1" = 0 ] || [ "$1" = "$ME" ]; }' in script)
     arm("the kit is copied to a private folder and only the copy is used, before anything reads it",
         script.index("chain_trusted \"$KIT\" && tree_trusted \"$KIT\"") < script.index('cp -R "$KIT" "$PRIV/kit"')
-        < script.index('KIT="$PRIV/kit"') < script.index("  kit_ok || stop \"$NOT_OFFERED Nothing was changed\"\n  kit_allowed"))
+        < script.index('KIT="$PRIV/kit"') < script.index("  kit_ok || stop \"$(kit_refusal) Nothing was changed\"\n  kit_allowed"))
     kit_runs = (script.count('/bin/bash "$PAY/$inst"') + script.count('/bin/bash "$SPAY/$sinst"') + script.count('/bin/bash "$LDIR/$linst"')
                 + script.count('run_kit "$LDIR/$linst"') + script.count('run_kit "$KM"') + script.count('run_kit "$LDIR/make-kernel-collections.sh"'))
-    arm("every kit script is run from the private copy and never from the startup partition: four runs in finish, four in local, and the lay-down and the collections maker through one helper",
+    # The collections refresh in finish (kc_refresh) runs the maker twice more, from its own name for the lay-down folder
+    # (KC_LDIR, also inside the private copy) and through the same helper: 14 runs became 16.
+    kc = script[script.index("\nkc_refresh() {"):]
+    kc = kc[:kc.index("\n}\n")]
+    arm("every kit script is run from the private copy and never from the startup partition: four runs in finish, four in local, and the lay-down and the collections maker (also when finish refreshes the collections) through one helper",
         '"$ROOT/$DRIVER/$inst"' not in script and script.count('/bin/bash "$PAY/$inst"') == 4 and script.count('/bin/bash "$SPAY/$sinst"') == 4
-        and script.count('/bin/bash "$LDIR/$linst"') == 1 and script.count('/bin/bash "$@"') == 1 and script.count("/bin/bash ") == 10
-        and script.count('SPAY="$KIT/$sdir"') == 1 and script.count('PAY="$KIT/$ddir"') == 1 and script.count('LDIR="$KIT/$d"') == 1 and kit_runs == 14, kit_runs)
+        and script.count('/bin/bash "$LDIR/$linst"') == 1 and script.count('/bin/bash "$@"') == 1 and script.count("/bin/bash ") == 11
+        # the eleventh: the Maxwell/Pascal copy's installer dry run, from the root-only private folder, after its own check
+        and 'w="$PRIV/legacy"; out="$w/driver"' in script
+        and 0 < script.index('tree_trusted "$out"') < script.index('/bin/bash "$out/$inst" --payload "$out"')
+        and script.count('SPAY="$KIT/$sdir"') == 1 and script.count('PAY="$KIT/$ddir"') == 1
+        and script.count('KC_LDIR="$KIT/$d"') == 1 and script.count('LDIR="$KIT/$d"') == 2 and kit_runs == 16
+        and kc.count('run_kit "$KM"') == 2 and kc.count('KM="$KC_LDIR/make-kernel-collections.sh"') == 1 and "/bin/bash" not in kc
+        and "$ROOT" not in kc.split('run_kit "$KM"')[0].split("KC_LDIR=")[1].split("\n")[0]
+        and 0 < kc.find('tree_trusted "$KIT" ||') < kc.find('run_kit "$KM"'), kit_runs)
     arm("the private copy is checked again right before each of those runs once the step has started changing things",
         script.count('tree_trusted "$KIT" || stop "the private copy of the v3 kit changed') >= 12)
     fin = script[script.index("\nfinish)"):script.index("\nlocal)")]
     order = [fin.index(x) for x in ('"$SPAY/$sinst" --payload "$SPAY" --system "$SYS" --data "$DATA" --esp "$ROOT" --dry-run',
-                                    '"$PAY/$inst" --payload "$PAY" --system "$SYS" --data "$DATA" --esp "$ROOT" --dry-run',
+                                    # the driver's dry run goes through driver_dry_or_stop (it may switch to the test drivers)
+                                    'driver_dry_or_stop fin_driver',
                                     '"$SPAY/$sinst" --payload "$SPAY" --system "$SYS" --data "$DATA" --esp "$ROOT" --apply',
-                                    '"$PAY/$inst" --payload "$PAY" --system "$SYS" --data "$DATA" --esp "$ROOT" --apply')]
+                                    '"$PAY/$inst" --payload "$PAY" --system "$SYS" --data "$DATA" --esp "$ROOT" ${AIARGS[@]+"${AIARGS[@]}"} ${KARGS[@]+"${KARGS[@]}"} --apply')]
     arm("in the script both dry runs come before either real run, and the system package before the driver", order == sorted(order), order)
 
-arm("the script carries every model the builder has (RTX 50 only so far)",
-    {k: v["model"] for k, v in v3_macos27.IDENTITY.items() if v["model"]} == {"RTX 50": "Mac17,15"}
-    and "MODEL_RTX50=Mac17,15" in open(SCRIPT).read())
+_table = re.search(r'^IDENTITY_TABLE="([^"]*)"$', open(SCRIPT).read(), re.M)
+_rows = {r.split(":")[0]: tuple(r.split(":")[1:]) for r in (_table.group(1).split() if _table else [])}
+arm("the script's table of models and board IDs is the builder's, row for row, and both are the three decided pairs",
+    _rows == {k: (v["model"], v["board"]) for k, v in v3_macos27.IDENTITY.items()}
+    == {"desktop": ("Mac15,14", "J575dAP"), "air": ("Mac17,3", "J813AP"), "pro": ("Mac17,9", "J714sAP")}, repr(_rows))
+arm("control: a table with one board ID changed is not the builder's",
+    dict(_rows, pro=("Mac17,9", "J716sAP")) != {k: (v["model"], v["board"]) for k, v in v3_macos27.IDENTITY.items()})
+arm("the board ID reaches the system installer as A2X_BOARD, never as a boot argument",
+    open(SCRIPT).read().count("/usr/bin/env ${A2XBOARD:+A2X_BOARD=$A2XBOARD} /bin/bash") == 4
+    and open(SCRIPT).read().count("${A2XBOARD:+A2X_BOARD=$A2XBOARD}") == 4 and "a2xtarget" not in open(SCRIPT).read()
+    and "a2xtarget" not in " ".join(v3_macos27.BOOT_ARGS_ALLOWED))
 arm("the script's lists of what a kit may set are the builder's",
     f'SET_ALLOWED="{" ".join(v3_macos27.SETTABLE)}"' in open(SCRIPT).read()
     and f'BOOT_ARGS_ALLOWED="{" ".join(v3_macos27.BOOT_ARGS_ALLOWED)}"' in open(SCRIPT).read())
@@ -1724,7 +2353,7 @@ arm("the script's lists of what a kit may set are the builder's",
 import re
 html = (ROOT / "Resources/index.html").read_text()
 appjs = (ROOT / "Resources/app.js").read_text()
-main = (ROOT / "Sources/main.swift").read_text()
+main = read_swift(ROOT / "Sources/main.swift")
 setup = (ROOT / "Resources/nullmoth-setup.sh").read_text()
 arm("the card is hidden in the page as shipped and every button on it starts disabled",
     '<div class="pane card" id="ggcard" hidden>' in html
@@ -1790,10 +2419,12 @@ arm("setup answers the two download steps without looking for a startup partitio
     and '/bin/bash "$GGS" "$GG" ${GGCONFIRM:+--confirm}; exit $?;; esac' in setup)
 refuse = setup.index('[ -f "${GGKIT:-}/v3-kit.json" ] || { echo "STOP macOS 27 is not offered by this build of 1401')
 arm("setup refuses a forward step without a kit before it looks for the OpenCore partition or opens a package",
-    0 < refuse < setup.index('step "Checking the driver package"') < setup.index('if [ -n "$CFG" ]; then C=$CFG;'), refuse)
+    0 < refuse < setup.index('\nphase_prepare_check\n') < setup.index('\nphase_check_package\n') < setup.index('\nphase_native\n'), refuse)  # the phases are called in this order
 arm("setup hands Golden Gate to its script only after the partition is found, and skips the driver package path",
     setup.index('if [ -n "${GG:-}" ]; then\n  # Prepare for Golden Gate: the steps live') > setup.index('OCREL=$(ocrel_in "$MP")')
     and '[ -z "${GG:-}" ] && { [ -z "$UPD" ] || [ $INSTALL_THEN_PREPARE = 1 ]; }; then' in setup)
 
+shutil.rmtree(SCRIPT_TMP, ignore_errors=True)
+shutil.rmtree(SHIM_DIR, ignore_errors=True)
 print("FAILED" if fails else "all passed")
 sys.exit(1 if fails else 0)

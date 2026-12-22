@@ -1,0 +1,3 @@
+VTVideoDecoderSPI.h and CMBaseObjectSPI.h: Apple's declarations of the VideoToolbox decoder plugin interface, as published in
+the WebKit project (BSD-2-Clause, Copyright (C) 2020 Apple Inc.; the licence text is at the top of each file). Unmodified
+copies, taken from a public repository that carries them verbatim. They declare structure layouts only; no Apple code is included.

@@ -1,0 +1,5 @@
+av1parse.c and av1parse.h: third-party source, mickys/nvenc, https://github.com/mickys/nvenc, commit
+1e91845d6f37d8bce671d62c14f4390324da3659 (release 0.9.5), MIT licence (LICENSE-mickys-nvenc, Copyright (c) 2026 mickys), as imported
+into the NVIDIA driver tree's vendor/nvenc/src. Taken unchanged. They are the AV1 bitstream reader for a decoder: OBUs, the sequence
+header, the full uncompressed frame header with the reference state it depends on, and tile groups. They know nothing of NVDEC;
+the Vulkan video decode backend uses them for the picture setup.

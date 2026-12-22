@@ -28,8 +28,8 @@ int a64_ldstruct(a64 *s, uint32_t i) {
         case 0xa: rpt = 2; selem = 1; break;    /* LD1/ST1, two registers */
         default: return A64_UNDEF;
         }
-        /* The one reserved case: a 3- or 4-element structure of 64-bit elements needs the full 128-bit
-              form, so size=11 with Q=0 is undefined (the ARM's own `if size:Q == '110' then UNDEFINED`). */
+        /* THE ONE RESERVED CASE: a 3- or 4-element structure of 64-bit elements needs the full 128-bit
+              form, so size=11 with Q=0 is UNDEFINED (the ARM's own `if size:Q == '110' then UNDEFINED`). */
         if (size == 3 && !Q && selem != 1) return A64_UNDEF;
         if (!post && rm != 0) return A64_UNDEF;
 
@@ -70,7 +70,7 @@ int a64_ldstruct(a64 *s, uint32_t i) {
             if (!L || S) return A64_UNDEF;
             scale = size; replicate = 1;
             break;
-        /* Q:S:size IS A 4-bit field for B AND A 3-bit field for H, not 5 and 4. Shifted one place too far,
+        /* Q:S:size IS A 4-BIT FIELD FOR B AND A 3-BIT FIELD FOR H, not 5 and 4. Shifted one place too far,
               `ld1.b {v1}[15]` wrote byte 27 — into v2 — and every ld1/st1/ld2/ld4 single-lane form differed. */
         case 0: index = (Q << 3) | (S << 2) | size; break;              /* B[0..15] */
         case 1:
@@ -91,7 +91,7 @@ int a64_ldstruct(a64 *s, uint32_t i) {
 
         for (unsigned sel = 0; sel < selem; sel++) {
             if (replicate) {
-                /* LD1R fills every lane from one element — the `dup` of a loaded scalar that every
+                /* LD1R FILLS EVERY LANE from one element — the `dup` of a loaded scalar that every
                       vectorised loop over a constant uses. The 64-bit form leaves the top half zero. */
                 uint64_t v = mld(a + offs, eb);
                 unsigned lanes = (Q ? 16u : 8u) / eb;

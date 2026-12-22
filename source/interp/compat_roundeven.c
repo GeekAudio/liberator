@@ -1,14 +1,14 @@
-/* roundeven/roundevenf for the mac catalyst host build.
+/* roundeven/roundevenf for the MAC CATALYST host build.
  *
- * Why this file exists: the macabi (Mac Catalyst) libSystem does not provide roundeven or
- *    roundevenf - on macOS 27, nearbyint and trunc are present at runtime and these two
- *    are absent. The macOS-platform build links them from libsystem_m, so this is needed only for
+ * WHY THIS FILE EXISTS: the macabi (Mac Catalyst) libSystem does NOT provide roundeven or
+ *    roundevenf - measured on 27 at runtime, where nearbyint and trunc ARE present and these two
+ *    are ABSENT. The macOS-platform build links them from libsystem_m, so this is needed only for
  *    the Catalyst host. a64_fpsc.c / a64_simdfp.c use them for arm64 FRINTN.
- * Must not use nearbyint: nearbyint honours the current rounding mode, and the interpreter
+ * MUST NOT use nearbyint: nearbyint honours the CURRENT rounding mode, and the interpreter
  *    shadows FPCR into MXCSR, so the mode is not FE_TONEAREST in general. roundeven is defined as
- *    ties-to-even always, so the tie is resolved explicitly here instead.
- * Checked bit-exactly against libm's own roundeven over the edge cases plus random bit patterns:
- *    0 mismatches of 200013 values.
+ *    ties-to-even ALWAYS, so the tie is resolved explicitly here instead.
+ * Gated bit-exactly against libm's own roundeven over the edge cases plus random bit patterns
+ *    (see compat_roundeven_test.c): 0 mismatches of 200013 values.
  */
 #include <math.h>
 

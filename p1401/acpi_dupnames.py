@@ -116,7 +116,7 @@ def tolerate(dsdt, records):
         # iasl can CRASH on some firmware's DSDT instead of returning an ASL error: on Windows the exit code is a
         # structured-exception value (0xC0000005 access violation = 3221225477), not a small iasl error code. Renaming a
         # repeated Device cannot help a crash, so record it with the exact code and keep a copy of the DSDT beside it so
-        # the next uploaded log carries the table itself (38 build logs on 10-09 showed only "exit 3221225477"). The
+        # the next uploaded log carries the table itself (38 build logs showed only "exit 3221225477"). The
         # build then follows upstream's own path, which proceeds on the raw tables when disassembly is unavailable.
         if tables and isinstance(result, (list, tuple)) and len(result) >= 3 and isinstance(result[2], int) and result[2] >= 0x80000000:
             kept = None
@@ -134,7 +134,7 @@ def tolerate(dsdt, records):
             record.update(_table_for_log(tables[0]))
             # exit -1 (0xffffffff) with AE_ALREADY_EXISTS is not a crash: iasl's pass 1 found a name defined twice and
             # stopped without saying which (During name lookup/catalog, psobject-372) - nothing to rename from the output.
-            # AMD and Haswell AMI boards, 10-17. The repair needs the table, which this record now carries.
+            # AMD and Haswell AMI boards,. The repair needs the table, which this record now carries.
             said = str(result[0]) + str(result[1])
             if "AE_ALREADY_EXISTS" in said:
                 record["reason"] = "AE_ALREADY_EXISTS during name lookup/catalog: a name is defined twice; iasl did not say which"
@@ -255,7 +255,7 @@ def selftest():
         d3 = SimpleNamespace(r=Crasher(), iasl=iasl)
         rec3 = []
         with tolerate(d3, rec3):
-            r3 = d3.r.run({"args": [iasl, "-dl", "-l", path]})
+            d3.r.run({"args": [iasl, "-dl", "-l", path]})
         arm("an iasl CRASH (0xC0000005) is recorded once, the DSDT is kept, and it is NOT retried as a rename",
             d3.r.calls == 1 and rec3 and rec3[0].get("hex") == "0xc0000005" and rec3[0].get("dsdt_kept", "x").endswith(".crash")
             and os.path.exists(path + ".crash"), rec3)

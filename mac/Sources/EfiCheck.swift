@@ -39,7 +39,7 @@ enum EfiCheck {
         let log = (try? Data(contentsOf: folder.appendingPathComponent("opencore.txt"))).map { String(decoding: $0, as: Unicode.ASCII.self) }
         // The EFI that started this Mac is booting an installed macOS, even when it lives on the 1401 stick: the stick's
         // installer-only rules (which the Mac setup deliberately undoes, such as NVRM Delete boot-args) do not apply.
-        // 10-26 a Mac started from its stick was told to remove the boot-args entry setup had added on purpose.
+        // a Mac started from its stick was told to remove the boot-args entry setup had added on purpose.
         let scope = "installed"
         let facts = liveFacts(log: log)
         do {
@@ -59,7 +59,7 @@ enum EfiCheck {
         do { try fm.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) }
         catch { return ["ok": false, "why": "Could not make a temporary folder: \(error.localizedDescription)"] }
         defer { try? fm.removeItem(at: dir) }
-        let q = { (s: String) in "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        let q = Privileged.shellQuote
         let cmd = Privileged.bundleScript(res.appendingPathComponent("nullmoth-setup.sh").path, ["--efi-read", dir.path])
             + " && /usr/sbin/diskutil mount \"$(/bin/cat " + q(dir.appendingPathComponent("partition").path) + ")\""
         let r = Privileged.run(cmd, timeout: 5 * 60)

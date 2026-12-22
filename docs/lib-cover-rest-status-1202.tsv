@@ -1,0 +1,43 @@
+id	status	fix_test_or_exact_check
+BRD-S1	x-ready-offline	Fix is in source/sandbox/sandbox.c (sb_check_bulk) and is pinned by tests/test_cover_rest_pins.py. The installed collection still needs the b8/sandbox-bulk kcpatch and the selector forwarder (patch 01). Confirm on the Mac Pro: R1.
+BRD-S2	needs-run	Mac Pro 27: log show --last 1h --predicate 'process in {"hybridsearchd","iconservicesagent","bluetoothd","kernelmanagerd"} AND messageType==fault'. Pass: 0 each; else keep the first fault line of each. Run R2.
+BRD-C1	needs-run	Five sub-items (CAR-CHAT-APPS), each needs its reporter's log. See owner question under CAR-CHAT-APPS.
+B7B-3	needs-run	After BRD-S1 is confirmed: mdutil -E /, wait 10 min, mdfind -name Safari | wc -l; time the index to the first hit. Pass: count above 0. Run R1.
+B7B-5	x-ready-offline	Fix is in source/interp (a2xpre.c, a2xdispatch.c, host.c) and is pinned by tests/test_cover_rest_pins.py. Confirm: open Safari, Chrome and Firefox once each, record window or no window per browser. Runs R4 and R10.
+B7B-7	needs-run	Intel Wi-Fi PC with nullmoth-setup.sh --itlwm on (stage: tests/test_itlwm_stage.py, test_forbidden_itlwm.py) and an iPhone: send and receive one file, keep the AirDrop lines of log show. Pass: both transfers complete. Run R5.
+B7B-8	needs-run	27 install: Settings > Apple Intelligence & Siri; keep the eligibility log lines. Pass: the toggle is present, or the log names the failed check. Run R6. No offline evidence either way.
+B7B-10	x-ready-offline	The report carries a 'display adapters:' line and the nvrm BAR line (mac/tools/test_reached_desktop.py arms). Hardware proof: R7, one real iGPU + NVIDIA laptop with --hybrid copy; pass if the next report shows the iGPU as 'driver attached'.
+B7B-14	needs-run	Ask the reporter of NM-4T74KWR3 for a photo of the white screen and log show --predicate 'process == "WindowServer"' --last 5m. The batch's kernel log shows auto-go up and a first flip accepted, so the white screen is not visible in these logs. X99 freezes, UHD620 stalls and the USB/26 shared-container error are separate batches, not read. Run R9.
+B7B-15	needs-run	Final app and kit end to end on the PC: desktop reached and the report's start line says healthy. Run R10, last.
+B7B-21	needs-run	Mac Pro, after the owner's restart go: ifconfig lists the Broadcom Wi-Fi interface with the staged stack loaded; install-system.sh verify clean. Run R8.
+B7B-22	needs-run	Needs a T2 Mac (none here): boot the kit and record whether the T2 boot-security step lets the installer start. No offline fix possible.
+B7B-AMDdGPU	needs-run	PC with an RX 400/500/5000/6000 card: desktop draws and system_profiler SPDisplaysDataType shows Metal. Run R11.
+B7B-InteliGPU	x-ready-offline	The report's display adapters line records whether anything attached per generation; Xe2/Xe3 sources compile. Display proof per generation needs hardware: R7.
+B7B-AMDiGPU	needs-run	APU PC, no 27 route today; run n1-census.sh on it first, then system_profiler SPDisplaysDataType. Run R11.
+B7B-Disks	needs-run	Attach a SATA SSD to the PC with controller 8086:7f68; boot 27, diskutil list shows it, one 1 GB write/read verifies. Run R12.
+B7B-WiFiBluetooth	x-ready-offline	MT7925 notice, the Bluetooth outcome table (tests/test_bt_outcome.py) and the ForbiddenItlwm stage (tests/test_itlwm_stage.py, test_forbidden_itlwm.py) are in. Real cards need hardware: R14.
+B7B-Audio	x-ready-offline	Audio driver lines keep 'no driver took <id>' when nothing attached (mac/tools/test_reached_desktop.py). The codec comparison needs uploads that carry the line: R13.
+B7B-Install	owner:	Question for the owner: is a network installer for a Mac with no macOS (S7) in Beta 8 or after it? It needs a design and a VM, and there is no offline code today. Added to HANDOFF.md.
+B7B-CPUs	needs-run	Ryzen PC: boot the new build to the desktop; check the report's 'audio hardware:' and 'audio driver (NMXAudio):' lines. Run R13.
+B7B-S1	needs-run	SATA disk in the PC: same check as B7B-Disks. Run R12.
+B7B-S2	needs-run	AMD dGPU card in a PC: same check as B7B-AMDdGPU. Run R11.
+B7B-S3	needs-run	PC with an Intel iGPU as the display: same check as B7B-10. Run R7.
+B7B-S4	needs-run	APU machine: same check as B7B-AMDiGPU. Run R11.
+B7B-S5	needs-run	Ryzen PC: same check as B7B-CPUs. Run R13.
+B7B-S6	needs-run	Audio on a Ryzen board and a Raptor Lake board: the report's audio lines. Run R13.
+B7B-S7	owner:	Same question as B7B-Install: install with no macOS is a design plus a VM; does it belong in Beta 8? Added to HANDOFF.md.
+B7B-S8	owner:	Question for the owner: the Windows build of 1401 was marked last. Confirm it stays out of the Beta 8 integration run, so nothing is built for it now. Added to HANDOFF.md.
+CAR-B7-5	x-ready-offline	Same as B7B-5.
+CAR-B7-7	needs-run	Same as B7B-7. Run R5.
+CAR-B7-8	needs-run	Same as B7B-8. Run R6.
+CAR-B7-9	needs-run	On the PC, 20 connect attempts on 5 GHz with the RTL8922AE daemon log. Pass: at least 19 associate; record the reason of each failure. Run R14.
+CAR-B7-10	x-ready-offline	Same as B7B-10.
+CAR-B7-21	needs-run	Same as B7B-21. Run R8.
+CAR-B7-22	needs-run	Same as B7B-22.
+CAR-B7-1	needs-run	On a 27 install take one real point update from Apple's update service; keep the softwareupdate log and the next boot log. Pass: the update installs and the Mac boots to the desktop. Run R15.
+CAR-MP-CAT	x-ready-offline	a2xhost-cat acceptance and A2X_ARGV_SHIFT are in source/interp and pinned by tests/test_cover_rest_pins.py. Confirm after the Mac Pro restart: 14 Catalyst windows by wins.js per pid. Run R8.
+CAR-MP-PHONE	needs-run	After the restart, the same sweep: the Phone app closes as a sign-in panel, no crash report. Run R8.
+CAR-MP-STORM	needs-run	After the restart, log stats for 10 min. Pass: runningboardd, launchd and logd each under 50 messages/s (was 390/s). Run R8.
+CAR-CHAT-APPS	owner:	Question for the owner: five chat-app reports each need the reporter's id or log. May the support chat ask those five reporters for a log? Added to HANDOFF.md.
+CAR-Status	x-ready-offline	The row is the status block itself; no work.
+MAC-M3	needs-run	Needs real Macs: an Ivy Bridge, Haswell or Broadwell iGPU Mac and a Kepler Mac. Boot the kit and record whether the compiler hook for that GPU family loads and the desktop draws.

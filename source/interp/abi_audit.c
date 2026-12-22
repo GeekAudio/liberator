@@ -1,19 +1,19 @@
 /* abi_audit.c — audit_token_t BY VALUE for imports sigdb never saw. #included by objc_bridge.c right after
    abi_structs_gen.c, which defines audit_token_t, A2X_RX, a2x_need and __arm_sp for both.
 
-   Without this the menu bar refuses every app. MenuBarAgent's menu-items server logs, for each connecting app,
+    THE MENU BAR REFUSED EVERY APP. MenuBarAgent's menu-items server logged, for each connecting app,
       "Cannot identify app for connection from pid: N" after _LSCopyMatchingApplications(LSAuditToken=$0000…0000):
-      the peer's token reaches LaunchServices as 32 zero bytes, so no app registers its menus and the bar
-      shows only its built-in search icon. A native x86_64 AppKit control is refused identically, so the
+      the peer's token reached LaunchServices as 32 ZERO bytes, so no app ever registered its menus and the bar
+      showed only its built-in search icon. A NATIVE x86_64 AppKit control was refused identically, so the
       fault is on the interpreted server's side, not in any app.
-   The mechanism: a 32-byte struct by value is a pointer in one x register on arm64 (AAPCS64 composite > 16
-      bytes) but is copied onto the stack on x86-64. sigdb is built from public headers; libbsm's audit_token_to_*
+    The mechanism: a 32-byte struct by value is a POINTER in one x register on arm64 (AAPCS64 composite > 16
+      bytes) but is COPIED ONTO THE STACK on x86-64. sigdb is built from public headers; libbsm's audit_token_to_*
       family and the private LaunchServices / TCC / sandbox calls are not in it, so they fell to the generic
-      adapter, which passes the pointer as a scalar and leaves the native callee reading its stack. The calls, as
-      the unmodified MenuBarAgent makes them: _LSCopyLSASNForAuditToken(w0 = -2, x1 = &token),
+      adapter, which passes the pointer as a scalar and leaves the native callee reading its stack. Measured in
+      the untouched MenuBarAgent (SHA a702b2a3…): _LSCopyLSASNForAuditToken(w0 = -2, x1 = &token),
       audit_token_to_pid(x0 = &token), tcc_credential_create_for_process_with_audit_token(x0 = &token).
-   Every handler is keyed on the type (audit_token_t by value), never on a caller: any interpreted daemon that
-      identifies its peers through these calls would get the same zero token. */
+    Every handler is keyed on the TYPE (audit_token_t by value), never on a caller: any interpreted daemon that
+      identifies its peers through these calls had the same zero token. */
 #define A2X_AT(i) (*(const audit_token_t *)(A2X_RX(i)))
 #define A2X_AT_TO(name, T) \
     void __arm2x86_abi_at_##name(void) { \
@@ -44,7 +44,7 @@ void __arm2x86_abi_at__LSCopyLSASNForAuditToken(void) {
     A2X_RX(0) = (unsigned long)f((int)A2X_RX(0), A2X_AT(1));
 }
 /* int sandbox_check_by_audit_token(audit_token_t, const char *operation, enum sandbox_filter_type, ...).
-   Variadic: on Apple arm64 the unnamed arguments are on the stack, so the filter argument (at most one for
+    Variadic: on Apple arm64 the unnamed arguments are on the stack, so the filter argument (at most one for
       every filter type) is read from the first stack slot; a second slot is forwarded too, harmlessly, since a
       callee reads only what the filter type asks for. */
 void __arm2x86_abi_at_sandbox_check_by_audit_token(void) {

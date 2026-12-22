@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The driver needs Lilu + AMFIPass on in OpenCore. 1.9.0 logs (10-10, Ryzen 9 9900X, same SIP bits as a working
+"""The driver needs Lilu + AMFIPass on in OpenCore. 1.9.0 logs (Ryzen 9 9900X, same SIP bits as a working
 machine): AMFIPass was in the config but off, WindowServer refused the plugin ("mapping process is a platform binary,
 but mapped file is not") and the screen stayed black with a cursor. Runs the setup's real step on fake configs."""
 import os
@@ -81,7 +81,7 @@ class AmfiPass(unittest.TestCase):
         self.assertIn("NEEDAMFIPASS 1", out)
 
     def test_no_amfipass_anywhere_is_downloaded_and_added(self):
-        # 1.10 stopped here and sent users to a 1401 rebuild that also lacked it (10-10, 9 uploads)
+        # 1.10 stopped here and sent users to a 1401 rebuild that also lacked it (9 uploads)
         rc, out = run([kext("Lilu.kext")], folders=("Lilu.kext",), download=("AMFIPass.kext", True))
         self.assertEqual(rc, 0, out)
         self.assertIn("CHANGE Kexts: add AMFIPass.kext", out)
@@ -98,10 +98,12 @@ class AmfiPass(unittest.TestCase):
         self.assertIn("CHANGE Kernel -> Add: add Lilu.kext", out)
         self.assertIn("CHANGE Kernel -> Add: add AMFIPass.kext", out)
 
-    def test_amfipass_before_lilu_stops(self):
+    def test_amfipass_before_lilu_is_moved_not_stopped(self):
+        # the move itself runs in mac/tools/test_amfipass_order.py; here: it is a planned change, not a stop
         rc, out = run([kext("AMFIPass.kext"), kext("Lilu.kext")])
-        self.assertEqual(rc, 3, out)
-        self.assertIn("loads before Lilu.kext", out)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("move AMFIPass.kext below Lilu.kext", out)
+        self.assertIn("NEEDAMFIPASS 1", out)
 
 
 if __name__ == "__main__":

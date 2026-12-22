@@ -1,12 +1,12 @@
 /* ls_gate.c — the host lets LaunchServices accept arm64/arm64e apps on this x86_64 machine, inside every process.
- * reuses: the earlier standalone LaunchServices fix — the same three sites and fixes, byte for byte, and its exactly-once rule;
+ * reuses: interp/lsgate/a2xlsfix.c — the same three sites and fixes, byte for byte, and its exactly-once rule;
  *   ws_quartz.c's arming pattern (_dyld_register_func_for_add_image, which replays images already loaded).
- * new-because: Apple's lsd / CoreServicesUIAgent plists stay unmodified, so no dylib can be inserted with DYLD_INSERT.
- *   The host is already the x86_64 slice of every one of those processes, so the patch lives here. Without it, every
- *   Dock icon carries the prohibitory badge —
+ * new-because ( 1102i): the stock-27 bench may not edit Apple's lsd / CoreServicesUIAgent plists to DYLD_INSERT a dylib
+ *   (every Apple file stays stock). The host is already the x86_64 slice of every one of those processes, so the
+ *   patch lives here. Measured on the first stock-27 desktop (host 1102h): every Dock icon carries the prohibitory badge —
  *   LaunchServices' _LSBundleDataGetUnsupportedFormatFlag asks for an x86_64 slice and an arm64e-only app has none.
- * Patch 1 gate: the movabs $0xffffffff01000007 (x86_64, any subtype) request becomes -1/-1 = "any slice".
- * Patch 2/3 mask (lsd): _LSSliceMaskForSliceArray's arm64 (0x80) and arm64e (0x100) arms also set x86_64's 0x8, so the
+ * PATCH 1 gate: the movabs $0xffffffff01000007 (x86_64, any subtype) request becomes -1/-1 = "any slice".
+ * PATCH 2/3 mask (lsd): _LSSliceMaskForSliceArray's arm64 (0x80) and arm64e (0x100) arms also set x86_64's 0x8, so the
  *   database itself says this host can run them and every client agrees.
  * Each site must match exactly once in LaunchServices __TEXT or nothing changes for it and it says so. A2X_LSGATE=0 = off.
  */
@@ -26,7 +26,7 @@ static const unsigned char LSG_M64[] = {0x85,0xc0, 0x0f,0x85,0x27,0x01,0x00,0x00
 static const unsigned char LSG_M64_FIX[] = {0x88};
 static const unsigned char LSG_M64E[] = {0x41,0x83,0xcf,0x08, 0xeb,0x43, 0x41,0x81,0xcf,0x00,0x01,0x00,0x00, 0xeb,0x3a, 0x41,0x81,0xcf,0x00,0x80,0x00,0x00};
 static const unsigned char LSG_M64E_FIX[] = {0x08};
-/* 27.2 moved both arms. Read from the 27.2 image: subtype 2 (arm64e) falls into or r15d,0x100 after its jne; subtype 0
+/* 27.2 moved both arms. Read from the live 27.2 image: subtype 2 (arm64e) falls into or r15d,0x100 after its jne; subtype 0
  * (arm64) je lands on or r15d,0x80 inside the arm list (0x8 / 0x8000 / 0x80). Same fix, new anchors, 27.0 anchors kept. */
 static const unsigned char LSG_M64_272[] = {0x41,0x83,0xcf,0x08, 0xeb,0x4c, 0x41,0x81,0xcf,0x00,0x80,0x00,0x00, 0xeb,0x43, 0x41,0x81,0xcf,0x80,0x00,0x00,0x00, 0xeb,0x3a};
 static const unsigned char LSG_M64E_272[] = {0x83,0xf8,0x02, 0x0f,0x85,0x46,0x01,0x00,0x00, 0x41,0x81,0xcf,0x00,0x01,0x00,0x00, 0xe9,0x3a,0x01,0x00,0x00};
@@ -41,9 +41,9 @@ static volatile int lsg_done, lsg_loud;
 static const char *lsg_self = "?";
 
 #define LSG_N (sizeof LSG / sizeof LSG[0])
-/* One pass over __TEXT counts every site and keeps its last hit. Scanning the whole of LaunchServices once per
- * question (7 passes on 27.2) in every guest process cost 7.3 ms of a 21 ms route launch (native true: 3.4 ms),
- * measured over 100 launches of a true route on macOS 27.2. */
+/* ONE pass over __TEXT counts every site and keeps its last hit. the old code scanned the whole of
+ * LaunchServices once per question (7 passes on 27.2) in every guest process: 7.3 ms of a 21 ms route launch
+ * (native true = 3.4 ms), measured with dtrace over 100 launches of a true route on the 27.2 PC. */
 static void lsg_census(const unsigned char *text, uint64_t tsize, int cnt[LSG_N], unsigned char *last[LSG_N]) {
     for (size_t k = 0; k < LSG_N; k++) { cnt[k] = 0; last[k] = 0; }
     const unsigned char *end = text + tsize;
@@ -125,7 +125,7 @@ static void lsg_added(const struct mach_header *mh, intptr_t slide) {
         int cnt[LSG_N]; unsigned char *last[LSG_N];
         if (!lsg_known((const unsigned char *)ls, tsize, cnt, last)) lsg_census((const unsigned char *)ls, tsize, cnt, last);
         for (size_t k = 0; k < LSG_N; k++) {
-            /* a site with a newer-build alternate is tried only if present, so one refused line means no build matched */
+            /* a site with a newer-build alternate is tried only if present, so one REFUSED line means no build matched */
             if (k + 1 < LSG_N && LSG[k + 1].alt && !LSG[k].alt && !cnt[k]) continue;
             if (LSG[k].alt && cnt[k - 1] == 1) continue;
             lsg_patch_at(last[k], cnt[k], &LSG[k], 0);
@@ -140,8 +140,8 @@ void a2x_lsgate_arm(const char *gpath) {
     const char *b = gpath ? strrchr(gpath, '/') : 0;
     lsg_self = b ? b + 1 : (gpath ? gpath : "?");
     lsg_loud = !strcmp(lsg_self, "lsd") || !strcmp(lsg_self, "CoreServicesUIAgent");
-    /* Arming only CoreServicesUIAgent gives 1 patch there, and whole-__TEXT scans refused in every other process (xpcproxy 2,300+ in 30 min) */
-    /* Dock and other LaunchServices clients evaluate the gate too; arming only two processes brings the crossed icons back. xpcproxy never needs it. */
+    /* r14d boot: 1 patch, in CoreServicesUIAgent, and two whole-__TEXT scans refused in every other process (xpcproxy 2,300+ in 30 min) */
+    /* Dock and other LaunchServices clients evaluate the gate too; r14d arming only two processes brought the crossed icons back. xpcproxy never needs it. */
     if (!strcmp(lsg_self, "xpcproxy")) return;
     _dyld_register_func_for_add_image(lsg_added);
 }
@@ -188,7 +188,7 @@ int main(void) {
 }
 #endif
 #ifdef LSG_SELFTEST
-/* named arms, both directions: a site present once is patched to the exact fix; twice or never is refused unchanged. */
+/* named arms, both directions: a site present once is patched to the exact fix; twice or never is REFUSED unchanged. */
 static int arm(const char *name, int copies, int want) {
     static unsigned char buf[1 << 16];
     memset(buf, 0x90, sizeof buf);

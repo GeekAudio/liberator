@@ -61,6 +61,9 @@ enum GoldenGate {
     /// The log every Golden Gate step appends its lines to (nullmoth-golden-gate.sh). The app shows its newest line
     /// while a step runs: laying macOS 27 down takes a long time and prints as it goes.
     static let stepLog = "/Library/NullMoth/golden-gate/steps.log"
+    /// Every other privileged run (install, update, removal, Show me the changes) tees its output here as it goes
+    /// (nullmoth-operation-capture.sh), so the window shows what is happening instead of nothing until the run ends.
+    static let setupLive = "/Library/NullMoth/logs/setup-live.log"
     /// How long a step may run. Laying macOS 27 down downloads about 26 GB from Apple and unpacks it; every other
     /// step is done in minutes.
     static func timeLimit(step: String) -> TimeInterval { step == "all" ? 10 * 3600 : step == "installer" ? 8 * 3600 : 60 * 60 }
@@ -125,6 +128,15 @@ enum GoldenGate {
     /// The kit folder, or "" when Golden Gate is not offered on this Mac.
     static func kit(exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> String {
         exists(kitPath + "/v3-kit.json") ? kitPath : ""
+    }
+
+    /// The kit an install on macOS 27 is run with. A Mac that Golden Gate moved to macOS 27 has no kit on that macOS:
+    /// the kit was got on macOS 26, into that macOS's own /Library, and macOS 27 has a data volume of its own. So
+    /// when this build pins a kit ("absent": a pin, no kit installed) the kit's place is named anyway and setup gets
+    /// the kit there first, checked against the pin. A build with no pin names none, and the install stays refused.
+    static func installKit(major: Int, kit: String, kitState: String) -> String {
+        if !kit.isEmpty { return kit }
+        return major == OSGate.kitMajor && kitState == "absent" ? kitPath : ""
     }
 
     /// Why this step may not run, or nil when it may. Cancel needs no kit (the way back must outlive the kit), but

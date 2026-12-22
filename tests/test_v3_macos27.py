@@ -2,7 +2,7 @@
 
 Two parts:
 
-1. Always: a synthetic reference (a macOS 27.2 config with its kexts) is turned into a kit with tools/v3_kit.py, a
+1. Always: a synthetic reference (a macOS 27.2 config with its kexts) is turned into a kit with tools/build/v3_kit.py, a
    synthetic macOS 26 build is turned into a macOS 27 one with v3_macos27.apply(), and the result is compared with the
    reference. Each guard is checked in both directions: the unchanged macOS 26 build must FAIL the comparison, a kit
    without -v must be refused, and with no kit at all the build must refuse macOS 27.
@@ -23,13 +23,16 @@ import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# The kit builder picks up a built NMXRTC.kext from realmac27/kext/NMXRTC/out by itself. A test must never see one built into a real
+# checkout, so every module that imports this one runs with that folder pinned to an empty temporary one.
+os.environ["NMX_OWN_RTC_DEFAULT_DIR"] = tempfile.mkdtemp(prefix="no-default-rtc-")
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(HERE, "tools"))
+sys.path[0:0] = [os.path.join(HERE, "tools", g) for g in ("build", "check", "corpus")]
 from p1401 import engine, v3_macos27  # noqa: E402
 import v3_kit  # noqa: E402
 
 NV = "7C436110-AB2A-4BBB-A880-FE41995C9F82"
-# The platform kexts every macOS 27 build carries beside A2XACPIPlatform (tools/v3_kit.py SPEC).
+# The platform kexts every macOS 27 build carries beside A2XACPIPlatform (tools/build/v3_kit.py SPEC).
 PLATFORM = ["NetArm2x86IOAPIC.kext", "AppleRTC.kext", "efiruntime.kext", "efinvram.kext", "NativeUSBHIDRoute.kext"]
 
 
@@ -135,7 +138,8 @@ class SyntheticReference(unittest.TestCase):
 
     def test_the_built_macos27_efi_matches_the_reference(self):
         notes = []
-        changes = v3_macos27.apply(self.f.efi, self.f.kit, notes, self.f.report)
+        # the reference configuration carries the kit's model, so the comparison is made with that model kept
+        changes = v3_macos27.apply(self.f.efi, self.f.kit, notes, self.f.report, kit_model=True)
         self.assertEqual(self.diff(), [])
         self.assertTrue(any(c["v3"] == "personality" and c["count"] == 1 for c in changes), changes)
         self.assertTrue(any("auxiliary kernel collection" in n for n in notes), notes)
@@ -169,6 +173,24 @@ class SyntheticReference(unittest.TestCase):
         self.assertNotIn("RealtekBluetoothFirmware.kext", names)
         self.assertIn("A2XACPIPlatform.kext", names)
 
+    def test_card_specific_arguments_and_kexts_stay_out_of_a_build_made_here(self):
+        """The kit lists what belongs to one kind of card (only.arcxe, only.rdna4). Golden Gate decides those per
+        machine; a build made here is for an NVIDIA PC and must carry neither. The control proves both would be
+        added without the lists."""
+        def build(only):
+            tmp = tempfile.mkdtemp(prefix="v3only-", dir=self.tmp)
+            fx = Fixture(tmp)
+            kit = dict(fx.kit, boot_args=list(fx.kit["boot_args"]) + ["arcxefb=1"], only=only)
+            v3_macos27.apply(fx.efi, kit, [], fx.report)
+            cfg = fx.built()
+            return cfg["NVRAM"]["Add"][NV]["boot-args"].split(), [e["BundlePath"] for e in cfg["Kernel"]["Add"]]
+        args, names = build({})
+        self.assertIn("arcxefb=1", args)              # control: with no list the argument is added
+        self.assertIn("A2XSMBIOS.kext", names)        # control: and so is the kext
+        args, names = build({"arcxe": ["arcxefb=1"], "rdna4": ["A2XSMBIOS.kext"]})
+        self.assertNotIn("arcxefb=1", args)
+        self.assertNotIn("A2XSMBIOS.kext", names)
+
     def test_a_kit_without_v_is_refused(self):
         mpath = os.path.join(self.f.kit_path, v3_macos27.MANIFEST)
         with open(mpath) as fh:
@@ -199,14 +221,115 @@ class SyntheticReference(unittest.TestCase):
 
 
 class ModelIdentity(unittest.TestCase):
-    def test_each_generation_has_its_class(self):
-        for name, gen, cls in (("NVIDIA GeForce GTX 1660 SUPER", "GTX 16", "M1"), ("NVIDIA GeForce RTX 2080 Ti", "RTX 20", "M2"),
-                               ("NVIDIA GeForce RTX 3060", "RTX 30", "M3"), ("NVIDIA GeForce RTX 4070 Ti SUPER", "RTX 40", "M4"),
-                               ("NVIDIA GeForce RTX 5060", "RTX 50", "M5")):
-            self.assertEqual(v3_macos27.gpu_generation(name), gen)
-            self.assertEqual(v3_macos27.IDENTITY[gen]["class"], cls)
-        for name in ("Quadro RTX 6000", "NVIDIA RTX A4000", "NVIDIA GeForce GTX 1080", "", None):
-            self.assertIsNone(v3_macos27.gpu_generation(name))
+    # The table as decided: kind of machine -> (model, board ID). Written out here on purpose, not read from the code.
+    ROWS = {"desktop": ("Mac15,14", "J575dAP"), "air": ("Mac17,3", "J813AP"), "pro": ("Mac17,9", "J714sAP")}
+    SERIAL, UUID = "C02ABCDEHX87", "11111111-2222-3333-4444-555555555555"
+    NVIDIA = {"Manufacturer": "NVIDIA", "Device Type": "Discrete GPU", "Device ID": "10DE-28A0"}
+    RADEON = {"Manufacturer": "AMD", "Device Type": "Discrete GPU", "Device ID": "1002-7480"}
+    INTEL = {"Manufacturer": "Intel", "Device Type": "Integrated GPU", "Device ID": "8086-A7A0"}
+    APU = {"Manufacturer": "AMD", "Device Type": "Integrated GPU", "Device ID": "1002-1681"}
+
+    @staticmethod
+    def machine(platform, gpus):
+        return {"Motherboard": {"Name": "board", "Platform": platform}, "GPU": {f"g{i}": dict(g) for i, g in enumerate(gpus)}}
+
+    @classmethod
+    def identity_pair(cls, changes):
+        """(model, board) from the one identity change, or None. The board is reported here, not written to the config:
+        it is handed to the system installer at finish time."""
+        ident = [c for c in changes if c["v3"] == "identity" and "board" in c]
+        return (ident[0]["model"], ident[0]["board"]) if len(ident) == 1 else None
+
+    def own_identity(self, fx):
+        cp = os.path.join(fx.efi, "EFI", "OC", "config.plist")
+        c0 = read(cp)
+        c0["PlatformInfo"]["Generic"].update({"SystemSerialNumber": self.SERIAL, "SystemUUID": self.UUID})
+        write(cp, c0)
+        return dict(c0["PlatformInfo"]["Generic"])
+
+    def test_the_table_is_the_three_decided_pairs_and_nothing_else(self):
+        self.assertEqual({k: (v["model"], v["board"]) for k, v in v3_macos27.IDENTITY.items()}, self.ROWS)
+        # the desktop row is the model every PC has started macOS 27 with; the board ID never reaches boot-args
+        self.assertEqual(v3_macos27.IDENTITY["desktop"]["model"], "Mac15,14")
+        self.assertFalse([a for a in v3_macos27.BOOT_ARGS_ALLOWED if "target" in a])
+
+    def test_the_rule_picks_by_the_kind_of_machine(self):
+        rule = v3_macos27.identity_rule
+        for laptop, discrete, integrated, want in (
+                (False, True, False, "desktop"), (False, False, True, "desktop"), (False, True, True, "desktop"),
+                # a laptop with no card (and one whose graphics are not named at all) is a MacBook Air
+                (True, False, True, "air"), (True, False, False, "air"),
+                # a laptop with a card is a MacBook Pro whether or not it has built-in graphics too
+                (True, True, True, "pro"), (True, True, False, "pro")):
+            with self.subTest(laptop=laptop, discrete=discrete, integrated=integrated):
+                self.assertEqual(rule(laptop, discrete, integrated), want)
+
+    def test_a_scan_report_gives_the_rule_its_facts(self):
+        facts = v3_macos27.machine_facts
+        self.assertIsNone(facts(None))                                   # no scan: nothing is guessed
+        self.assertIsNone(facts({}))
+        self.assertEqual(facts(self.machine("Desktop", [self.NVIDIA])), {"laptop": False, "discrete": True, "integrated": False})
+        self.assertEqual(facts(self.machine("Laptop", [self.INTEL])), {"laptop": True, "discrete": False, "integrated": True})
+        # a discrete card is any NVIDIA or AMD one, not only a card the driver takes
+        self.assertEqual(facts(self.machine("Laptop", [self.RADEON, self.INTEL])), {"laptop": True, "discrete": True, "integrated": True})
+        self.assertEqual(facts(self.machine("Laptop", [self.NVIDIA, self.APU])), {"laptop": True, "discrete": True, "integrated": True})
+        self.assertEqual(v3_macos27.identity_for(self.machine("Laptop", [self.INTEL]))[0], "air")
+        self.assertEqual(v3_macos27.identity_for(None), (None, None))
+
+    def test_every_row_is_built_with_its_model_its_board_and_its_serial(self):
+        for name, report, want in (
+                ("a desktop with a card", self.machine("Desktop", [self.NVIDIA]), "desktop"),
+                ("a desktop on built-in graphics", self.machine("Desktop", [self.INTEL]), "desktop"),
+                ("a laptop on Intel built-in graphics", self.machine("Laptop", [self.INTEL]), "air"),
+                ("a laptop on AMD built-in graphics", self.machine("Laptop", [self.APU]), "air"),
+                ("a laptop with an NVIDIA card and Intel graphics", self.machine("Laptop", [self.NVIDIA, self.INTEL]), "pro"),
+                ("a laptop with a Radeon card and no built-in graphics", self.machine("Laptop", [self.RADEON]), "pro")):
+            with self.subTest(machine=name), tempfile.TemporaryDirectory() as tmp:
+                fx = Fixture(tmp)
+                self.own_identity(fx)
+                changes = v3_macos27.apply(fx.efi, fx.kit, [], report)
+                model, board = self.ROWS[want]
+                cfg = fx.built()
+                self.assertEqual(cfg["PlatformInfo"]["Generic"]["SystemProductName"], model)
+                # the board ID goes to the installer (reported in the change), never to boot-args
+                self.assertNotIn("target", cfg["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"])
+                self.assertEqual(self.identity_pair(changes), (model, board))
+                self.assertIn((model, board), self.ROWS.values())
+                # the kit already sets the desktop model, so only a laptop's model (and its serial) actually change
+                if model == "Mac15,14":
+                    self.assertEqual(cfg["PlatformInfo"]["Generic"]["SystemSerialNumber"], self.SERIAL)
+                    self.assertEqual([c for c in changes if c["v3"] == "serial"], [])
+                else:
+                    self.assertEqual(cfg["PlatformInfo"]["Generic"]["SystemSerialNumber"],
+                                     v3_macos27.serial_for_model(self.SERIAL, self.UUID, model))
+
+    def test_a_mixed_table_is_caught_by_the_pair_not_being_a_decided_row(self):
+        # control: with the table mutated so the MacBook Pro model carries another row's board, the build's identity
+        # change is a (model, board) that is not one of the decided rows
+        old = v3_macos27.IDENTITY["pro"]["board"]
+        v3_macos27.IDENTITY["pro"]["board"] = "J813AP"
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                fx = Fixture(tmp)
+                changes = v3_macos27.apply(fx.efi, fx.kit, [], self.machine("Laptop", [self.NVIDIA, self.INTEL]))
+                self.assertEqual(self.identity_pair(changes), ("Mac17,9", "J813AP"))
+                self.assertNotIn(("Mac17,9", "J813AP"), self.ROWS.values())
+        finally:
+            v3_macos27.IDENTITY["pro"]["board"] = old
+
+    def test_the_kits_model_is_kept_when_asked_and_reports_no_board(self):
+        for report in (self.machine("Desktop", [self.NVIDIA]), self.machine("Laptop", [self.NVIDIA, self.INTEL])):
+            with tempfile.TemporaryDirectory() as tmp:
+                fx = Fixture(tmp)
+                before = self.own_identity(fx)
+                changes = v3_macos27.apply(fx.efi, fx.kit, [], report, kit_model=True)
+                cfg = fx.built()
+                self.assertEqual(cfg["PlatformInfo"]["Generic"]["SystemProductName"], "Mac15,14")      # the kit's own
+                self.assertEqual(cfg["PlatformInfo"]["Generic"]["SystemSerialNumber"], before["SystemSerialNumber"])
+                self.assertNotIn("target", cfg["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"])
+                self.assertEqual([c["model"] for c in changes if c["v3"] == "identity"], ["kept from the kit (asked for)"])
+                self.assertIsNone(self.identity_pair(changes))         # no board is reported with the kit's model
+                self.assertEqual([c for c in changes if c["v3"] == "serial"], [])
 
     def card(self, did):
         return {"GPU": {"card": {"Manufacturer": "NVIDIA", "Device Type": "Discrete GPU", "Device ID": did}}}
@@ -223,57 +346,49 @@ class ModelIdentity(unittest.TestCase):
         # nothing of the PC's own to work from: no serial is made up, or every such PC would get the same one
         self.assertIsNone(v3_macos27.serial_for_model("", None, "Mac17,15"))
 
+    def laptop(self, did="10DE-28A0"):
+        return {"Motherboard": {"Name": "board", "Platform": "Laptop"},
+                "GPU": {"card": {"Manufacturer": "NVIDIA", "Device Type": "Discrete GPU", "Device ID": did}}}
+
     def test_the_serial_changes_only_when_the_model_does(self):
-        def own_identity(fx):
-            cp = os.path.join(fx.efi, "EFI", "OC", "config.plist")
-            with open(cp, "rb") as f:
-                c0 = plistlib.load(f)
-            c0["PlatformInfo"]["Generic"].update({"SystemSerialNumber": "C02ABCDEHX87", "SystemUUID": "11111111-2222-3333-4444-555555555555"})
-            with open(cp, "wb") as f:
-                plistlib.dump(c0, f)
-            return dict(c0["PlatformInfo"]["Generic"])
-        with tempfile.TemporaryDirectory() as tmp:
+        own_identity = self.own_identity
+        with tempfile.TemporaryDirectory() as tmp:       # a laptop changes the model (from the kit's Mac15,14): serial follows
             fx = Fixture(tmp)
             before = own_identity(fx)
-            changes = v3_macos27.apply(fx.efi, fx.kit, [], self.card("10DE-2D05"))
+            changes = v3_macos27.apply(fx.efi, fx.kit, [], self.laptop())
             after = fx.built()["PlatformInfo"]["Generic"]
-            self.assertNotEqual(before.get("SystemProductName"), "Mac17,15")
-            self.assertEqual(after["SystemSerialNumber"], "2412BRAJTG")
+            self.assertEqual(after["SystemProductName"], "Mac17,9")
+            self.assertEqual(after["SystemSerialNumber"], v3_macos27.serial_for_model(self.SERIAL, self.UUID, "Mac17,9"))
             self.assertEqual([c for c in changes if c["v3"] == "serial"], [{"v3": "serial", "why": "the model changed; the serial follows it"}])
-        with tempfile.TemporaryDirectory() as tmp:       # a config with no serial and no UUID: left alone, and said
+        with tempfile.TemporaryDirectory() as tmp:       # a laptop config with no serial and no UUID: left alone, and said
             fx = Fixture(tmp); notices = []
-            v3_macos27.apply(fx.efi, fx.kit, notices, self.card("10DE-2D05"))
+            v3_macos27.apply(fx.efi, fx.kit, notices, self.laptop())
             self.assertNotIn("SystemSerialNumber", fx.built()["PlatformInfo"]["Generic"])
             self.assertTrue(any("serial was left as it is" in n for n in notices), notices)
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp:       # a desktop: the model is already the kit's Mac15,14, so the serial stays
             fx = Fixture(tmp)
             before = own_identity(fx)
-            changes = v3_macos27.apply(fx.efi, fx.kit, [], self.card("10DE-2504"))
+            changes = v3_macos27.apply(fx.efi, fx.kit, [], self.card("10DE-2D05"))
+            self.assertEqual(fx.built()["PlatformInfo"]["Generic"]["SystemProductName"], "Mac15,14")
             self.assertEqual(fx.built()["PlatformInfo"]["Generic"].get("SystemSerialNumber"), before.get("SystemSerialNumber"))
             self.assertEqual([c for c in changes if c["v3"] == "serial"], [])
+        with tempfile.TemporaryDirectory() as tmp:       # no scan at all: nothing is guessed, model and serial stay
+            fx = Fixture(tmp)
+            before = own_identity(fx)
+            changes = v3_macos27.apply(fx.efi, fx.kit, [], None)
+            self.assertEqual(fx.built()["PlatformInfo"]["Generic"].get("SystemSerialNumber"), before.get("SystemSerialNumber"))
+            self.assertEqual([c for c in changes if c["v3"] in ("serial", "identity")], [])
 
-    def test_the_build_records_the_class_and_sets_a_model_only_when_one_is_chosen(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            fx = Fixture(tmp)
-            changes = v3_macos27.apply(fx.efi, fx.kit, [], self.card("10DE-2D05"))
-            ident = [c for c in changes if c["v3"] == "identity"]
-            self.assertEqual([(c["generation"], c["class"], c["model"]) for c in ident], [("RTX 50", "M5", "Mac17,15")])
-            self.assertEqual(fx.built()["PlatformInfo"]["Generic"]["SystemProductName"], "Mac17,15")
-        with tempfile.TemporaryDirectory() as tmp:
-            fx = Fixture(tmp)
-            changes = v3_macos27.apply(fx.efi, fx.kit, [], self.card("10DE-2504"))
-            self.assertEqual([c["generation"] for c in changes if c["v3"] == "identity"], ["RTX 30"])
-            # No model is chosen for this class yet: the kit's own SystemProductName is what the build has.
-            self.assertEqual(fx.built()["PlatformInfo"]["Generic"]["SystemProductName"], "Mac15,14")
-        with tempfile.TemporaryDirectory() as tmp:
-            fx = Fixture(tmp)
-            old = v3_macos27.IDENTITY["RTX 20"]["model"]
-            v3_macos27.IDENTITY["RTX 20"]["model"] = "TestModel1,1"
-            try:
-                v3_macos27.apply(fx.efi, fx.kit, [], self.card("10DE-1E04"))
-            finally:
-                v3_macos27.IDENTITY["RTX 20"]["model"] = old
-            self.assertEqual(fx.built()["PlatformInfo"]["Generic"]["SystemProductName"], "TestModel1,1")
+    def test_the_card_no_longer_decides_the_model(self):
+        # an RTX 50, an RTX 30 and an RTX 20 desktop are all the same kind of machine: the Mac Studio
+        for did in ("10DE-2D05", "10DE-2504", "10DE-1E04"):
+            with self.subTest(card=did), tempfile.TemporaryDirectory() as tmp:
+                fx = Fixture(tmp)
+                changes = v3_macos27.apply(fx.efi, fx.kit, [], self.card(did))
+                ident = [c for c in changes if c["v3"] == "identity"]
+                self.assertEqual([(c["form"], c["name"], c["model"], c["board"]) for c in ident], [("desktop", "Mac Studio", "Mac15,14", "J575dAP")])
+                self.assertEqual(fx.built()["PlatformInfo"]["Generic"]["SystemProductName"], "Mac15,14")
+                self.assertEqual(self.identity_pair(changes), ("Mac15,14", "J575dAP"))
 
     def test_this_pcs_disk_and_network_controllers_are_marked_built_in(self):
         from p1401 import v3_macos27 as v
@@ -305,21 +420,52 @@ class ModelIdentity(unittest.TestCase):
         self.assertIn("nvfb=1", kept)            # the driver's own flag
         self.assertIn("-no_compat_check", kept)
 
+    def test_what_macos27_needs_is_added_when_the_26_config_lacks_it(self):
+        # A config without the AMFI arguments (a Mac set up by another tool) gets all three; one that gives a name
+        # keeps the user's value and gets the name once.
+        for given, want_amfi in (("keepsyms=1", "amfi=0x80"), ("keepsyms=1 amfi=0xff", "amfi=0xff")):
+            with tempfile.TemporaryDirectory() as td:
+                fx = Fixture(td)
+                cp = os.path.join(fx.efi, "EFI", "OC", "config.plist")
+                c = read(cp); c["NVRAM"]["Add"][NV]["boot-args"] = given; write(cp, c)
+                v3_macos27.apply(fx.efi, fx.kit, [], fx.report)
+                args = fx.built()["NVRAM"]["Add"][NV]["boot-args"].split()
+                self.assertIn(want_amfi, args, args)
+                self.assertEqual(sum(a.startswith("amfi=") for a in args), 1, args)
+                for a in v3_macos27.NEED27_ARGS[1:]:
+                    self.assertIn(a, args)
+
     def test_no_scan_adds_no_built_in_property(self):
         from p1401 import v3_macos27 as v
         cfg = {}
         self.assertEqual(v.builtin_devices(cfg, None), [])
         self.assertEqual(cfg["DeviceProperties"]["Add"], {})
 
-    def test_a_pc_with_no_classed_card_gets_no_identity_change(self):
+    def test_a_build_without_a_scan_gets_no_identity_change(self):
         with tempfile.TemporaryDirectory() as tmp:
             fx = Fixture(tmp)
-            changes = v3_macos27.apply(fx.efi, fx.kit, [], fx.report)
+            changes = v3_macos27.apply(fx.efi, fx.kit, [], None)
             self.assertEqual([c for c in changes if c["v3"] == "identity"], [])
+            self.assertEqual(fx.built()["PlatformInfo"]["Generic"]["SystemProductName"], "Mac15,14")     # the kit's
+            self.assertNotIn("target", fx.built()["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"])
 
 
 class KitLimits(unittest.TestCase):
     """A kit may set only the listed config keys and add only the listed boot arguments."""
+
+    def test_every_boot_argument_the_repository_kit_adds_is_one_both_lists_allow(self):
+        # A kit argument missing from either list stops Golden Gate on the user's machine ("adds a boot argument 1401
+        # does not let a kit add"), so the shipped manifest is checked against both copies here.
+        with open(os.path.join(HERE, "kit", "v3-kit.json")) as f:
+            args = json.load(f)["boot_args"]
+        with open(os.path.join(HERE, "mac", "Resources", "nullmoth-golden-gate.sh")) as f:
+            script = next(l for l in f if l.startswith("BOOT_ARGS_ALLOWED=")).split("=", 1)[1].strip().strip('"').split()
+        self.assertIn("a2xbootarm=1", args)
+        self.assertEqual([a for a in args if a not in v3_macos27.BOOT_ARGS_ALLOWED], [])
+        self.assertEqual([a for a in args if a not in script], [])
+
+    def test_control_an_argument_neither_list_allows_is_caught(self):
+        self.assertNotIn("a2xbootarm=2", v3_macos27.BOOT_ARGS_ALLOWED)
 
     def manifest(self, fx, **changes):
         path = os.path.join(fx.kit_path, v3_macos27.MANIFEST)
@@ -368,9 +514,17 @@ class NotOfferedWithoutAKit(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
     def test_the_repository_carries_no_kit(self):
-        files = subprocess.run(["git", "ls-files"], cwd=HERE, capture_output=True, text=True, check=True).stdout.split()
-        self.assertFalse([f for f in files if f.endswith(v3_macos27.MANIFEST)])
-        self.assertFalse([f for f in files if any(k in f for k in ("A2XACPIPlatform", "A2XSMBIOS", "a2x_exec_hook"))])
+        # A copy of the tree made without its repository (a build host's copy) has no list of tracked files to read:
+        # the test is then reported as not run, never as passed.
+        r = subprocess.run(["git", "ls-files"], cwd=HERE, capture_output=True, text=True)
+        if r.returncode != 0:
+            self.skipTest("NOT RUN: this copy of the tree has no repository (git ls-files: %s)" % r.stderr.strip()[:120])
+        files = r.stdout.split()
+        self.assertTrue(files, "git ls-files listed nothing")
+        # The repository holds the kit's scripts, its manifest and the kexts' source. What it must never hold is a
+        # built kit: an archive, a kernel collection, a disk image or a kext's built program.
+        built = (".tar.gz", ".kc", ".dmg")
+        self.assertFalse([f for f in files if f.endswith(built) or ".kext/Contents/MacOS/" in f])
 
 
 @unittest.skipUnless(os.environ.get("NULLMOTH_V3_REF"), "NOT RUN: set NULLMOTH_V3_REF to a folder with live.plist, "
@@ -544,3 +698,112 @@ class FirstRealUpgrade(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class LegacyBroadcomWifi(unittest.TestCase):
+    """The older Broadcom Wi-Fi stack is renamed on the machine from its own macOS 26 kexts; nothing of Apple's is in
+    the kit. The converter itself is not run here (it needs Apple's binaries): a stand-in writes what it would."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.kdir = os.path.join(self.tmp, "Kexts")
+        for src, _, exe in v3_macos27.LEGACY_WIFI:
+            os.makedirs(os.path.join(self.kdir, src, os.path.dirname(exe)))
+            open(os.path.join(self.kdir, src, exe), "wb").write(b"old")
+        os.makedirs(os.path.join(self.kdir, "IO80211FamilyLegacy.kext", "Contents", "PlugIns", "AirPortBrcmNIC.kext"))
+        self.tool = os.path.join(self.tmp, "nmwifirename")
+        open(self.tool, "w").write("#!/bin/sh\nexit 0\n")
+        os.chmod(self.tool, 0o755)
+        self.calls = []
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def fake_run(self, argv):
+        self.calls.append(argv)
+        # the bundles the tool is given are copies, already without the old family's plug-ins
+        self.assertFalse(os.path.exists(os.path.join(argv[2], "Contents", "PlugIns")))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def add_rows(self, names):
+        return [{"BundlePath": n, "Enabled": True, "MaxKernel": "26.99.99"} for n in names]
+
+    def test_all_three_present_adds_the_three_27_entries_once(self):
+        add = self.add_rows([s for s, _, _ in v3_macos27.LEGACY_WIFI])
+        rows = v3_macos27._legacy_wifi(add, self.kdir, [], self.tool, run=self.fake_run)
+        made = [e for e in add if e.get("Comment") == v3_macos27.LEGACY_WIFI_COMMENT]
+        self.assertEqual([e["BundlePath"] for e in made], [d for _, d, _ in v3_macos27.LEGACY_WIFI])
+        self.assertTrue(all(e["MinKernel"] == "27.0.0" and e["MaxKernel"] == "" for e in made))
+        self.assertEqual(len(rows), 3)
+        # the old family's plug-in copy of the card driver is left out of the 27 copy
+        self.assertFalse(os.path.exists(os.path.join(self.kdir, "NM80211FamilyLegacy.kext", "Contents", "PlugIns")))
+        # a second build (a machine already carrying the copies) does not add the entries again
+        v3_macos27._legacy_wifi(add, self.kdir, [], self.tool, run=self.fake_run)
+        self.assertEqual(sum(e.get("Comment") == v3_macos27.LEGACY_WIFI_COMMENT for e in add), 3)
+
+    def test_a_partial_stack_adds_nothing_and_says_so(self):
+        add = self.add_rows(["IOSkywalkFamily.kext", "IO80211FamilyLegacy.kext"])
+        notices = []
+        v3_macos27._legacy_wifi(add, self.kdir, notices, self.tool, run=self.fake_run)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(len(add), 2)
+        self.assertIn("older Broadcom Wi-Fi", notices[0])
+
+    def test_a_mac_without_the_stack_gets_nothing(self):
+        add = self.add_rows(["Lilu.kext"])
+        self.assertEqual(v3_macos27._legacy_wifi(add, self.kdir, [], self.tool, run=self.fake_run), [])
+        self.assertEqual(self.calls, [])
+
+    def test_a_disabled_stack_is_not_converted(self):
+        add = self.add_rows([s for s, _, _ in v3_macos27.LEGACY_WIFI])
+        add[0]["Enabled"] = False
+        v3_macos27._legacy_wifi(add, self.kdir, [], self.tool, run=self.fake_run)
+        self.assertFalse(any(e.get("Comment") == v3_macos27.LEGACY_WIFI_COMMENT for e in add))
+
+    def test_a_kit_without_the_tool_stops_the_build(self):
+        add = self.add_rows([s for s, _, _ in v3_macos27.LEGACY_WIFI])
+        with self.assertRaises(v3_macos27.KitError):
+            v3_macos27._legacy_wifi(add, self.kdir, [], os.path.join(self.tmp, "absent"), run=self.fake_run)
+
+    def test_a_converter_failure_stops_the_build(self):
+        add = self.add_rows([s for s, _, _ in v3_macos27.LEGACY_WIFI])
+        bad = lambda argv: subprocess.CompletedProcess(argv, 1, "", "machine code changed")  # noqa: E731
+        with self.assertRaises(v3_macos27.KitError):
+            v3_macos27._legacy_wifi(add, self.kdir, [], self.tool, run=bad)
+
+
+class ClockKeptOnUpgrade(unittest.TestCase):
+    """A macOS 27 setup that already starts with AppleRTC keeps it; one without gets our NMXRTC."""
+
+    def fixture(self, efi_has_apple_rtc):
+        from unittest import mock  # noqa: PLC0415
+        tmp = tempfile.mkdtemp(prefix="v3rtc-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        own = os.path.join(tmp, "own")
+        kext(own, "NMXRTC.kext")
+        with mock.patch.dict(os.environ, {"NMX_OWN_RTC": os.path.join(own, "NMXRTC.kext")}):
+            f = Fixture(tmp)
+        self.assertIn("NMXRTC.kext", [k["name"] for k in f.kit["kexts"]])
+        if efi_has_apple_rtc:
+            cpath = os.path.join(f.efi, "EFI", "OC", "config.plist")
+            cfg = read(cpath)
+            e = kext(f.efi_kexts, "AppleRTC.kext")
+            e["MinKernel"] = "27.0.0"
+            cfg["Kernel"]["Add"].append(e)
+            write(cpath, cfg)
+        return f
+
+    def names(self, f):
+        return [e["BundlePath"] for e in f.built()["Kernel"]["Add"] if e.get("Enabled")]
+
+    def test_an_existing_27_applertc_is_kept_and_nmxrtc_not_added(self):
+        f = self.fixture(True)
+        changes = v3_macos27.apply(f.efi, f.kit, [], f.report)
+        self.assertIn("AppleRTC.kext", self.names(f))
+        self.assertNotIn("NMXRTC.kext", self.names(f))
+        self.assertTrue(any(c["v3"] == "kept AppleRTC" for c in changes), changes)
+
+    def test_a_setup_without_it_gets_nmxrtc(self):
+        f = self.fixture(False)
+        v3_macos27.apply(f.efi, f.kit, [], f.report)
+        self.assertIn("NMXRTC.kext", self.names(f))

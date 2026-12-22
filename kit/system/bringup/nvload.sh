@@ -1,6 +1,7 @@
 #!/bin/bash
 # Brings the NVIDIA display up at start-up and puts the window server on it. Run once per start by its launch job.
 
+set -u   # an unset variable is a bug here, not an empty string
 LOG=/var/log/nullmoth-nvload.log
 NVGO=/Library/NullMoth/bringup/nvgo                 # NVRM user client, method 0 = run bring-up pass <n> (root only)
 GUARD=7C436110-AB2A-4BBB-A880-FE41995C9F82:nullmoth-nv-starts
@@ -9,13 +10,16 @@ GO2_SETTLE_TRIES=30                                 # x 2 s = 60 s for the retri
 NVGO_SECS=30                                        # nvgo itself is bounded: a pass that never returns must not hold the boot
 GO2_RETRIED=0
 IDLE_WATCH_TRIES=60                                 # x 3 s = 3 more minutes for an idle desktop's first frame
+HEAD_DIAG_TRY=45                                    # x 2 s = 90 s without a head: write down what the driver says, once
+HEAD_RESTART_TRY=75                                 # x 2 s = 150 s without a head: one automatic restart (see head_restart_gate)
+NV_EXTS_ALL=4                                       # the driver's extensions nv_exts_loaded counts
 WSGATE_DONE=/var/run/ws-gate.done                   # written by ws-gate.sh ("armed ...") when it armed the pipe first
 PIPE_DONE=/var/run/nvload.pipe                      # "final <time> <outcome>": nvload changes nothing more this boot
 
 say() { echo "$(date '+%F %T') $*"; }
 
 run_bounded() {
-  local secs=$1 p w rc; shift
+  local secs=${1:-} p w rc; shift
   "$@" & p=$!
   ( /bin/sleep "$secs"; kill -9 "$p" 2>/dev/null ) & w=$!
   wait "$p"; rc=$?
@@ -26,6 +30,7 @@ run_bounded() {
 
 heads() { local h; h=$(sysctl -n debug.nvaccel_heads_published 2>/dev/null); case "$h" in ''|*[!0-9]*) echo 0;; *) echo "$h";; esac; }
 autogo_state() { ioreg -c NVRM -lw0 2>/dev/null | sed -n 's/.*"nvrm-autogo" = "\([^"]*\)".*/\1/p' | head -n 1; }
+nv_exts_loaded() { kmutil showloaded 2>/dev/null | grep -cE 'com\.nullmoth\.(NVRM|NVAccel|NVRMFB|NVRMAGDC)'; }
 
 go2_retry() {
   local st out rc i h
@@ -55,11 +60,123 @@ go2_retry() {
   return 0
 }
 
+# What the driver itself says while no head is there. A start that ends on a black screen used to leave only "no head":
+# these lines ride in the start report, so the reason is in the first upload.
+driver_lines() {   # the kernel driver's own lines of this start, newest last, bounded
+  local out
+  out=$(run_bounded 25 /usr/bin/log show --last "${1:-4m}" --style compact \
+    --predicate 'process == "kernel" AND (eventMessage CONTAINS "NVRM-xnu" OR eventMessage CONTAINS "NVRM-fb" OR eventMessage CONTAINS "NVAccel" OR eventMessage CONTAINS "NVRMFB")' 2>/dev/null \
+    | grep -E 'NVRM-xnu|NVRM-fb|NVAccel|NVRMFB' | sed -E 's/^[0-9-]+ [0-9:.]+ +[A-Za-z]+ +kernel[^:]*: *//' | cut -c1-300)
+  # The log tool has returned nothing on machines whose driver was running, which left a failed start with no
+  # evidence. The kernel's message buffer holds the same lines for the first minutes of a start.
+  [ -n "$out" ] || out=$(/sbin/dmesg 2>/dev/null | grep -E 'NVRM-xnu|NVRM-fb|NVAccel|NVRMFB' | tail -n 200 | cut -c1-300)
+  [ -z "$out" ] || printf '%s\n' "$out"
+}
+# A laptop whose built-in screen is wired to its own graphics chip: the NVIDIA card lists its connectors and none has
+# a display (NVRMFB publishes connected-displays on each nub it enumerated, about 7 s after start), and another
+# graphics chip (PCI class 03, vendor not NVIDIA) is present, so the firmware's picture on that chip is the screen.
+# Waiting for an NVIDIA head there only meant minutes of black screen and restarts that could never help.
+# Prints "yes <other chips>" or "no <why>"; DISPLAY_ELSEWHERE_IOREG lets a test feed it a registry listing.
+display_elsewhere() {
+  local cds other
+  if [ -n "${DISPLAY_ELSEWHERE_IOREG:-}" ]; then cds=$(cat "${DISPLAY_ELSEWHERE_IOREG:-}")
+  else cds=$(/usr/sbin/ioreg -lw0 2>/dev/null); fi
+  other=$(printf '%s\n' "$cds" | LC_ALL=C awk '
+    function flush() { if (disp && ven != "" && ven != "de10") n++; disp = 0; ven = "" }
+    /\+-o / { flush() }
+    /"class-code" = <....03..>/ { disp = 1 }
+    /"vendor-id" = </ { i = index($0, "<"); ven = substr($0, i + 1, 4) }
+    END { flush(); print n + 0 }')
+  cds=$(printf '%s\n' "$cds" | LC_ALL=C sed -n 's/.*"connected-displays" = \([0-9][0-9]*\).*/\1/p')
+  if [ -z "$cds" ]; then echo "no (the NVIDIA card has not listed its connectors yet)"; return 1; fi
+  if printf '%s\n' "$cds" | grep -qv '^0$'; then echo "no (a display is connected to the NVIDIA card)"; return 1; fi
+  if [ "$other" -lt 1 ]; then echo "no (no other graphics chip: the screen can only be on the NVIDIA card)"; return 1; fi
+  echo "yes ($other other graphics chip(s))"; return 0
+}
+# shellcheck disable=SC2034 # assigned on purpose (a read field that is skipped, or a value kept for the log)
+ELSEWHERE_MARK=/var/run/nullmoth-display-elsewhere   # emptied at every boot
+# no_nvidia_card: the PCI bus was read and holds no NVIDIA function. A listing with no vendor line at all is a failed
+# read, not an answer. NO_NVIDIA_IOREG lets a test feed it a registry listing.
+no_nvidia_card() {
+  local out
+  if [ -n "${NO_NVIDIA_IOREG:-}" ]; then out=$(cat "${NO_NVIDIA_IOREG:-}")
+  else out=$(ioreg -c IOPCIDevice -lw0 2>/dev/null); fi
+  printf '%s\n' "$out" | grep -q '"vendor-id" = <' || return 1
+  ! printf '%s\n' "$out" | grep -q '"vendor-id" = <de100000>'
+}
+# NVIDIA's own driver holds the card (the Maxwell/Pascal route): no NVRM service, and its resource manager or NullMoth's
+# bridge to it is loaded. NVAccel's heads attach only to NVRM's display nubs, so no head can come and no restart helps.
+legacy_rm_holds() {
+  ioreg -r -c NVRM -d 1 2>/dev/null | grep -q '<class NVRM,' && return 1
+  kmutil showloaded 2>/dev/null | grep -qE 'com\.nvidia\.|com\.nullmoth\.NVRMLegacy' || return 1
+  echo "NVIDIA's own legacy driver holds the card (no NVRM service)"
+}
+HEAD_NO_DISPLAY=0
+head_diag() {      # first argument = seconds waited
+  local st loaded gpu out
+  st=$(autogo_state)
+  loaded=$(nv_exts_loaded)
+  gpu=$(ioreg -c IOPCIDevice -lw0 2>/dev/null | grep -cE '"vendor-id" = <de100000>')
+  say "no head after ${1:-} s: driver state '${st:-none published}', NullMoth graphics extensions running $loaded of $NV_EXTS_ALL, NVIDIA PCI functions $gpu, NVRM service $(ioreg -c NVRM 2>/dev/null | grep -c 'class NVRM'), NVAccel service $(ioreg -c NVAccel 2>/dev/null | grep -c 'class NVAccel'), heads sysctl '$(sysctl -n debug.nvaccel_heads_published 2>&1 | head -n 1)'"
+  out=$(driver_lines 4m)
+  if [ -z "$out" ]; then say "no head: the kernel log holds no driver line for this start (the query returned nothing - the driver may not have started, or the log could not be read)"
+  else
+    say "no head: the driver's last lines of this start:"
+    printf '%s\n' "$out" | grep -E 'auto-go|go\(|display|head|FAILED|failed|error|chipset|GSP|not |dpy [0-9]|getDisplays|ENUMERATED|device: heads|verifyAperture|aperture|interrupts:' | tail -n 40 | sed 's/^/    /'
+    printf '%s\n' "$out" | grep -q 'no display on any NVIDIA connector' && HEAD_NO_DISPLAY=1
+  fi
+  return 0
+}
+# A start with no head often comes up on the next start. Restart once by itself instead of leaving a black screen:
+# only when nobody is logged in, only when the driver did not say that no display is connected to the card, and
+# at most RECOVER_MAX times in a row (the count is cleared by the next healthy start).
+head_restart() {
+  local n who
+  [ "$HEAD_NO_DISPLAY" = 1 ] && { say "no automatic restart: the driver reports no display on any NVIDIA connector"; return 1; }
+  who=$(console_user)
+  [ -n "$who" ] && { say "no automatic restart: a user session is active (${who})"; return 1; }
+  n=$(cat "$RESTARTS" 2>/dev/null); case "$n" in ''|*[!0-9]*) n=0;; esac
+  if [ "$n" -ge "$RECOVER_MAX" ]; then
+    say "no automatic restart: restarted $n time(s) in a row for this already - it needs a person (read $LOG)"; return 1; fi
+  echo $((n + 1)) > "$RESTARTS.tmp" && mv -f "$RESTARTS.tmp" "$RESTARTS" || { say "no automatic restart: the count could not be written"; return 1; }
+  say "no display head this start: restarting the machine (automatic restart $((n + 1)) of $RECOVER_MAX)"
+  restart_machine
+}
+# A restart is tried only when it can help: every driver extension is loaded and auto-go's go(2) failed again after its
+# one retry. With an extension missing the next start loads the same set, so the wait goes on to its own ending.
+head_restart_gate() {
+  local n st
+  n=$(nv_exts_loaded); case "$n" in ''|*[!0-9]*) n=0;; esac
+  if [ "$n" -lt "$NV_EXTS_ALL" ]; then say "$n of $NV_EXTS_ALL driver extensions loaded: a restart would not help"; return 1; fi
+  st=$(autogo_state)
+  if [ "$st" != "go(2) failed" ] || [ "$GO2_RETRIED" != 1 ]; then
+    say "no automatic restart: auto-go '${st:-none published}' has not failed after its retry"; return 1; fi
+  head_restart
+}
+
 wait_for_head() {
-  local i
+  local i st last_st="-"
+  local seen=0 why legacy=0
   for i in $(seq 1 "$HEAD_WAIT_TRIES"); do
     [ "$(heads)" -ge 1 ] && { say "NVAccel head published after ~$((i * 2)) s"; return 0; }
+    if why=$(display_elsewhere); then seen=$((seen + 1)); else seen=0; fi
+    if [ "$seen" -ge 3 ]; then
+      HEAD_NO_DISPLAY=1
+      say "no display on the NVIDIA card after ~$((i * 2)) s: $why - the screen is on that chip; no head is coming and no restart can bring one"
+      return 2
+    fi
+    # three answers in a row, as above
+    if why=$(legacy_rm_holds); then legacy=$((legacy + 1)); else legacy=0; fi
+    if [ "$legacy" -ge 3 ]; then
+      HEAD_NO_DISPLAY=1
+      say "no NVAccel head after ~$((i * 2)) s: $why - the display is on NVIDIA's own driver; no head is coming and no restart can bring one"
+      return 3
+    fi
     go2_retry && [ "$(heads)" -ge 1 ] && return 0
+    st=$(autogo_state)
+    [ "$st" = "$last_st" ] || { say "waiting for a head ($((i * 2)) s): driver state '${st:-none published}'"; last_st=$st; }
+    [ "$i" = "$HEAD_DIAG_TRY" ] && head_diag $((i * 2))
+    [ "$i" = "$HEAD_RESTART_TRY" ] && [ "$(heads)" -lt 1 ] && head_restart_gate
     sleep 2
   done
   say "STOP: NVAccel published no head within $((HEAD_WAIT_TRIES * 2)) s - the screen stays on the software compositor"
@@ -86,6 +203,12 @@ on_pipe_already() {
 switch_windowserver() {
   local old who
   old=$(pgrep -x WindowServer)
+  # No window server yet: its gate has not started it. The gate starts it on the pipe by itself, so wait for the
+  # gate's verdict (bounded) instead of reading "no verdict yet" as "running on the software compositor".
+  if [ -z "$old" ]; then
+    for _ in $(seq 1 90); do [ -f "$WSGATE_DONE" ] && [ -n "$(pgrep -x WindowServer)" ] && break; sleep 1; done
+    old=$(pgrep -x WindowServer)
+  fi
   if on_pipe_already; then
     say "ws-gate started WindowServer $old on the pipe - no restart"
     return 0
@@ -101,6 +224,7 @@ switch_windowserver() {
 }
 
 arm_display() {
+  # shellcheck disable=SC2034 # assigned on purpose (a read field that is skipped, or a value kept for the log)
   local caps old ok0 ok1 fail last same p i verdict
   if on_pipe_already; then
     say "ws-gate $(grep -q "^armed" "$WSGATE_DONE" 2>/dev/null && echo "armed the pipe before WindowServer $(pgrep -x WindowServer) started" || echo "found the pipe armed and started WindowServer $(pgrep -x WindowServer) on it") - no re-arm, no restart"
@@ -123,7 +247,7 @@ arm_display() {
   pipe_verdict
 }
 
-iop() { sysctl -n "debug.nvaccel_iop_$1" 2>/dev/null; }   # the pipe's counters: ok (frames through it), fail
+iop() { sysctl -n "debug.nvaccel_iop_${1:-}" 2>/dev/null; }   # the pipe's counters: ok (frames through it), fail
 
 RESTARTS=/var/db/nullmoth-display-restarts
 RECOVER_MAX=2
@@ -131,7 +255,7 @@ WS_STDERR=/var/log/nullmoth-ws-stderr.log
 restart_machine() { /sbin/shutdown -r now; }
 DEATH_RE='native rip [0-9a-f]* *\(_ZN2CA3OGL2SW|^a2x-stop: frame [0-3] native QuartzCore\+0x[0-9a-f]+ _ZN2CA3OGL2SW'
 WS_WATCH_FROM=0
-file_bytes() { local n=0; [ -f "$1" ] && n=$(wc -c < "$1" 2>/dev/null | tr -d ' '); case "$n" in ''|*[!0-9]*) n=0;; esac; echo "$n"; }
+file_bytes() { local n=0; [ -f "${1:-}" ] && n=$(wc -c < "${1:-}" 2>/dev/null | tr -d ' '); case "$n" in ''|*[!0-9]*) n=0;; esac; echo "$n"; }
 ws_output_since_watch() {
   local now; now=$(file_bytes "$WS_STDERR")
   if [ "$now" -ge "$WS_WATCH_FROM" ]; then tail -c +$((WS_WATCH_FROM + 1)) "$WS_STDERR" 2>/dev/null | tail -c 400000
@@ -183,8 +307,14 @@ pipe_verdict() {
       return 0
     fi
   done
-  say "steady but idle: WindowServer $last drew no frame in $((30 + IDLE_WATCH_TRIES * 3)) s (fail 0) - flip left off"
-  return 1
+  # A WindowServer that is still the same process and has failed no frame IS a desktop: it has drawn nothing because
+  # nothing moved, which is what a login window or an untouched screen looks like. Reporting that as a failed start is
+  # how the most common ending on a supported card (51 of the field lines against 87 HEALTHY ones) became a machine
+  # the owner counts as broken. Async flip stays off until a frame has proved the pipe - that gate is separate and
+  # unchanged - and the pipe's last word is written so the start report can see this ending at all.
+  pipe_final "steady idle"
+  say "HEALTHY: WindowServer $last steady, no frame drawn in $((30 + IDLE_WATCH_TRIES * 3)) s (fail 0) - idle desktop; async flip stays off until a frame goes through our pipe"
+  return 0
 }
 
 pipe_final() {
@@ -193,19 +323,41 @@ pipe_final() {
 }
 
 cap_log() {
-  local f=$1 n
+  local f=${1:-} n
   n=$(stat -f %z "$f" 2>/dev/null) || return 0
   [ "$n" -gt 1048576 ] || return 0
   tail -c 524288 "$f" > "$f.cap" 2>/dev/null && cat "$f.cap" > "$f"; rm -f "$f.cap"
 }
 nvload_main() {
-  if [ "$(cat /Library/NullMoth/bringup/graphics-path 2>/dev/null)" = apple ]; then
-    say "graphics path is apple: nothing to do for the NVIDIA pipe"; return 0
-  fi
+  local gp
+  gp=$(cat /Library/NullMoth/bringup/graphics-path 2>/dev/null)
+  case "$gp" in apple|test) say "graphics path is $gp: nothing to do for the NVIDIA pipe"; return 0;; esac
   cap_log "$LOG"
   exec >> "$LOG" 2>&1
   say "== nvload start, boot $(sysctl -n kern.boottime | cut -c1-40)"
-  if ! wait_for_head; then pipe_final "no head"; exit 0; fi
+  # A machine with no NVIDIA card gets no head however long the wait, and a restart cannot bring one: waiting here
+  # restarted such machines twice before they showed a desktop.
+  if no_nvidia_card; then
+    say "no NVIDIA card on this machine: no head to wait for and no automatic restart"
+    pipe_final "no nvidia card"; return 0
+  fi
+  wait_for_head; local wr=$?
+  if [ "$wr" = 2 ] || [ "$wr" = 3 ]; then
+    # The window server starts on the other chip's screen, or on NVIDIA's own legacy driver (ws-gate). Healthy = it keeps
+    # one process id for 2 minutes.
+    local p0="" p n=0 t=0 ok="the desktop is on the other graphics chip's screen" no="on the other graphics chip's screen" fin="display elsewhere" tail="; NVIDIA has no display"
+    [ "$wr" = 3 ] && { ok="the display is on NVIDIA's own legacy driver"; no="on NVIDIA's own legacy driver"; fin="legacy driver"; tail="; NullMoth's display pipe is not used"; }
+    while [ $t -lt 150 ]; do
+      t=$((t + 1))
+      p=$(pgrep -x WindowServer | head -n 1)
+      if [ -n "$p" ] && [ "$p" = "$p0" ]; then [ $n -ge 60 ] && { say "HEALTHY: $ok (WindowServer $p steady 2 min)$tail"; pipe_final "$fin"; exit 0; }
+      else p0=$p; n=0; fi
+      sleep 2; n=$((n + 1))
+    done
+    say "the window server did not stay up $no in 5 min"
+    pipe_final "$fin, not steady"; exit 0
+  fi
+  if [ "$wr" != 0 ]; then pipe_final "no head"; exit 0; fi
   arm_display
   pipe_final "done"
 }

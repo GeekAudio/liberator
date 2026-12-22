@@ -11,6 +11,8 @@
 #
 # The kit ends up in /Library/NullMoth/v3-kit, owned by root and writable by root alone: Golden Gate runs the kit's
 # installers as root and accepts a kit only from there. Nothing else on the Mac is changed.
+# Rollback: the installed kit is set aside inside the work folder before the new one is moved in, and moved back if the move
+# fails; the work folder is removed on every stop.
 set -u
 PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -21,8 +23,14 @@ NEED_ROOT=1
 PROTO='=https'
 
 say()  { echo "$*"; }
+# >>> common.sh progress
 step() { echo "STEP $*"; }
 ok()   { echo "OK   $*"; }
+note() { echo "NOTE $*"; }
+# A refusal that is the running macOS's doing (a system tool is missing or cannot do what is needed) ends with code 3
+# and one line starting "SYSTEM:".
+system_stop() { echo "SYSTEM: $*"; echo "RESULT system"; exit 3; }
+# <<< common.sh progress
 stop() { echo "STOP $*"; [ -n "${WORK:-}" ] && rm -rf "$WORK"; echo "RESULT stop"; exit 1; }
 
 CMD=${1:-}; [ $# -gt 0 ] && shift
@@ -108,7 +116,7 @@ else
     say "NOTE downloading $u"
     # curl runs silent (its own meter is not for a window); how far it is comes from the size of the file so far,
     # as "PROGRESS kit-download <percent> <bytes so far> <bytes in all>" lines, which 1401 draws as a bar.
-    curl -f -L -sS --proto "$PROTO" --proto-redir "$PROTO" --connect-timeout 30 --retry 5 --retry-delay 5 \
+    curl -f -L -sS --proto "$PROTO" --proto-redir "$PROTO" --connect-timeout 30 --speed-limit 1024 --speed-time 120 --retry 5 --retry-delay 5 \
          --max-filesize "$KSIZE" -o "$A" "$u" &
     cpid=$!
     while kill -0 "$cpid" 2>/dev/null; do

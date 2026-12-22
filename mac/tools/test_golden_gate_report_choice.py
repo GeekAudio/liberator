@@ -3,11 +3,12 @@
 # data volume by the Golden Gate script, and taken back by a later "no". The function is run as it stands in the
 # script, against a made-up volume.
 import pathlib, re, subprocess, sys, tempfile
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[2] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 
 root = pathlib.Path(__file__).resolve().parents[2]
 gg = (root / "mac/Resources/nullmoth-golden-gate.sh").read_text()
 setup = (root / "mac/Resources/nullmoth-setup.sh").read_text()
-main = (root / "mac/Sources/main.swift").read_text()
+main = read_swift(root / "mac/Sources/main.swift")
 failed = 0
 
 def arm(name, ok, detail=""):
@@ -60,7 +61,7 @@ arm("a consent file that is a link is refused; what it names is untouched", rc =
 rc, out, have = run("no", "v3.0.0-beta.3", link="file")
 arm("a no removes a linked consent file itself, never what it names", rc == 0 and have["away"] == UNTOUCHED and not have["linked"], str(have) + out)
 
-arm("the script takes --report and --kit-tag", "--report) REPORT=${2:-}; shift;; --kit-tag) KITTAG=${2:-}; shift;;" in gg)
+arm("the script takes --report and --kit-tag", "--report) REPORT=${2:-}; shift;;" in gg and "--kit-tag) KITTAG=${2:-}; shift;;" in gg)
 arm("the choice is written right after the system package is installed",
     re.search(r'\$sinst" --payload "\$SPAY" --system "\$SYS" --data "\$DATA" --esp "\$ROOT" --apply \|\| stop [^\n]*\n  report_choice "\$DATA"\n', gg) is not None)
 arm("setup passes the answer on the finish step only, with the tag from the kit pin",

@@ -3,7 +3,7 @@
    withVaList / String(format:) allocates and fills the arm64 layout and then calls into the x86 class.
      arm64  (0x30 bytes): +0x10 requiredAlignment, +0x18 count, +0x20 allocated (words), +0x28 storage
      x86_64 (0x40 bytes): +0x10 header{gp_offset, fp_offset, overflow_arg_area, reg_save_area}, +0x38 ContiguousArray
-   In the two libswiftCores: the x86 va_list() writes +0x28 and +0x30 and reads +0x38 (past the 0x30 the program
+   Measured in both libswiftCores: the x86 va_list() writes +0x28 and +0x30 and reads +0x38 (past the 0x30 the program
    allocated), the x86 deinit swift_releases the word at +0x38, and deallocStorage has no x86 definition (it binds to 0).
    These handlers are the arm64 bodies, read from the arm64 libswiftCore disassembly. */
 #include <stdint.h>
@@ -48,7 +48,7 @@ void a2x_vlb_destroy_c(void *self) {
 __asm__(".text\n.globl _a2x_vlb_destroy_thunk\n_a2x_vlb_destroy_thunk:\n\tmovq %r13, %rdi\n\tjmp _a2x_vlb_destroy_c\n");
 extern void a2x_vlb_destroy_thunk(void);
 
-/* __VaListBuilderCMa answers a copy of the x86 class metadata whose destroy slot (metadata[-16]) is the arm64 deinit.
+/* __VaListBuilderCMa answers a COPY of the x86 class metadata whose destroy slot (metadata[-16]) is the arm64 deinit.
    Copied from (meta - ClassAddressPoint) for ClassSize bytes (+0x3c and +0x38; 0x18 and 0x90 in the cache's
    libswiftCore). The original is untouched for native x86 users of the class (Foundation's own String(format:)). */
 static void *vlb_meta;

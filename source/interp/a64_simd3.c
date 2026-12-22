@@ -3,7 +3,7 @@
 // land here: the scalar form is the same operation on one 64-bit lane, so it shares every case below.
 #include "a64_lane.h"
 
-/* the shift-by-register family: the amount is the signed low byte of the second operand's lane */
+/* the shift-by-register family: the amount is the SIGNED low byte of the second operand's lane */
 static uint64_t shl_sgn(int64_t e, int sh, unsigned eb, int round) {
     unsigned w = eb * 8;
     if (sh >= 0) return (sh >= (int)w) ? 0 : ((uint64_t)(e << sh) & mask_eb(eb));
@@ -30,12 +30,12 @@ static uint64_t shl_uns(uint64_t e, int sh, unsigned eb, int round) {
     return n == (int)w ? 0 : (e >> n);
 }
 
-/* A saturating left shift must be judged at the element width, not at 64 bits. Checking
-      `(e << sh) >> sh != e` in int64 lets a 32-bit lane that overflowed its own 32 bits but still fits in 64
-      go unsaturated, and sqshl.4s then differs from hardware. Computed in 128 bits and saturated once. */
+/* A SATURATING LEFT SHIFT MUST BE JUDGED AT THE ELEMENT WIDTH, not at 64 bits. The first version checked
+      `(e << sh) >> sh != e` in int64, so a 32-bit lane that overflowed its own 32 bits but still fit in 64
+      was not saturated and sqshl.4s differed from the M4. Computed in 128 bits and saturated once. */
 static uint64_t sq_shift(int64_t e, int sh, unsigned eb, int round) {
     if (sh >= 0) {
-        /* sh comes from A SIGNED BYTE, so it reaches 127: `(__int128)e << sh` is itself undefined past
+        /* sh COMES FROM A SIGNED BYTE, so it reaches 127: `(__int128)e << sh` is itself undefined past
               127 bits, and any shift of at least the element width overflows unless the lane is zero.
               sqshl.4s still differed at state 12 with only a `sh >= 127` guard. */
         if (sh >= (int)(eb * 8)) return e == 0 ? 0 : sat_sgn(e < 0 ? INT64_MIN : INT64_MAX, eb);
@@ -109,7 +109,7 @@ int a64_simd3(a64 *s, uint32_t i) {
         unsigned eb = 1u << size;
         unsigned lanes = scalar ? 1 : (Q ? 16u : 8u) / eb;
         if (scalar) {
-            /* ONLY A few operations have A scalar form, and all but the comparisons are 64-bit only.
+            /* ONLY A FEW OPERATIONS HAVE A SCALAR FORM, and all but the comparisons are 64-bit only.
                   Accepting any size here would execute `add b0, b1, b2`, which does not exist. */
             if (size != 3 && !(opcode == 0x06 || opcode == 0x07 || opcode == 0x11 || opcode == 0x16))
                 return A64_UNDEF;
@@ -132,7 +132,7 @@ int a64_simd3(a64 *s, uint32_t i) {
                 case 2: t.b[k] = a | b; break;                      /* ORR */
                 case 3: t.b[k] = a | (uint8_t)~b; break;            /* ORN */
                 case 4: t.b[k] = a ^ b; break;                      /* EOR */
-                /* BSL/BIT/BIF all read Vd AS AN OPERAND. BSL selects with Vd, BIT/BIF insert into Vd under
+                /* BSL/BIT/BIF ALL READ Vd AS AN OPERAND. BSL selects with Vd, BIT/BIF insert into Vd under
                       Vm's mask — three instructions that are wrong in three different ways if Vd is treated
                       as write-only, and all three are what the compiler emits for a vector select. */
                 case 5: t.b[k] = (uint8_t)((a & d) | (b & (uint8_t)~d)); break;    /* BSL */
@@ -261,7 +261,7 @@ int a64_simd3(a64 *s, uint32_t i) {
             return A64_NEXT;
         }
 
-        /* The long pairwise forms have their own lane count — half as many lanes, each twice as wide — so
+        /* THE LONG PAIRWISE FORMS HAVE THEIR OWN LANE COUNT — half as many lanes, each twice as wide — so
               they cannot ride the loop below. Written separately after the compiler caught the first attempt
               storing an uninitialised result for the lanes that do not exist. */
         if (opcode == 0x02 || opcode == 0x06) {

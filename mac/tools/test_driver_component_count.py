@@ -3,9 +3,10 @@
 from pathlib import Path
 import subprocess
 import tempfile
+import sys as _sys, pathlib as _pl; _sys.path.insert(0, str(_pl.Path(__file__).resolve().parents[2] / "mac" / "tools")); from mac_source import read_swift  # noqa: E402,E401
 
 root = Path(__file__).resolve().parents[1]
-source = (root/'Sources/main.swift').read_text()
+source = read_swift(root / 'Sources/main.swift')
 start = source.index('    static func loadedDriverComponentCount(')
 end = source.index('    static func scanMac(',start)
 checks = '''

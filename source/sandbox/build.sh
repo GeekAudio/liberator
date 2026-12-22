@@ -3,7 +3,9 @@
 set -euo pipefail
 A=$(cd "$(dirname "$0")" && pwd); cd "$A"
 K="$(xcrun --show-sdk-path)/System/Library/Frameworks/Kernel.framework/Headers"
-CC=(xcrun clang -arch x86_64 -mkernel -nostdinc -O2 -DKERNEL -I"$K" -Wall -Wno-unused-parameter -fno-stack-protector)
+# -Os, not -O2: the kernel collection patches are offsets into a fixed layout, and the extension must keep its
+# __TEXT at 0x3000 (with -O2 it grows a page and every later entry moves).
+CC=(xcrun clang -arch x86_64 -mkernel -nostdinc -Os -DKERNEL -I"$K" -Wall -Wno-unused-parameter -fno-stack-protector)
 mkdir -p kobj out
 cat > kobj/info.c <<EOI
 #include <mach/mach_types.h>

@@ -1,0 +1,227 @@
+diff --git a/Daemon/compat/include/lkpi/pci.h b/Daemon/compat/include/lkpi/pci.h
+index 90bd3d5..14431de 100644
+--- a/Daemon/compat/include/lkpi/pci.h
++++ b/Daemon/compat/include/lkpi/pci.h
+@@ -95,6 +95,7 @@ struct pci_bus {
+ };
+ struct lkpi_pci;
+ struct pci_dev {
++	u8 msi_cap;
+ 	struct device dev;
+ 	struct pci_bus *bus;
+ 	unsigned int devfn;
+diff --git a/Daemon/compat/include/lkpi/wifi_kapi.h b/Daemon/compat/include/lkpi/wifi_kapi.h
+new file mode 100644
+index 0000000..ac18868
+--- /dev/null
++++ b/Daemon/compat/include/lkpi/wifi_kapi.h
+@@ -0,0 +1,114 @@
++/*
++ * wifi_kapi.h
++ * RTW89 for macOS
++ *
++ * Kernel interfaces the Qualcomm Wi-Fi drivers (ath10k / ath11k / ath12k) and the MHI and QMI code under them use, that the rest of the
++ * compat layer does not need: kernel sockets for the QMI link to the firmware, the irq variants of the reader/writer locks, interrupt
++ * control, MSI descriptors, resources and MMIO mapping, device-tree address lookups, a few skb and per-CPU helpers. Types are minimal (the
++ * members the drivers touch); constants carry the Linux numeric values; every function is declared and not defined, so a link against the
++ * runtime lists exactly what still has to be provided. A function that is only a macro wrapper over an existing primitive is defined here.
++ *
++ * Written for this port from the public API (names, argument order, return values); no Linux source text is copied.
++ *
++ * Copyright (c) 2026 NullMoth Systems. All rights reserved.
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++#ifndef LKPI_WIFI_KAPI_H
++#define LKPI_WIFI_KAPI_H
++#include <lkpi/lkpi.h>
++
++#ifndef ulong
++typedef unsigned long ulong;
++#endif
++
++/* ---- kernel sockets (the QMI transport is an AF_QIPCRTR datagram socket) ---- */
++#ifndef AF_QIPCRTR
++#define AF_QIPCRTR 42
++#define PF_QIPCRTR AF_QIPCRTR
++#endif
++#ifndef SOCK_DGRAM
++#define SOCK_DGRAM 2
++#endif
++#ifndef MSG_DONTWAIT
++#define MSG_DONTWAIT 0x40
++#endif
++struct net { int nmx_unused; };
++extern struct net init_net;
++struct sockaddr;
++struct sock {
++	void *sk_user_data;
++	void (*sk_data_ready)(struct sock *sk);
++};
++struct socket { struct sock *sk; };
++struct kvec { void *iov_base; size_t iov_len; };
++struct msghdr {
++	void *msg_name;
++	int msg_namelen;
++	void *msg_control;
++	size_t msg_controllen;
++	unsigned int msg_flags;
++};
++int sock_create_kern(struct net *net, int family, int type, int proto, struct socket **res);
++void sock_release(struct socket *sock);
++int kernel_sendmsg(struct socket *sock, struct msghdr *msg, struct kvec *vec, size_t num, size_t len);
++int kernel_recvmsg(struct socket *sock, struct msghdr *msg, struct kvec *vec, size_t num, size_t len, int flags);
++int kernel_getsockname(struct socket *sock, struct sockaddr *addr);
++int kernel_connect(struct socket *sock, struct sockaddr *addr, int addrlen, int flags);
++#define trace_sk_data_ready(...) ((void)0)
++
++/* ---- reader/writer locks: the irq variants map onto the plain forms (no interrupts to mask in a daemon) ---- */
++#define write_lock_irq(l) write_lock(l)
++#define write_unlock_irq(l) write_unlock(l)
++#define read_lock_irq(l) read_lock(l)
++#define read_unlock_irq(l) read_unlock(l)
++#define read_lock_irqsave(l, flags) do { (flags) = 0; read_lock(l); } while (0)
++#define read_unlock_irqrestore(l, flags) do { (void)(flags); read_unlock(l); } while (0)
++
++/* ---- interrupts, MSI ---- */
++#define IRQF_NO_SUSPEND 0x00004000u
++#define IRQ_DISABLE_UNLAZY (1u << 19)
++struct cpumask { unsigned long bits[1]; };
++const struct cpumask *cpumask_of(int cpu);
++void enable_irq(unsigned int irq);
++void disable_irq(unsigned int irq);
++void disable_irq_nosync(unsigned int irq);
++void irq_set_status_flags(unsigned int irq, unsigned long set);
++int irq_set_affinity_and_hint(unsigned int irq, const struct cpumask *m);
++struct msi_msg { u32 address_lo; u32 address_hi; u32 data; };
++struct msi_desc { struct msi_msg msg; };
++struct msi_desc *irq_get_msi_desc(unsigned int irq);
++u32 get_random_u32_inclusive(u32 floor, u32 ceil);
++
++/* ---- resources, MMIO, device tree addresses ---- */
++struct resource { u64 start; u64 end; unsigned long flags; const char *name; };
++static inline u64 resource_size(const struct resource *r) { return r->end - r->start + 1; }
++void *ioremap(u64 phys, size_t size);
++void iounmap(void *addr);
++struct device_node;
++int of_address_to_resource(struct device_node *np, int index, struct resource *r);
++int of_reserved_mem_region_to_resource(const struct device_node *np, unsigned int index, struct resource *r);
++int of_machine_is_compatible(const char *compat);
++struct device_node *of_find_node_by_type(struct device_node *from, const char *type);
++static inline void __free_device_node(struct device_node **p) { (void)p; }
++struct pci_dev;
++int pci_assign_resource(struct pci_dev *dev, int resno);
++bool pci_is_enabled(struct pci_dev *pdev);
++
++/* ---- DMA, barriers, per-CPU, skb, memory info ---- */
++#define dma_mb() __sync_synchronize()
++void *dma_alloc_noncoherent(struct device *dev, size_t size, dma_addr_t *dma_handle, enum dma_data_direction dir, gfp_t gfp);
++void dma_free_noncoherent(struct device *dev, size_t size, void *vaddr, dma_addr_t dma_handle, enum dma_data_direction dir);
++#define this_cpu_ptr(p) (p)
++#define rcu_dereference_rtnl(p) (p)
++#define tracepoint_string(s) (s)
++#ifndef SZ_512M
++#define SZ_512M 0x20000000
++#endif
++struct sysinfo { unsigned long totalram; unsigned long freeram; unsigned int mem_unit; };
++void si_meminfo(struct sysinfo *val);
++struct sk_buff;
++void *skb_pull_data(struct sk_buff *skb, size_t len);
++int skb_cow_data(struct sk_buff *skb, int tailbits, struct sk_buff **trailer);
++u32 skb_get_hash(struct sk_buff *skb);
++void *pskb_put(struct sk_buff *skb, struct sk_buff *tail, int len);
++#endif
+diff --git a/Daemon/compat/vendor/linux/ieee80211.h b/Daemon/compat/vendor/linux/ieee80211.h
+index ee84834..3881977 100644
+--- a/Daemon/compat/vendor/linux/ieee80211.h
++++ b/Daemon/compat/vendor/linux/ieee80211.h
+@@ -297,6 +297,7 @@ enum ieee80211_tdls_action_code {
+ #define	WLAN_EXT_CAPA10_OBSS_NARROW_BW_RU_TOLERANCE_SUPPORT	BIT(79 % 8)
+ 
+ #define	WLAN_EXT_CAPA11_EMA_SUPPORT				0x00	/* XXX TODO FIXME */
++#define	WLAN_EXT_CAPA11_BCN_PROTECT				BIT(84 % 8)
+ 
+ 
+ /* iwlwifi/mvm/utils:: for (ac = IEEE80211_AC_VO; ac <= IEEE80211_AC_VI; ac++) */
+@@ -547,15 +548,25 @@ struct ieee80211_vendor_ie {
+ /* 802.11-2020, Table 9-359-Block Ack Action field values */
+ enum ieee80211_back {
+ 	WLAN_ACTION_ADDBA_REQ		= 0,
++	WLAN_ACTION_ADDBA_RESP		= 1,
+ };
+ 
+ enum ieee80211_sa_query {
+ 	WLAN_ACTION_SA_QUERY_RESPONSE	= 1,
+ };
+ 
++/* 802.11-2020, Table 9-98-Radio Measurement action field values */
++enum ieee80211_radio_measurement_actioncode {
++	WLAN_RM_ACTION_RADIO_MEASUREMENT_REQUEST	= 0,
++	WLAN_RM_ACTION_RADIO_MEASUREMENT_REPORT	= 1,
++	WLAN_RM_ACTION_LINK_MEASUREMENT_REQUEST	= 2,
++	WLAN_RM_ACTION_LINK_MEASUREMENT_REPORT	= 3,
++};
++
+ /* 802.11-2020, Table 9-51-Category values */
+ enum ieee80211_category {
+ 	WLAN_CATEGORY_BACK		= 3,
++	WLAN_CATEGORY_RADIO_MEASUREMENT	= 5,
+ 	WLAN_CATEGORY_SA_QUERY		= 8,	/* net80211::IEEE80211_ACTION_CAT_SA_QUERY */
+ 	WLAN_CATEGORY_VHT		= 21,
+ };
+@@ -705,6 +716,7 @@ enum ieee80211_eid {
+ 	WLAN_EID_HT_OPERATION			= 61,	/* IEEE80211_ELEMID_HTINFO */
+ 	WLAN_EID_MULTIPLE_BSSID			= 71,	/* IEEE80211_ELEMID_MULTIBSSID */
+ 	WLAN_EID_MULTI_BSSID_IDX		= 85,
++	WLAN_EID_NON_TX_BSSID_CAP		= 83,
+ 	WLAN_EID_EXT_CAPABILITY			= 127,
+ 	WLAN_EID_VHT_CAPABILITY			= 191,	/* IEEE80211_ELEMID_VHT_CAP */
+ 	WLAN_EID_S1G_TWT			= 216,
+diff --git a/Daemon/compat/vendor/net/cfg80211.h b/Daemon/compat/vendor/net/cfg80211.h
+index d6229d2..5553683 100644
+--- a/Daemon/compat/vendor/net/cfg80211.h
++++ b/Daemon/compat/vendor/net/cfg80211.h
+@@ -142,6 +142,7 @@ struct ieee80211_txrx_stypes {
+  * at the end of the file.
+  */
+ struct linuxkpi_ieee80211_channel {
++	int8_t					psd;
+ 	uint32_t				center_freq;
+ 	uint16_t				hw_value;
+ 	enum ieee80211_channel_flags		flags;
+@@ -195,6 +196,7 @@ struct rate_info {
+ 	uint8_t					he_dcm;
+ 	uint8_t					he_gi;
+ 	uint8_t					he_ru_alloc;
++	uint8_t					eht_ru_alloc;
+ 	uint8_t					eht_gi;
+ };
+ 
+@@ -710,6 +712,7 @@ struct mac_address {
+ };
+ 
+ struct ieee80211_reg_rule {
++	int8_t	psd;
+ 	/* TODO FIXME */
+ 	uint32_t	flags;
+ 	int	dfs_cac_ms;
+@@ -1167,6 +1170,7 @@ enum wiphy_flags {
+ 	WIPHY_FLAG_4ADDR_STATION		= BIT(15),
+ 	WIPHY_FLAG_SUPPORTS_MLO			= BIT(16),
+ 	WIPHY_FLAG_DISABLE_WEXT			= BIT(17),
++	WIPHY_FLAG_NOTIFY_REGDOM_BY_DRIVER	= BIT(18),
+ };
+ 
+ struct wiphy_work;
+diff --git a/Daemon/compat/vendor/net/mac80211.h b/Daemon/compat/vendor/net/mac80211.h
+index 7f57741..23b4b78 100644
+--- a/Daemon/compat/vendor/net/mac80211.h
++++ b/Daemon/compat/vendor/net/mac80211.h
+@@ -281,6 +281,8 @@ struct ieee80211_parsed_tpe {
+ };
+ 
+ struct ieee80211_bss_conf {
++	struct ieee80211_bss_conf		*tx_bss_conf;
++	uint8_t					pwr_reduction;
+ 	/* TODO FIXME */
+ 	struct ieee80211_vif			*vif;
+ 	struct cfg80211_bss			*bss;

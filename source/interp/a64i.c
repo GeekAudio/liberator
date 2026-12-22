@@ -4,7 +4,7 @@
 int a64_step(a64 *s, uint32_t i) {
     unsigned op0 = B(i, 28, 25);
 
-    /* The order here is the arm's own table, not a guess: the five groups are selected by masks on op0 and
+    /* THE ORDER HERE IS THE ARM'S OWN TABLE, not a guess: the five groups are selected by masks on op0 and
           they do not overlap. Written as masks rather than a 16-way switch so each line is checkable against
           the manual's "op0" column (x = don't care). */
     if ((op0 & 0xe) == 0x8) return a64_dp_imm(s, i);        /* 100x */
@@ -13,7 +13,7 @@ int a64_step(a64 *s, uint32_t i) {
     if ((op0 & 0x7) == 0x5) return a64_dp_reg(s, i);        /* x101 */
     if ((op0 & 0x7) == 0x7) return a64_fp(s, i);            /* x111 */
 
-    /* op0 = 0000 with the top half clear is UDF, permanently undefined by the architecture. It is a trap,
+    /* op0 = 0000 with the top half clear is UDF, permanently undefined by the architecture. It is a TRAP,
        not a gap in this interpreter, and the two must not be reported as the same thing: a `udf`-first
        "function" is data that something branched into, and saying "unimplemented" would send the reader
        looking for a missing encoding instead of a wild branch. */
@@ -22,7 +22,7 @@ int a64_step(a64 *s, uint32_t i) {
     return A64_UNDEF;                                       /* 0001/0011 unallocated, 0010 SVE */
 }
 
-/* The cache's decode, routed by the same table as a64_step above (the same masks in the same order), then
+/* THE CACHE'S DECODE, ROUTED BY THE SAME TABLE AS a64_step above (the same masks in the same order), then
       the group's own spec. 0 = not a decoded form: the cache stores the word and runs a64_step on it. */
 int a64_spec(uint32_t i, struct a64_dec *d) {
     unsigned op0 = B(i, 28, 25);

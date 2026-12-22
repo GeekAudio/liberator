@@ -12,7 +12,13 @@ import tempfile
 import unittest
 import os as _os, pathlib as _pl
 # the NVIDIA driver checkout these app/driver contract tests read (NULLMOTH_DRIVER, else the sibling driver/)
-DRV = _pl.Path(_os.environ.get("NULLMOTH_DRIVER") or _pl.Path(__file__).resolve().parents[3] / "driver")
+import sys as _sys; _sys.path[0:0] = [str(_pl.Path(__file__).resolve().parents[2] / "tools" / g) for g in ("build", "check", "corpus")]
+import driver_tree as _dt  # noqa: E402
+DRV = _dt.resolve(__file__)
+if not (DRV / "package/sums_complete.sh").exists():
+    import sys as _sys
+    print("SKIP: this driver tree has no package/sums_complete.sh (an older package layout); the install fixture needs the current one")
+    _sys.exit(0)
 
 REPO=Path(__file__).resolve().parents[1]
 KEXTS=['NVRM','NVAccel','NVRMFB','NVRMAGDC']
@@ -74,9 +80,17 @@ class Install(unittest.TestCase):
         for b in ['NVMTLDriver.bundle','NVIDIAShared.bundle','nvmtl']:
             p=self.payload/'Library/GPUBundles'/b;p.mkdir(parents=True);(p/'fixture').write_text('new-'+b)
         (self.payload/'Library/GPUBundles/nvmtl-allow.txt').write_text('new-allow')
+        # the 3.2 installer installs only a plugin built as a release (its binary carries NVMTL_FLAVOR=release)
+        (self.payload/'Library/GPUBundles/NVMTLDriver.bundle/Contents/MacOS').mkdir(parents=True,exist_ok=True)
+        (self.payload/'Library/GPUBundles/NVMTLDriver.bundle/Contents/MacOS/NVMTLDriver').write_bytes(b'fixture NVMTL_FLAVOR=release')
+        codecs=self.payload/'Library/GPUBundles/NVMTLDriver.bundle/Contents/MacOS/libnvencvt.dylib';codecs.parent.mkdir(parents=True,exist_ok=True)  # the package refuses to install without its video codecs
         load=struct.pack('<6I',0x32,24,1,0x000f0500,0x000f0500,0)
         runtime=self.payload/'Library/GPUBundles/nvmtl/libvulkan_nouveau.dylib'
         runtime.write_bytes(struct.pack('<8I',0xfeedfacf,0x01000007,3,6,1,len(load),0,0)+load)
+        codecs.write_bytes(struct.pack('<8I',0xfeedfacf,0x01000007,3,6,1,len(load),0,0)+load)
+        # a package whose installer refuses a plugin without the release marker (a dev build reads request files in /tmp)
+        if 'NVMTL_FLAVOR=release' in (DRV/'package/install.sh').read_text():
+            (codecs.parent/'NVMTLDriver').write_bytes(struct.pack('<8I',0xfeedfacf,0x01000007,3,6,1,len(load),0,0)+load+b'fixture plugin NVMTL_FLAVOR=release\n')
         for folder in [self.root,self.payload]:
             (folder/'nullmoth-runtime-check').write_bytes(self.guard.read_bytes())
             (folder/'nullmoth-runtime-check').chmod(0o755)
@@ -84,6 +98,11 @@ class Install(unittest.TestCase):
             helper.write_bytes((REPO/'Resources/nullmoth-runtime-check.sh').read_bytes());helper.chmod(0o755)
 
         fw=self.payload/'Users/Shared/nvfw';fw.mkdir(parents=True);(fw/'fixture').write_text('new-firmware')
+        (self.payload/'sums_complete.sh').write_bytes((DRV/'package/sums_complete.sh').read_bytes())
+        # the package checks a signature over SHA256SUMS before it changes anything; these tests are about the install, not the signature
+        # (check_signature.sh has its own tests in the driver tree), so the fixture carries a check that accepts, when the package has one
+        if (DRV/'package/check_signature.sh').exists():
+            (self.payload/'check_signature.sh').write_text('#!/bin/bash\nexit 0\n')
         lines=[hashlib.sha256(p.read_bytes()).hexdigest()+'  '+str(p.relative_to(self.payload)) for p in self.payload.rglob('*') if p.is_file()]
         (self.payload/'SHA256SUMS').write_text('\n'.join(lines)+'\n')
         self.old={}
@@ -110,6 +129,9 @@ class Install(unittest.TestCase):
         assert source.count(pin)==1,'installer PATH pin'
         source=source.replace(pin,'PATH='+str(self.bin)+':/usr/bin:/bin:/usr/sbin:/sbin; export PATH')
         self.script=self.payload/'install.sh';self.script.write_text(source)
+        # the installer refuses a package holding a file its checksum list leaves out, so the list covers the installer too
+        lines=[hashlib.sha256(p.read_bytes()).hexdigest()+'  '+str(p.relative_to(self.payload)) for p in self.payload.rglob('*') if p.is_file() and p.name!='SHA256SUMS']
+        (self.payload/'SHA256SUMS').write_text('\n'.join(lines)+'\n')
         self.env=dict(os.environ,FIXTURE_ROOT=str(self.root),PATH=str(self.bin)+':/usr/bin:/bin:/usr/sbin:/sbin')
     def tearDown(self):self.temp.cleanup()
     def run_install(self,**faults):return subprocess.run(['/bin/bash',str(self.script)],env=dict(self.env,**faults),capture_output=True,text=True)
@@ -132,14 +154,15 @@ class Install(unittest.TestCase):
         # firmware screen it is running on
         r=self.run_install(FAKE_NV_DEVICE='031c0000')
         self.assertNotEqual(r.returncode,0)
-        self.assertIn('older than the driver supports',r.stdout+r.stderr)
+        # Driver 3.3 and later both say this; the rest of the sentence changed after 3.3
+        self.assertIn('it needs a Turing',r.stdout+r.stderr)
         self.assertFalse((self.root/'creates').exists())
         for path,expected in self.old.items():self.assertEqual(path.read_bytes(),expected)
 
     def test_turing_laptop_t500_is_accepted(self):
         # Quadro T500 laptop (10DE:1FBB, TU117, PCI class 03:02): NVIDIA's 610.57.04 table names it "NVIDIA T500"
         r=self.run_install(FAKE_NV_DEVICE='bb1f0000');self.assertEqual(r.returncode,0,r.stdout+r.stderr)
-        self.assertNotIn('older than the driver supports',r.stdout+r.stderr)
+        self.assertNotIn('it needs a Turing',r.stdout+r.stderr)
 
     def test_older_runtime_host_is_refused_before_collection_or_backup(self):
         r=self.run_install(FAKE_OS_VERSION='15.4.9')

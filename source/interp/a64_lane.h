@@ -2,7 +2,7 @@
 #pragma once
 #include "a64_priv.h"
 
-/* A vector result is built in A temporary and stored once. Writing lanes of Vd in place is wrong whenever
+/* A VECTOR RESULT IS BUILT IN A TEMPORARY AND STORED ONCE. Writing lanes of Vd in place is wrong whenever
       Vd is also a source — `add v0.4s, v0.4s, v0.4s` is fine, but `zip1 v0.4s, v0.4s, v1.4s` and every
       pairwise, permute and narrowing form read lanes they have already overwritten. */
 typedef struct { uint8_t b[16]; } vreg;

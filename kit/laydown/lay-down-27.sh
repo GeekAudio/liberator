@@ -85,15 +85,21 @@ done
 case "${QUOTA_GB:-20}" in *[!0-9]*|'') echo "STOP --data-quota-gb takes a whole number of GB"; echo "RESULT stop"; exit 2;; esac
 [ "${QUOTA_GB:-20}" -ge 20 ] && [ "${QUOTA_GB:-20}" -le 4096 ] || { echo "STOP --data-quota-gb takes 20 to 4096"; echo "RESULT stop"; exit 2; }
 
+# >>> common.sh progress
 step() { echo "STEP $*"; }
 ok()   { echo "OK   $*"; }
 note() { echo "NOTE $*"; }
+# A refusal that is the running macOS's doing (a system tool is missing or cannot do what is needed) ends with code 3
+# and one line starting "SYSTEM:".
+system_stop() { echo "SYSTEM: $*"; echo "RESULT system"; exit 3; }
+# <<< common.sh progress
 # Progress for the program that shows this run, one line each, never in a dry run:
 #   PLAN <phase>:<weight> ...                          once, the phases this run will go through; weights sum to 100
 #   PROGRESS <phase> <percent> <done bytes> <total bytes>   percent 0-100 within the phase; bytes 0 when they say nothing
 # While a long step runs, a watcher looks every 2 seconds at what the step has produced so far and prints a line when
 # the percent has moved. It never says 100: pg_end does, when the step is over and was checked.
 PG_WATCH=""
+# >>> common.sh pgwatch
 pg() { echo "PROGRESS $1 $2 $3 $4"; }
 pg_now() {  # <kind> <what>: bytes so far. file: a growing file; tree: a folder; used: a mounted volume; dd: a dd's own count
   case "$1" in
@@ -118,7 +124,8 @@ pg_watch() {  # <phase> <total bytes> <kind> <what> [<bytes to take off> [<perce
 # the wait below would then wait for ever.
 pg_stop() { [ -z "$PG_WATCH" ] || { kill -KILL "$PG_WATCH" 2>/dev/null; wait "$PG_WATCH" 2>/dev/null; PG_WATCH=""; }; }
 pg_end() { pg_stop; pg "$1" 100 "$2" "$2"; }
-plan() {  # <phase>:<seconds> ...: the PLAN line; each phase's share of the time, at least 1, summing to 100
+# <<< common.sh pgwatch
+plan() {  # <phase>:<seconds> ... The PLAN line; each phase's share of the time, at least 1, summing to 100
   printf '%s\n' "$@" | awk -F: '{n[NR] = $1; s[NR] = $2; t += $2; if (!big || $2 > s[big]) big = NR}
     END { for (i = 1; i <= NR; i++) { w[i] = int(s[i] * 100 / t); if (w[i] < 1) w[i] = 1; sum += w[i] }
           w[big] += 100 - sum; printf "PLAN"; for (i = 1; i <= NR; i++) printf " %s:%d", n[i], w[i]; printf "\n" }'
@@ -149,7 +156,9 @@ stop() {
   echo "RESULT stop"; exit 1
 }
 trap 'cleanup' EXIT
+# >>> common.sh freegb
 free_gb() { df -g "$1" 2>/dev/null | awk 'NR==2 {print $4}'; }
+# <<< common.sh freegb
 # A folder a root script reads from or writes to: it and every folder above it belong to root, none is writable by
 # group or others (the sticky temporary folders are not accepted), and no part of the path is a symbolic link.
 safe_dir() {
@@ -194,7 +203,7 @@ remove_recorded() {  # removes the volumes the record names (system first), then
   [ -z "$du" ] || remove_one "$du" "$NAME - Data" || rc=1
   if [ "$rc" = 0 ]; then
     pm=$(dinfo "${PREV:-none}" "Mount Point")
-    case "$du" in ????????-????-????-????-????????????) [ -z "$pm" ] || [ ! -d "$pm/$du" ] || [ -L "$pm/$du" ] || rm -rf "$pm/$du";; esac
+    case "$du" in ????????-????-????-????-????????????) [ -z "$pm" ] || [ ! -d "$pm/$du" ] || [ -L "$pm/$du" ] || rm -rf "${pm:?}/$du";; esac
     rm -f "$REC" "$DONE_MARK"
   fi
   return $rc
@@ -247,9 +256,7 @@ step "this machine"
 [ "$(sysctl -n hw.cputype 2>/dev/null)" = 7 ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ] \
   && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" != 1 ] || stop "this is not an Intel machine"
 OSV=$(sw_vers -productVersion 2>/dev/null)
-# A refusal that is the running macOS's doing (a system tool is missing or cannot do what is needed) ends with code 3
-# and one line starting "SYSTEM:". Every such check runs here, before anything is downloaded or written.
-system_stop() { echo "SYSTEM: $*"; echo "RESULT system"; exit 3; }
+# Every system check runs here, before anything is downloaded or written; a refusal is system_stop (common.sh).
 for t in curl unzip openssl aea hdiutil diskutil shasum plutil xxd ditto file base64 md5 stat df awk sed grep; do
   command -v "$t" >/dev/null 2>&1 || system_stop "the system tool '$t' is missing"
 done
@@ -274,6 +281,22 @@ unset tk tp
 "$HERE/apfsgroup" >/dev/null 2>&1; [ $? = 2 ] || system_stop "apfsgroup next to this script does not run on this macOS"
 "$HERE/cache4k" --info /dev/null >/dev/null 2>&1; [ $? = 1 ] || system_stop "cache4k next to this script does not run on this macOS"
 if [ "$MODE" = apply ]; then [ "$(id -u)" = 0 ] || stop "run with sudo"; fi
+# SIP preflight begin
+# The Preboot step adds a folder to the container's Preboot volume. With System Integrity Protection's filesystem
+# protection on, macOS refuses that write ("mkdir: Operation not permitted") after the system volume was already
+# copied, so the check runs here, before anything is downloaded or written. Only the filesystem-protection part of
+# SIP matters for it: csrutil status reports it as "Filesystem Protections" when SIP is customised, and as the whole
+# "status: enabled." line when SIP is fully on. The running system's answer is read, not the NVRAM value, because an
+# NVRAM value only counts once the boot loader has applied it at a boot. A Mac that works with the SIP value the 1401
+# builder writes (0xA03) reports "Filesystem Protections: disabled".
+SIPS=$(csrutil status 2>/dev/null)
+if printf '%s\n' "$SIPS" | grep -q 'status: enabled\.' || printf '%s\n' "$SIPS" | grep -q 'Filesystem Protections: enabled'; then
+  system_stop "System Integrity Protection's filesystem protection is on, so macOS will not let this script add the new system's folder to the Preboot volume. Turn off only that part: restart into Recovery (hold Command-R as the Mac starts), open Utilities > Terminal, run: csrutil enable --without fs, restart, then run this again. A Mac started through the 1401 boot loader already has it off after a restart. Nothing was changed."
+elif ! printf '%s\n' "$SIPS" | grep -qE 'Filesystem Protections: disabled|status: disabled\.'; then
+  note "UNKNOWN: csrutil status did not say whether SIP's filesystem protection is on; if the Preboot step stops with an Operation not permitted error, turn it off in Recovery with: csrutil enable --without fs"
+fi
+unset SIPS
+# SIP preflight end
 case "$NAME" in *[!A-Za-z0-9\ ._-]*|"") stop "the volume name may hold letters, digits, spaces, dots, dashes and underscores";; esac
 ok "macOS ${OSV:-?}, tools present"
 
@@ -294,7 +317,7 @@ if [ -n "$LEFT" ]; then
       set -- $LEFT; du=$(dinfo "$1" "Volume UUID"); su=$(dinfo "$2" "Volume UUID")
       remove_one "$su" "$NAME" && remove_one "$du" "$NAME - Data" || stop "could not remove the unfinished volumes of the last run ($LEFT); remove them yourself, then run again"
       pm=$(dinfo "${PREV:-none}" "Mount Point")
-      case "$du" in ????????-????-????-????-????????????) [ -z "$pm" ] || [ ! -d "$pm/$du" ] || [ -L "$pm/$du" ] || rm -rf "$pm/$du";; esac
+      case "$du" in ????????-????-????-????-????????????) [ -z "$pm" ] || [ ! -d "$pm/$du" ] || [ -L "$pm/$du" ] || rm -rf "${pm:?}/$du";; esac
       set --
     fi
     LEFT=""; LEFT_USED_GB=0
@@ -313,13 +336,20 @@ CFREE=$((CFREE + LEFT_USED_GB))      # what the unfinished volumes hold comes ba
 ok "$CONT, $CFREE GB free, no volume named '$NAME', Preboot is $PREV"
 
 # ---------------------------------------------------------------------------------------------------------------
+# ipsz_cut <file>: cut a file to the restore image's size (dd with no input truncates its output at the seek offset)
+ipsz_cut() { dd if=/dev/null of="$1" bs=1 seek="$IPSW_SIZE" 2>/dev/null && [ "$(stat -f %z "$1")" = "$IPSW_SIZE" ]; }
 step "the restore image from Apple"
 HAVE_IPSW=0; GIVEN=0
 if [ -n "$IPSW" ]; then GIVEN=1; [ -f "$IPSW" ] || stop "--ipsw: $IPSW is not a file"
 else IPSW=$WORK/UniversalMac_${VERSION}_${BUILD}_Restore.ipsw; fi
 if [ -f "$IPSW" ] && [ "$(stat -f %z "$IPSW")" = "$IPSW_SIZE" ]; then HAVE_IPSW=1; ok "found $IPSW (size matches; its checksum is verified before use)"
 elif [ "$GIVEN" = 1 ]; then stop "$IPSW is $(stat -f %z "$IPSW") bytes; the macOS $VERSION ($BUILD) restore image is $IPSW_SIZE bytes. It is not that image, or it is incomplete"
-elif [ -f "$IPSW" ] && [ "$(stat -f %z "$IPSW")" -gt "$IPSW_SIZE" ]; then stop "$IPSW is larger than the restore image: remove it and run again"
+elif [ -f "$IPSW" ] && [ "$(stat -f %z "$IPSW")" -gt "$IPSW_SIZE" ]; then
+  # A resumed download that ran past the end (Beta 6 reports: a finished download a few hundred MB too large, and
+  # every later run stopped here, in a folder the user cannot open). The file is cut to the image's size and the
+  # checksum below decides; a file that still does not match is removed there and downloaded again.
+  ipsz_cut "$IPSW" || stop "$IPSW is larger than the restore image and could not be cut to its size"
+  HAVE_IPSW=1; note "$IPSW was larger than the restore image (a resumed download ran past its end): cut to $IPSW_SIZE bytes; its checksum decides"
 elif [ -f "$IPSW" ]; then note "$IPSW is $(stat -f %z "$IPSW") of $IPSW_SIZE bytes: the download will be continued"
 else
   # Only this build fits the kit. When Apple stops serving it at the known address, say so instead of taking another.
@@ -379,7 +409,11 @@ if [ "$HAVE_IPSW" != 1 ]; then
   pg_stop
   [ "$rc" != 22 ] || stop "Apple's server refused the macOS $VERSION ($BUILD) restore image at the known address. A later build does not fit this kit; pass the file with --ipsw if you have it"
   [ "$rc" = 0 ] || stop "the download did not finish (curl $rc); run again to continue it"
-  [ "$(stat -f %z "$IPSW")" = "$IPSW_SIZE" ] || stop "the downloaded file has the wrong size"
+  if [ "$(stat -f %z "$IPSW")" -gt "$IPSW_SIZE" ]; then
+    ipsz_cut "$IPSW" || stop "the downloaded file is larger than the restore image and could not be cut to its size"
+    note "the download ran past the end of the restore image: cut to $IPSW_SIZE bytes; its checksum decides"
+  fi
+  [ "$(stat -f %z "$IPSW")" = "$IPSW_SIZE" ] || stop "the downloaded file is $(stat -f %z "$IPSW") of $IPSW_SIZE bytes; run again to continue it"
   pg image-download 100 "$IPSW_SIZE" "$IPSW_SIZE"
 fi
 STAMP="$IPSW_SHA256 $(stat -f '%z %m' "$IPSW")"
@@ -389,7 +423,11 @@ else
   pg_watch image-verify "$IPSW_SIZE" dd "$WORK/verify.dd"
   got=$( { dd if="$IPSW" bs=1048576 2>"$WORK/verify.dd" & echo $! > "$WORK/verify.dd.pid"; wait $!; } | shasum -a 256 | awk '{print $1}')
   pg_stop; rm -f "$WORK/verify.dd" "$WORK/verify.dd.pid"
-  [ "$got" = "$IPSW_SHA256" ] || stop "the restore image's checksum is $got, not Apple's $IPSW_SHA256: delete it and run again"
+  if [ "$got" != "$IPSW_SHA256" ]; then
+    # a file this script downloaded is removed, so the next run downloads it again; a file the user gave is theirs
+    [ "$GIVEN" = 1 ] || { rm -f "$IPSW"; stop "the downloaded restore image's checksum is $got, not Apple's $IPSW_SHA256: it was removed; run again to download it again"; }
+    stop "the restore image's checksum is $got, not Apple's $IPSW_SHA256: delete it and run again"
+  fi
   echo "$STAMP" > "$WORK/ipsw.verified"; pg image-verify 100 "$IPSW_SIZE" "$IPSW_SIZE"; ok "sha256 matches"
 fi
 
@@ -488,6 +526,7 @@ attach_ro() {
   cont=$(echo "$out" | awk '/EF57347C-0000-11AA-AA11/ {print $1; exit}'); cont=${cont#/dev/}
   [ -n "$cont" ] || { echo "no APFS container in $1"; return 1; }
   ATT_CONT=$cont
+  # shellcheck disable=SC2046 # word splitting is wanted here: the value is a list of plain words
   set -- $(vols_of "$cont")
   [ $# -ge 1 ] || { echo "no APFS volume in the image"; return 1; }
   ATT_VOLS="$*"; ATT_VOL=$1
@@ -545,7 +584,7 @@ step "copy the OS onto $SYSV"
 # /Library, /Users and the rest of /usr/share/firmlinks) carry an attribute, com.apple.fs.firmlink, that the file
 # system lets nothing but itself write: a file copy is refused it and leaves plain empty folders, and macOS does not
 # add it at the first start. A system laid down that way starts its kernel and then stops without writing one file,
-# because /private (and with it /etc, /var and /tmp) is an empty read-only folder. Measured 11-10 on a real upgrade.
+# because /private (and with it /etc, /var and /tmp) is an empty read-only folder. Measured on a real upgrade.
 # A block restore carries the attribute. It also replaces the volume it restores to, so the volume is grouped with
 # the data volume afterwards, with the call Apple's restore tool uses (apfsgroup, next to this script).
 case " $CREATED " in *" $SYSV "*) :;; *) stop "internal: $SYSV was not created by this run";; esac
@@ -660,6 +699,24 @@ if [ "$SSH" = 1 ]; then
   ok "enabled"
 fi
 
+# An account with no record from this macOS makes the first login run the post-login Setup Assistant, and loginwindow
+# starts no Dock or menu bar until it finishes (a wallpaper and nothing else, for a quarter of an hour). Every home on the
+# data volume gets the record and the skip cookie. A failure here is reported and does not stop the install.
+step "post-login Setup Assistant"
+# FileVault is the one Setup Assistant choice that cannot be taken back here: it encrypts the data volume, the
+# start-up path cannot read it, and macOS 27 then does not start at all (a user: "DISABLE OR ELSE MACOS WON'T BOOT").
+# There is no way to leave that pane out from here. Apple's only documented control is the FileVault value in an
+# automated-enrolment Setup Assistant skip list (device management, which this is not), and for macOS 15.4 and later
+# Apple's own deployment guide says a management service can no longer hide the pane either. So it is said instead,
+# once, where the person running the lay-down reads it, and finish-setup.sh refuses later if it was turned on anyway.
+ok "do NOT turn FileVault on when macOS 27 asks: it encrypts the data volume, which this start-up path cannot read, \
+and macOS 27 would not start again. Leave it off for as long as this machine starts macOS 27 from this kit"
+if SK=$(/bin/bash "$HERE/skip-setup-assistant.sh" "$DATAMP" "$VERSION" "$BUILD" 2>&1); then
+  printf '%s\n' "$SK"
+else
+  note "the post-login Setup Assistant could not be marked done: $(printf '%s' "$SK" | tail -n 1)"
+fi
+
 # The log daemon reads this folder and never makes it: without it it exits at once, again and again, and the new
 # system has no log at all. An installed macOS has it; Apple's data template does not.
 if [ ! -d "$DATAMP/private/var/db/uuidtext" ]; then
@@ -709,6 +766,29 @@ done
 [ -n "$CACHEFILES" ] || stop "no cache file was written"
 pg dyld-cache 100 "$CACHE_BYTES" "$CACHE_BYTES"
 ok "$c files in System/Library/dyld; the cache files carry 4 KB signatures and unchanged contents"
+
+# The DriverKit x86_64 cache: Apple ships it only in this Rosetta image, and an Intel start of macOS 27 needs it. The kit
+# carries none of it: nmdsc takes Apple's file from the image mounted above, checks it is the exact base the recipe names,
+# applies the recipe's byte patches and signs it for 4 KB pages (see native/nmdsc). The result must be the recipe's final
+# file (measured: byte-equal to the cache every Intel macOS 27 start has run since Beta 7).
+# Its own name: REC is the record of the volumes this run made, which a stop reads to take them away again.
+DKREC=$HERE/../system/driverkit/dsc-recipe.json
+[ -f "$DKREC" ] || stop "the kit has no system/driverkit/dsc-recipe.json"
+[ -x "$HERE/nmdsc" ] || stop "the kit has no laydown/nmdsc"
+DKB=""; for c2 in "$ROSMP/System/DriverKit/System/Library/dyld" "$ROSMP/DriverKit/System/Library/dyld"; do
+  [ -f "$c2/dyld_shared_cache_x86_64" ] && { DKB=$c2/dyld_shared_cache_x86_64; break; }; done
+[ -n "$DKB" ] || stop "the Rosetta image has no DriverKit x86_64 dyld cache"
+DKSHA=$(plutil -extract base_sha256 raw -o - "$DKREC") && DKFIN=$(plutil -extract final_sha256 raw -o - "$DKREC") \
+  && DKN=$(plutil -extract patches raw -o - "$DKREC") || stop "the DriverKit recipe does not read"
+DKP=(); i=0; while [ "$i" -lt "$DKN" ]; do
+  DKP+=("$(plutil -extract "patches.$i.offset" raw -o - "$DKREC"):$(plutil -extract "patches.$i.old" raw -o - "$DKREC"):$(plutil -extract "patches.$i.new" raw -o - "$DKREC")")
+  i=$((i + 1)); done
+mkdir -p "$SYSMP/System/DriverKit/System/Library/dyld" || stop "could not make the DriverKit dyld folder"
+DKOUT=$SYSMP/System/DriverKit/System/Library/dyld/dyld_shared_cache_x86_64
+got=$("$HERE/nmdsc" "$DKB" "$DKOUT" "$DKSHA" "${DKP[@]}") || stop "the DriverKit cache could not be made from Apple's file"
+[ "$got" = "$DKFIN" ] || { rm -f "$DKOUT"; stop "the DriverKit cache is not the recipe's file (sha256 $got)"; }
+chown root:wheel "$DKOUT"; chmod 644 "$DKOUT"
+ok "DriverKit cache made from Apple's own file in the restore image ($DKN patches, 4 KB signature)"
 
 if [ -n "$KCDIR" ]; then
   step "Intel kernel collections"
@@ -762,7 +842,7 @@ for f in "$G/Library/Preferences/SystemConfiguration/com.apple.Boot.plist" "$CS/
 done
 if [ -f "$SYSMP/System/Library/KernelCollections/BootKernelExtensions.kc" ]; then
   cp -p "$SYSMP/System/Library/KernelCollections/BootKernelExtensions.kc" "$G/boot/System/Library/KernelCollections/" || stop "could not copy the boot kernel collection to Preboot"
-  # As on the install this was measured against (11-10): the system collection beside the boot one, and the
+  # As on the install this was measured against: the system collection beside the boot one, and the
   # loader with its two property lists under boot/ as well as in the group's own CoreServices.
   if [ -f "$SYSMP/System/Library/KernelCollections/SystemKernelExtensions.kc" ]; then
     cp -p "$SYSMP/System/Library/KernelCollections/SystemKernelExtensions.kc" "$G/boot/System/Library/KernelCollections/" || stop "could not copy the system kernel collection to Preboot"
@@ -815,6 +895,8 @@ cx_unpack() {  # $1 the image's name in the download, $2 the disk image to write
   esac
   hdiutil imageinfo "$2" >/dev/null 2>&1
 }
+
+main() {
 CXSTAGE=$PREMP/Cryptexes/.golden-gate-stage
 rm -rf "$CXSTAGE"; mkdir -p "$CXSTAGE" || stop "could not make the cryptex staging folder on Preboot"
 for pair in "OS:$CXOS" "App:$CXAPP"; do
@@ -832,7 +914,7 @@ done
 # the one file whose absence stopped the first login, and the one application that was missing
 [ -f "$CXSTAGE/OS/System/Library/PrivateFrameworks/PlugInKitDaemon.framework/Versions/A/PlugInKitDaemon" ] || stop "the OS cryptex content has no PlugInKitDaemon framework"
 [ -d "$CXSTAGE/App/System/Applications/Safari.app" ] || stop "the App cryptex content has no Safari"
-chown -R root:wheel "$CXSTAGE" 2>/dev/null
+chown -R root:wheel "$CXSTAGE" 2>/dev/null || note "could not hand the cryptex content to root; the files keep their current owner"
 # written last: the start-up script touches nothing without it, and it names the build the content is for
 printf '%s\n' "$BUILD" > "$CXSTAGE/ready" || stop "could not mark the cryptex content as complete"
 [ "$(head -n 1 "$CXSTAGE/ready")" = "$BUILD" ] || stop "the cryptex content's mark did not keep the build"
@@ -851,3 +933,5 @@ echo "NOTE not done here, needed before it starts:"
 echo "NOTE   - the kit's system installer and its driver installer (Golden Gate finish)"
 echo "NOTE   - the macOS 27 boot loader configuration (Golden Gate stage and activate)"
 echo "RESULT ok"
+}
+main "$@"

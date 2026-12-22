@@ -29,12 +29,11 @@ enum UpdateChannel {
         return j["on"] as? Bool ?? false
     }
 
-    static func set(on: Bool) {
-        try? FileManager.default.createDirectory(at: stateFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+    /// False when the choice could not be saved, so the page can say so instead of the switch quietly snapping back.
+    @discardableResult
+    static func set(on: Bool) -> Bool {
         let s: [String: Any] = ["on": on, "changed": ISO8601DateFormatter().string(from: Date())]
-        if let d = try? JSONSerialization.data(withJSONObject: s, options: [.prettyPrinted, .sortedKeys]) {
-            try? d.write(to: stateFile, options: .atomic)
-        }
+        return StateFile.write(s, to: stateFile)
     }
 
     /// The pre-release tag the channels file offers: only a plain "vX.Y.Z" tag newer than the file's stable release.

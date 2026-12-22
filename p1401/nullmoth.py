@@ -18,22 +18,34 @@ import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # (max, min) Darwin the driver is built for: macOS 15 Sequoia and macOS 26 Tahoe. Was 24 only, which left Tahoe off
-# the engine's menu for every NVIDIA PC, so picking macOS 26 in 1401 2.0 failed the build (NM-RRSB2644).
+# the engine's menu for every NVIDIA PC, so picking macOS 26 in 1401 2.0 failed the build.
 SEQUOIA = ("25.99.99", "24.0.0")
+# With the experimental older releases on (legacy.py): the kits reach down to 10.13 in the engine's own range; the
+# releases below that are built as 10.13 and converted.
+LEGACY = ("25.99.99", "17.0.0")
+OURS = (SEQUOIA, LEGACY)
 DEFAULT_DARWIN = "24"  # when the user did not pick: Sequoia, the release with the longest testing on the driver
 # The working machine's OpenCore config before it was changed for dtrace (2026-): kexts, FS, NVRAM, recovery, root.
 SIP_DRIVER = bytes.fromhex("430A0000")
 # nvfb/nvaccel switch the framebuffer and accelerator on; nvfbheads=4 = the card's display heads; the smooth boot
 # takeover is off on the tested machine. The two AMFI args let WindowServer load a GPU bundle Apple did not sign.
-# ipc_control_port_options=0: with AMFI relaxed Firefox crashes at launch (10-10 chat); OCLP sets it for the same reason
+# ipc_control_port_options=0: with AMFI relaxed Firefox crashes at launch (chat); OCLP sets it for the same reason
 BOOT_ARGS = ("nvfb=1", "nvaccel=1", "nvfbheads=4", "-nvkmsnosmooth", "amfi_get_out_of_my_way=0x1", "amfi=0x80",
              "ipc_control_port_options=0")
 # Package published with the driver; the stick carries it so the Mac companion can install it offline.
-PACKAGE = {"name": "nullmoth-nvidia-2.8.1.tar.gz",
-           "url": "https://github.com/nullmoth/nvidia-macos-driver/releases/download/v2.8.1/nullmoth-nvidia-2.8.1.tar.gz",
-           "sha256": "1aa25a7f0ae28a27e77e1a761420cef9655af8b2b8effc1433142d1071795df8"}
+PACKAGE = {"name": "nullmoth-nvidia-3.3.tar.gz",
+           "url": "https://github.com/nullmoth/nvidia-macos-driver/releases/download/v3.3/nullmoth-nvidia-3.3.tar.gz",
+           "sha256": "f974ad6260532405b7e941e1f291ff84fe2d55914edfddaf60c825b6a3221bca"}
 
-# When GitHub's download servers fail (11-08: every github.com release download returned 504 for hours while the API
+# NVIDIA's own Linux driver package. The GPU firmware the driver needs is inside it, and the NullMoth package no longer
+# carries that firmware (NVIDIA's licence): the Mac installer (package/fw_fetch.sh) reads it from this file. The stick
+# carries a copy, checked against this SHA-256, so an install with no internet still works. Keep the name, URL and
+# SHA-256 equal to the driver's package/fw_fetch.sh (mac/tools/test_firmware_run.py checks it).
+FIRMWARE_RUN = {"name": "NVIDIA-Linux-x86_64-620.70.06.run",
+                "url": "https://download.nvidia.com/XFree86/Linux-x86_64/620.70.06/NVIDIA-Linux-x86_64-620.70.06.run",
+                "sha256": "29118e3abd08c07559bcca3d9c76238d039490af0362a2e5bcfcbe7204afd4b1"}
+
+# When GitHub's download servers fail (every github.com release download returned 504 for hours while the API
 # answered), the same file is fetched from the site's static copy of the release. The SHA-256 above is pinned in this
 # build, so a mirror file that differs by one byte is refused exactly as a GitHub one would be.
 MIRROR_BASE = "https://nullmothsystems.com/download/nvidia/"
@@ -65,13 +77,14 @@ def cards(report):
     return {n: g for n, g in (report.get("GPU") or {}).items() if supported(g)}
 
 
-def mark(report):
-    """Gives each supported card macOS 15 compatibility. Returns the names marked.
+def mark(report, legacy=False):
+    """Gives each supported card macOS 15 compatibility (down to 10.13 with the experimental older releases on).
+    Returns the names marked.
     A laptop with an unsupported integrated GPU is marked too. This permits building for its discrete GPU; it does not
     establish that the internal panel or external connectors are wired to that GPU. mux_help() describes that limitation."""
     hit = []
     for n, g in cards(report).items():
-        g["Compatibility"] = SEQUOIA
+        g["Compatibility"] = LEGACY if legacy else SEQUOIA
         g.pop("OCLP Compatibility", None)
         g["Codename"] = g.get("Codename") if g.get("Codename") not in (None, "", "Unknown") else "NullMoth driver"
         hit.append(n)
@@ -103,7 +116,7 @@ def basic_display(report):
     """A PC whose every GPU is unsupported: keeps the card that drives a monitor (else the first discrete card) for
     macOS 15 so the build continues on the firmware's framebuffer instead of stopping. Nothing in macOS 15 claims these
     cards, so the screen the firmware lit stays lit (the same path the installer already uses for every NVIDIA card).
-    62 builds stopped on 'without a supported GPU' through 1.1 (10-09). Returns the name kept, or None."""
+    62 builds stopped on 'without a supported GPU' through 1.1. Returns the name kept, or None."""
     gpus = report.get("GPU") or {}
     if not gpus or any(g.get("Compatibility") not in (None, (None, None)) for g in gpus.values()):
         return None
@@ -119,9 +132,9 @@ def basic_display(report):
 
 def mux_help(report):
     """The build note for a laptop whose built-in panel runs on another GPU (Optimus mode), or None.
-    (10-07: five uploaded logs in one night were RTX 4060/5060/5070 Ti laptops in Optimus mode.)"""
+    (five uploaded logs in one night were RTX 4060/5060/5070 Ti laptops in Optimus mode.)"""
     mons = list((report.get("Monitor") or {}).values())
-    for n, g in cards(report).items():
+    for n, _g in cards(report).items():
         panel = [m for m in mons if m.get("Connector Type") == "Internal" and m.get("Connected GPU", n) != n]
         if panel:
             integrated = (report.get("GPU") or {}).get(panel[0].get("Connected GPU"), {})
@@ -145,17 +158,21 @@ def gpu_disabled(name, gpu, disabled_devices):
     return any(label in disabled_devices for label in labels)
 
 
-def apply(cfg, result, change):
+def apply(cfg, result, change, legacy_target=0):
     """Policy-pass rule. cfg = the loaded config.plist dict; change(rule, before, after, why) records it.
-    Returns True when the driver settings were applied (the SIP rule then must not lower them again)."""
+    Returns True when the driver settings were applied (the SIP rule then must not lower them again).
+    legacy_target: the Darwin major of an experimental older release; its kit starts the display driver only."""
     gpus = (result.hardware or {}).get("GPU", {})
-    live = [n for n, g in gpus.items() if supported(g) and g.get("Compatibility") == SEQUOIA and not gpu_disabled(n, g, result.disabled_devices)]
+    live = [n for n, g in gpus.items() if supported(g) and g.get("Compatibility") in OURS and not gpu_disabled(n, g, result.disabled_devices)]
     if not live:
         return False
     nv = cfg["NVRAM"]["Add"].setdefault("7C436110-AB2A-4BBB-A880-FE41995C9F82", {})
     args = (nv.get("boot-args") or "").split()
     add = [a for a in BOOT_ARGS if a not in args]
-    if add:
+    if legacy_target:
+        from . import legacy  # noqa: PLC0415
+        legacy.driver_args(cfg, change)
+    elif add:
         nv["boot-args"] = " ".join(args + add)
         change("nullmoth-boot-args", "", " ".join(add), f"NullMoth driver for {', '.join(live)}: framebuffer, accelerator, AMFI")
     weg_boot_screen(cfg, nv, change)
@@ -192,7 +209,7 @@ def weg_boot_screen(cfg, nv, change):
 def laptop_gpu_awake(cfg, result, live, change):
     """Laptops: the GPU's PCI path gets acpi-wake-type = 1 in DeviceProperties. Without it the laptop's ACPI powers the
     discrete GPU down in macOS and the driver's bring-up fails (RmInitAdapter); with it, users with an RTX 4060 Laptop
-    (i7-13620H), RTX 3050 and RTX 4050 laptops in Discrete/dGPU mode reached a Metal desktop (user reports, 2026-10-08,
+    (i7-13620H), RTX 3050 and RTX 4050 laptops in Discrete/dGPU mode reached a Metal desktop (user reports,
     several independent reports of the same manual step). Desktop cards are left alone."""
     hw = result.hardware or {}
     if (hw.get("Motherboard") or {}).get("Platform") != "Laptop":
@@ -244,7 +261,7 @@ def stage(usb_root, cache_dir, fetch=None):
     os.makedirs(d, exist_ok=True)
     dst = os.path.join(d, PACKAGE["name"])
     # The source was just checked against its SHA-256, so a copy that reads back wrong is the stick. Copied once more
-    # first, like an EFI file (24fdc83); a second mismatch stops with the stick advice (1.15 write logs 10-14).
+    # first, like an EFI file (24fdc83); a second mismatch stops with the stick advice (1.15 write logs).
     for attempt in range(2):
         shutil.copyfile(src, dst + ".part")
         if sha(dst + ".part") == PACKAGE["sha256"]:
@@ -261,6 +278,54 @@ def stage(usb_root, cache_dir, fetch=None):
     return dst
 
 
+def stage_firmware(usb_root, cache_dir, fetch=None):
+    """Puts NVIDIA's driver package (the source of the GPU firmware) on the stick next to the driver package, so the Mac
+    installer needs no internet. Checked against its SHA-256 after the download and again after the copy. Returns the
+    path on the stick, or None with a plain message when it could not be done: the Mac installer then downloads it
+    itself, and without internet it stops before changing anything. A wrong file is never written to the stick."""
+    import hashlib  # noqa: PLC0415
+    import shutil  # noqa: PLC0415
+
+    def sha(p):
+        h = hashlib.sha256()
+        with open(p, "rb") as fh:
+            for b in iter(lambda: fh.read(1 << 20), b""):
+                h.update(b)
+        return h.hexdigest()
+
+    src = os.path.join(cache_dir, FIRMWARE_RUN["name"])
+    try:
+        if not os.path.exists(src) or sha(src) != FIRMWARE_RUN["sha256"]:
+            if fetch is None:
+                raise RuntimeError(f"{FIRMWARE_RUN['name']} is not in {cache_dir}")
+            if os.path.exists(src + ".part"):
+                os.remove(src + ".part")
+            fetch(FIRMWARE_RUN["url"], src + ".part")
+            if sha(src + ".part") != FIRMWARE_RUN["sha256"]:
+                os.remove(src + ".part")
+                raise RuntimeError("the download does not match NVIDIA's published SHA-256")
+            os.replace(src + ".part", src)
+        d = os.path.join(usb_root, "NullMoth")
+        os.makedirs(d, exist_ok=True)
+        dst = os.path.join(d, FIRMWARE_RUN["name"])
+        for attempt in range(2):
+            shutil.copyfile(src, dst + ".part")
+            if sha(dst + ".part") == FIRMWARE_RUN["sha256"]:
+                break
+            os.remove(dst + ".part")
+            if attempt:
+                raise RuntimeError("the file read back different from the stick after two copies")
+        os.replace(dst + ".part", dst)
+        return dst
+    except (OSError, RuntimeError) as e:
+        for leftover in (src + ".part",):
+            if os.path.exists(leftover):
+                os.remove(leftover)
+        print("NOTE: could not put NVIDIA's driver package (the GPU firmware source) on the stick: " + str(e)[:200] + ". "
+              "The Mac installer will download it (about 550 MB) and needs internet for that step.", flush=True)
+        return None
+
+
 def system_profile(report):
     """What the Mac side's per-system rules need from Windows (macOS only sees the SMBIOS model 1401 set): the real board,
     chipset and form factor, the CPU, and every GPU with its PCI id and Resizable BAR state. Field names are the
@@ -274,12 +339,15 @@ def system_profile(report):
 
 
 RELEASE_API = "https://api.github.com/repos/nullmoth/nvidia-macos-driver/releases/latest"
-_PKG_RE = re.compile(r"^nullmoth-nvidia-(\d+\.\d+\.\d+)\.tar\.gz$")
-_MAC_RE = re.compile(r"^1401-Mac-(\d+\.\d+\.\d+)\.zip$")
+# Two or three parts: the driver and Mac app are named 3.2, 3.3 since 2.4, and a three-part-only pattern found no driver
+# in any of those releases ("the latest release has no driver package"), so Update driver failed on every one.
+_PKG_RE = re.compile(r"^nullmoth-nvidia-(\d+\.\d+(?:\.\d+)?)\.tar\.gz$")
+_MAC_RE = re.compile(r"^1401-Mac-(\d+\.\d+(?:\.\d+)?)\.zip$")
 
 
 def _vkey(v):
-    return tuple(int(x) for x in v.split("."))
+    k = tuple(int(x) for x in v.split("."))
+    return k + (0,) * (3 - len(k)) if len(k) < 3 else k
 
 
 def latest_release(get_json, get_text):
@@ -308,25 +376,30 @@ def latest_release(get_json, get_text):
     return out
 
 
-def _signed(path, name, sig_url, fetch, key):
+def _signed(path, name, sig_url, fetch, key, product, version):
     """Raises unless `path` carries a valid NullMoth release signature (release_sig.py). A SHA-256 from the release's own
     SHA256SUMS.txt proves only that the release agrees with itself; these files run as root on a Mac (the driver
     package) or as administrator here (the 1401 app), so whoever could replace a release's files must not be able to
     replace what 1401 installs."""
+    # The bound signature (.bsig, beside the .sig) names the product and version: the version the release page claims
+    # is believed only when the release key signed it for these exact bytes (the Mac app's verifyBound, same format).
     from . import release_sig  # noqa: PLC0415
-    if not sig_url:
+    if not sig_url or not sig_url.endswith(".sig"):
         raise RuntimeError(f"{name} is not signed by NullMoth (the release has no {name}.sig) - nothing was changed")
-    fetch(sig_url, path + ".sig")
+    bsig_url = sig_url[:-len(".sig")] + ".bsig"
     try:
-        with open(path + ".sig", encoding="ascii", errors="replace") as fh:
+        fetch(bsig_url, path + ".bsig")
+        with open(path + ".bsig", encoding="ascii", errors="replace") as fh:
             sig = fh.read(4096)
+    except Exception as e:  # noqa: BLE001 - no bound signature is a refusal, said plainly
+        raise RuntimeError(f"{name} has no bound NullMoth signature ({name}.bsig: {type(e).__name__}) - nothing was changed") from e
     finally:
         try:
-            os.remove(path + ".sig")
+            os.remove(path + ".bsig")
         except OSError:
             pass
-    if not release_sig.verify_file(path, sig, key or release_sig.PUBLIC_KEY):
-        raise RuntimeError(f"{name}'s signature is not NullMoth's - nothing was changed")
+    if not release_sig.verify_bound_file(path, product, version, sig, key or release_sig.PUBLIC_KEY):
+        raise RuntimeError(f"{name}'s signature is not NullMoth's for {product} {version} - nothing was changed")
 
 
 def update(dirs, rel, fetch, sigkey=None):
@@ -349,6 +422,10 @@ def update(dirs, rel, fetch, sigkey=None):
         if not item:
             continue
         name, url, want = item
+        m = rx.match(name)
+        if not m:
+            raise RuntimeError(f"{name} is not a {key} package name - nothing was replaced")
+        product, version = {"driver": "nullmoth-nvidia", "mac": "1401-mac"}[key], m.group(1)
         os.makedirs(dirs[0], exist_ok=True)
         src = os.path.join(dirs[0], name)
         sig_url = (rel.get("sigs") or {}).get(name + ".sig")
@@ -358,14 +435,14 @@ def update(dirs, rel, fetch, sigkey=None):
                 os.remove(src + ".part")
                 raise RuntimeError(f"{name} does not match the SHA-256 published with it - nothing was replaced")
             try:
-                _signed(src + ".part", name, sig_url, fetch, sigkey)
+                _signed(src + ".part", name, sig_url, fetch, sigkey, product, version)
             except RuntimeError:
                 os.remove(src + ".part")
                 raise
             os.replace(src + ".part", src)
             lines.append(f"downloaded {name}")
         else:
-            _signed(src, name, sig_url, fetch, sigkey)
+            _signed(src, name, sig_url, fetch, sigkey, product, version)
         for d in dirs:
             os.makedirs(d, exist_ok=True)
             dst = os.path.join(d, name)
@@ -432,7 +509,7 @@ def app_update(current, work, rel, fetch, sigkey=None):
         os.remove(z + ".part")
         raise RuntimeError(f"{name} does not match the SHA-256 published with it - nothing was changed")
     try:
-        _signed(z + ".part", name, sig_url, fetch, sigkey)
+        _signed(z + ".part", name, sig_url, fetch, sigkey, "1401-windows", version)
     except RuntimeError:
         os.remove(z + ".part")
         raise
@@ -464,7 +541,7 @@ def selftest():
     arm("a GTX 1080 (Pascal, no GSP) is NOT marked", "Compatibility" not in rep["GPU"]["GTX 1080"], rep["GPU"]["GTX 1080"])
     arm("an RTX 3090 (10de:2204) is in NVIDIA's table", supported(dict(rtx, **{"Device ID": "10DE-2204"})), TABLE["ids"].get("2204"))
     coverage = all(supported(dict(rtx, **{"Device ID": "10DE-" + pid})) for pid in TABLE["ids"])
-    arm("all 249 display-card IDs (NVIDIA 620.70.06) are accepted across GTX, RTX, Quadro, workstation and Spark families", len(TABLE["ids"]) == 249 and coverage, len(TABLE["ids"]))
+    arm("all 251 display-card IDs (NVIDIA 620.70.06) are accepted across GTX, RTX, Quadro, workstation and Spark families", len(TABLE["ids"]) == 251 and coverage, len(TABLE["ids"]))
     arm("the two cards 620.70.06 adds (RTX PRO 5500 Blackwell 2BBD, RTX Spark N1X 2E13) are accepted",
         all(supported(dict(rtx, **{"Device ID": "10DE-" + pid})) for pid in ("2BBD", "2E13")), [TABLE["ids"].get(p) for p in ("2BBD", "2E13")])
     arm("an AMD card with the same product id is NOT marked", not supported(dict(rtx, Manufacturer="AMD")), "AMD")
@@ -523,9 +600,14 @@ def selftest():
     seed = hashlib.sha256(b"1401 selftest key, never a release key").digest()
     tkey = release_sig.sign(b"", seed)[1]
     tsig = lambda b: base64.b64encode(release_sig.sign(b, seed)[0])  # noqa: E731
+    # the bound signature (.bsig) the updater requires: the product, version and SHA-256 signed together
+    tbsig = lambda b, prod, ver: base64.b64encode(release_sig.sign(  # noqa: E731
+        release_sig.bound_message(prod, ver, hashlib.sha256(b).hexdigest()), seed)[0])
     blob = {"https://x/nullmoth-nvidia-1.0.7.tar.gz": b"driver 1.0.7", "https://x/1401-Mac-1.0.10.zip": b"mac 1.0.10"}
     hx = {k.rsplit("/", 1)[1]: hashlib.sha256(v).hexdigest() for k, v in blob.items()}
     blob.update({k + ".sig": tsig(v) for k, v in list(blob.items())})
+    blob["https://x/nullmoth-nvidia-1.0.7.tar.gz.bsig"] = tbsig(b"driver 1.0.7", "nullmoth-nvidia", "1.0.7")
+    blob["https://x/1401-Mac-1.0.10.zip.bsig"] = tbsig(b"mac 1.0.10", "1401-mac", "1.0.10")
     sums = "".join(f"{h}  {n}\n" for n, h in hx.items())
     api = {"assets": [{"name": n, "browser_download_url": "https://x/" + n} for n in hx] +
            [{"name": n + ".sig", "browser_download_url": "https://x/" + n + ".sig"} for n in hx] +
@@ -536,13 +618,19 @@ def selftest():
         rel["driver"][0] == "nullmoth-nvidia-1.0.7.tar.gz" and rel["mac"][0] == "1401-Mac-1.0.10.zip"
         and rel["driver"][2] == hx["nullmoth-nvidia-1.0.7.tar.gz"], (rel["driver"][0], rel["mac"] and rel["mac"][0]))
     arm("a package missing from SHA256SUMS.txt is never picked", "9.9.9" not in rel["driver"][0], rel["driver"][0])
+    two = {"assets": [{"name": n, "browser_download_url": "https://x/" + n} for n in
+                      ("nullmoth-nvidia-3.3.tar.gz", "nullmoth-nvidia-3.2.5.tar.gz", "1401-Mac-3.3.zip", "SHA256SUMS.txt")]}
+    two_sums = "".join(f"{'a' * 64}  {n}\n" for n in ("nullmoth-nvidia-3.3.tar.gz", "nullmoth-nvidia-3.2.5.tar.gz", "1401-Mac-3.3.zip"))
+    r2 = latest_release(lambda u: two, lambda u: two_sums)
+    arm("a release named with two parts (3.3) is found and is newer than 3.2.5",
+        r2["driver"][0] == "nullmoth-nvidia-3.3.tar.gz" and r2["mac"][0] == "1401-Mac-3.3.zip", (r2["driver"][0], r2["mac"]))
     app, stick = tempfile.mkdtemp(prefix="1401-selftest-"), tempfile.mkdtemp(prefix="1401-selftest-")
     for d in (app, stick):
         open(os.path.join(d, "nullmoth-nvidia-1.0.6.tar.gz"), "wb").write(b"old")
         open(os.path.join(d, "1401-Mac-1.0.9.zip"), "wb").write(b"old")
     got = []
-    lines = update([app, stick], rel, lambda u, p: (got.append(u), open(p, "wb").write(blob[u])), sigkey=tkey)
-    got = [u for u in got if not u.endswith(".sig")]
+    update([app, stick], rel, lambda u, p: (got.append(u), open(p, "wb").write(blob[u])), sigkey=tkey)
+    got = [u for u in got if not u.endswith((".sig", ".bsig"))]
     arm("Update driver downloads each file once, puts both in the app folder and on the stick, removes the old copies",
         len(got) == 2 and sorted(os.listdir(app)) == sorted(os.listdir(stick)) == ["1401-Mac-1.0.10.zip", "nullmoth-nvidia-1.0.7.tar.gz"],
         (len(got), sorted(os.listdir(stick))))
@@ -590,7 +678,8 @@ def selftest():
     arm("startup check: 1.1.0 is outdated against 1.14.2, 1.14.2 and 1.15.0 are not",
         outdated("1.1.0", "1.14.2") and outdated("1.13.0", "1.14.2") and not outdated("1.14.2", "1.14.2")
         and not outdated("1.15.0", "1.14.2"), "1.1.0 / 1.13.0 vs 1.14.2")
-    wfetch = lambda u, p, b=good: open(p, "wb").write(tsig(b) if u.endswith(".sig") else b)  # noqa: E731
+    wsig = lambda u, b: tbsig(b, "1401-windows", "1.14.0") if u.endswith(".bsig") else tsig(b) if u.endswith(".sig") else b  # noqa: E731
+    wfetch = lambda u, p, b=good: open(p, "wb").write(wsig(u, b))  # noqa: E731
     got = app_update("1.13.0", os.path.join(wt, "b"), wrel, wfetch, sigkey=tkey)
     arm("a newer, verified app unpacks to a folder holding 1401.exe", got and os.path.isfile(os.path.join(got, "1401.exe")), got)
     for label, blob in (("a tampered download", b"tampered"), ("a zip with a ../ entry",
@@ -598,14 +687,14 @@ def selftest():
         r2 = (wrel[0], wrel[1], wrel[2], hashlib.sha256(blob).hexdigest(), wrel[4]) if blob != b"tampered" else wrel
         try:
             app_update("1.13.0", os.path.join(wt, "c"), r2,
-                       lambda u, p, b=blob: open(p, "wb").write(tsig(b) if u.endswith(".sig") else b), sigkey=tkey)
+                       lambda u, p, b=blob: open(p, "wb").write(wsig(u, b)), sigkey=tkey)
             ok_ = False
         except RuntimeError:
             ok_ = True
         arm(f"{label} is refused", ok_ and not os.path.exists(os.path.join(wt, "evil.txt")), label)
     for label, r4, f4 in (("an unsigned Windows app", wrel[:4] + (None,), lambda u, p: open(p, "wb").write(good)),
                           ("a Windows app whose signature is for other bytes", wrel,
-                           lambda u, p: open(p, "wb").write(tsig(b"other") if u.endswith(".sig") else good))):
+                           lambda u, p: open(p, "wb").write(wsig(u, b"other") if u.endswith("sig") else good))):
         try:
             app_update("1.13.0", os.path.join(wt, "d"), r4, f4, sigkey=tkey)
             ok_ = False
@@ -647,7 +736,7 @@ def _cli_update(dirs):
 
 
 def outdated(current, latest):
-    """True when `latest` is newer than `current`: the startup check (10-12: 61% of a day's failed writes came from
+    """True when `latest` is newer than `current`: the startup check (61% of a day's failed writes came from
     1401 versions whose bugs were already fixed, 1401 1.1.0 alone 59 of 170)."""
     return _vkey(latest) > _vkey(current)
 
