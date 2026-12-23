@@ -1,6 +1,6 @@
 **适用范围**　Intel x86_64 · macOS 27.2（26B123）· [Liberator Beta 12](https://github.com/nullmoth/liberator/releases/tag/v3.0.0-beta.12)。图形相关实测来自 RTX 3080、NVMTL 和 NVK 环境。
 
-下载 `Liberator-Beta12-System-Patches-26B123-r1.zip`，按症状选用其中的 **12 份独立源码补丁**。包内附中文说明、源码校验工具和系统设置专项工具。构建或集成后才能改变相应组件的行为。需要中文版安装应用的用户请下载 [Liberator ZH 0.12.0](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-zh.1)。
+下载 `Liberator-Beta12-System-Patches-26B123-r2.zip`，按症状选用其中的 **13 份独立源码补丁**。包内附中文说明、源码校验工具和系统设置专项工具。构建或集成后才能改变相应组件的行为。需要中文版安装应用的用户请下载 [Liberator ZH 0.12.0](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-zh.1)。
 
 ## 功能修复
 
@@ -13,6 +13,7 @@
 | 访达图片只有通用图标，空格键看不到原图 | `quicklook` 修正空分类的返回长度，保留访问检查结果。等效 EFI 补丁启动后实测 JPEG、PNG 缩略图和空格预览正常。本包源码通过 9 项原生测试，未随包提供 EFI。[#68](https://github.com/nullmoth/liberator/pull/68) |
 | 双击 ZIP 后没有解压文件 | `archive` 让归档实用工具的专用宿主正确注册并连接 AUHelperService。实机用中文文件名和应用包验证了解压、内容及应用签名。[#69](https://github.com/nullmoth/liberator/pull/69) |
 | 「关于本机 → 更多信息」弹出应用选择框 | `settings-links` 检查系统设置的 LaunchServices 注册，仅在识别到已知错误且明确指定刷新时更新该条记录。原生和转译环境均能打开「通用 → 关于本机」。[#83](https://github.com/nullmoth/liberator/pull/83) |
+| 系统设置侧栏和「通用」图标反复只剩底色 | `settings-metal` 让匹配的 RTX 3080 上的 `iconservicesagent` 使用 Metal，避免 CPU 渲染丢失前景。保留自定义规则和符号链接。单项实测在新会话中复查 32 个 2× 请求均有前景。[#92](https://github.com/nullmoth/liberator/pull/92) |
 | 系统设置二级页面的图标只剩底色 | `settings-icons` 检查 1×、2× 图标，可按需重新生成缺失前景的项目。实机修复 25 个异常图像版本，复查 136 项均正常。仅提供检查和定向刷新工具。[6f84f62](https://github.com/GeekAudio/liberator/commit/6f84f6204b21c413c52b79ceeffbcd7931124535) |
 
 ## 仍有已知限制的改进

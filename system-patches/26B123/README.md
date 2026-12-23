@@ -1,4 +1,4 @@
-# Liberator Beta 12 系统修复补丁 · 26B123 R1
+# Liberator Beta 12 系统修复补丁 · 26B123 R2
 
 目标为 Intel x86_64 上运行的 macOS 27.2（26B123）。[修复清单与实测边界](CHANGES.md)列出了适用症状、对应组件和原始 PR。下文命令从解压目录运行。
 
@@ -12,12 +12,21 @@
 | 预览图片或 PDF 时退出 | `preview` | A2X 缓存生成清单。实际使用仍需重新生成转译缓存 |
 | 访达缩略图和空格预览 | `quicklook` | Liberator 的 Sandbox 组件，涉及内核构建 |
 | 双击 ZIP 解压 | `archive` | 归档实用工具专用 A2X 宿主 |
+| 设置侧栏和「通用」图标只有底色 | `settings-metal` | Beta 12 图形安装脚本、2× 检查器与临时卷测试，见下文 |
 | 更多信息打开失败、设置图标缺失 | `settings-links`、`settings-icons` | 两项工具可直接从下方入口使用 |
 | 苹果菜单、控制中心 | `menubar` | 分别构建 MenuBarAgent 与 ControlCenter 专用宿主 |
 | 窗口拖拽 | `windowmanager` | WindowManager 专用宿主 |
 | Safari 共享图块错位、窗口采集 | `webkit-gpu`、`capture` | 两份独立的 NVMTL 插件补丁 |
 
 **一个输出目录只放一个组件。** 每份补丁均从同一干净基线生成。不同宿主修改的文件有重叠，不能把它们当成按编号连续安装的更新。不要用测试宿主替换通用宿主。包中没有系统安装器。
+
+## R2 新增的设置图标修复
+
+R1 的 12 份补丁原样保留。新增 [#92](https://github.com/nullmoth/liberator/pull/92) 对应的 `settings-metal`。Beta 12 的 NVMTL 规则强制 `iconservicesagent` 用 CPU 渲染，部分图标只剩底色。在 26B123、单张 RTX 3080（10de:2206）、匹配原版 NVMTL、NVK 和规则时，这份补丁允许它使用 Metal。单独更新规则不清空全局图标缓存。原包内容不变。
+
+用下方的 `prepare.py` 导出 `settings-metal` 后，可在导出目录运行 `python3 -m unittest tests.test_settings_icons tests.test_legacy_nvidia_27`。这份补丁自带 32 项 2× 检查。`settings-icons` 和它都新增了 `tests/native/settings_icons.m`，请分开导出。检查 1×、2× 及「隐私与安全性」时，直接使用本包 `tools/` 中覆盖 136 项的版本。
+
+本 ZIP 供源码审阅与构建。需要更新已安装的 Beta 12 或 R1，请使用[同版本预编译包](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-system.2)中的 Install.command，避免为图标问题重装整套驱动。
 
 ## 系统设置的两项工具
 
@@ -40,10 +49,10 @@ clang -fobjc-arc -framework Foundation -framework CoreGraphics tools/settings_ic
 
 ## 校验并导出一份源码
 
-要求 Python 3.9 或更高版本、Git 和包含指定基线的本地仓库。已有该提交可省去 clone。示例从本次发布标签及其父提交取得源码，再导出 Dock 的独立目录。
+要求 Python 3.9 或更高版本、Git 和包含指定基线的本地仓库。已有该提交可省去 clone。示例从本次发布标签及前两次提交取得源码，再导出 Dock 的独立目录。
 
 ```sh
-git clone --depth 2 --branch v0.12.0-system.1 https://github.com/GeekAudio/liberator.git liberator-src
+git clone --depth 3 --branch v0.12.0-system.2 https://github.com/GeekAudio/liberator.git liberator-src
 python3 prepare.py liberator-src
 python3 prepare.py liberator-src dock dock-src
 ```

@@ -60,6 +60,11 @@
       "sha256": "0b3fe9d4691597154fc4b5e67b14740b3308d45d67334284cef3c5e24e7d1dd0",
       "tree": "fec0d234b20de43ec0137cd43f91a163d6ef516c",
       "from": "5ae27c0bfa1fb712f68c9b76224769fd07c886f7"
+    },
+    "settings-metal": {
+      "sha256": "6b0def8f03d1fecdb789e4ce0a3f5499a6c8d947d0370e64ff390aeb82f71279",
+      "tree": "a19b2549c530f785fd5aaa1a353a9e788ef6408d",
+      "from": "f789871996f7be9a25a849b710415d45366b1298 / nullmoth/liberator#92"
     }
   }
 }

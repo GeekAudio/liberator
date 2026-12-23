@@ -1,0 +1,346 @@
+diff --git a/kit/driver/README.md b/kit/driver/README.md
+index 34b1334c5bf2843f60f88b9852379ed199167b74..702cea91d2131f1c24f4f22442300da420efc9e7 100644
+--- a/kit/driver/README.md
++++ b/kit/driver/README.md
+@@ -44,6 +44,25 @@ The auxiliary-collection loader runs under the kit's own names: job `com.nullmot
+ `/usr/libexec/auxkcload`); an install removes those two files when, and only when, their content is the kit's own.
+ `auxkcload-job.sh` holds the shared logic.
+ 
++## System Settings icons on the RTX 3080
++
++On build 26B123 the CPU fallback can draw a coloured tile without its symbol. The installer lets
++`iconservicesagent` use Metal on a single RTX 3080 (PCI 10de:2206) with the tested NVMTL and NVK
++binaries. It checks the original package first, then removes the stock exclusion from the installed
++copy of `nvmtl-allow.txt`. It preserves custom rules and linked files on this configuration.
++
++IconServices can still return an old tile after the new policy takes effect. In a new login session
++on a 2x display, run the following from the repository root as the logged-in user.
++
++    clang -fobjc-arc -framework Foundation -framework CoreGraphics tests/native/settings_icons.m -o settings_icons
++    ./settings_icons
++
++The test checks 24 pt and 32 pt images through the same IconServices requests as System Settings.
++A zero foreground count means the symbol is missing. A negative count indicates an invalid image
++or a failed lookup. For zero counts, `./settings_icons --refresh-blank` asks IconServices to render
++only those entries again. Recheck with `./settings_icons` and reopen System Settings. No cache
++removal is needed. Also check Safari, Maps and FaceTime in the Dock for transparent layered icons.
++
+ ## Local AI (opt-in)
+ 
+ `--local-ai` also stages Local AI: **[Hackintosh-cuda](https://github.com/GeekAudio/Hackintosh-cuda) by
+diff --git a/kit/driver/install-driver.sh b/kit/driver/install-driver.sh
+index d3b7af311e152309cabac7f68fa345cace360b33..0bbd79e591e282e6e28104c64afe9632126f397a 100755
+--- a/kit/driver/install-driver.sh
++++ b/kit/driver/install-driver.sh
+@@ -201,7 +201,8 @@ KITBUILD=$(sed -n 's/^BuildVersion:[[:space:]]*//p' "$PKG/BUILT-ON.txt" 2>/dev/n
+ 
+ TMPM=$(mktemp /tmp/gg-driver-man.XXXXXX) && LLIST=$(mktemp /tmp/gg-driver-leg.XXXXXX) && MANP=$(mktemp /tmp/gg-driver-mp.XXXXXX) \
+   || die "no temporary file"
+-LIST=""; trap 'rm -f "$TMPM" "$LLIST" "$MANP" ${LIST:+"$LIST"}' EXIT
++LIST=""; ICON_LIST=""
++trap 'rm -f "$TMPM" "$LLIST" "$MANP" ${LIST:+"$LIST"} ${ICON_LIST:+"$ICON_LIST"}' EXIT
+ WMAN=$MAN   # the manifest this run works from: MANIFEST, or MANIFEST with the Maxwell/Pascal collection in place of the standard one
+ walk() { local fn=$1 src=${2:-$WMAN} line kind rest a b path
+   while IFS= read -r line || [ -n "$line" ]; do
+@@ -274,8 +275,9 @@ echo "== 0. which kernel collection: standard, or the experimental Maxwell/Pasca
+ LOPT=0; [ -f "$LMARK" ] && LOPT=1
+ [ "${GG_LEGACY_NVIDIA:-}" = 1 ] && LOPT=1
+ case "$LEGREQ" in 1) LOPT=1;; 0) LOPT=0;; esac
+-# shellcheck disable=SC2046 # one device id per word
+-PICK=$(legacynv_pick "$LOPT" $(legacynv_ids))
++NV_IDS=$(legacynv_ids)
++# shellcheck disable=SC2086 # one device id per word
++PICK=$(legacynv_pick "$LOPT" $NV_IDS)
+ # Asked for, but the package has no collection (it is made from macOS 26 by Golden Gate; macOS 27 cannot link one):
+ # the standard collection, never a machine without a display driver.
+ if [ "$PICK" = legacy ] && { [ ! -f "$LMAN" ] || [ ! -d "$LFILES" ]; }; then
+@@ -343,6 +345,20 @@ else fwnote="no NVRM beside this package to compare with"; fi
+ echo "  firmware: ${FWDIR##*/} ($fwnote)"
+ echo "  ok: $nfile files, $nlink links$([ "$left" = 0 ] || echo "; $left files in the folder are never installed (NVIDIAShared.bundle, air-opt, hidden work folders, caches)")"
+ 
++# On 26B123 the CPU renderer leaves only the coloured tiles in System Settings. The old
++# exclusion protected layered app icons on other drivers. Only lift it for the verified
++# RTX 3080 stack (1AEF is its audio function), after the package has passed verification.
++NVMTL_ALLOW=/Library/GPUBundles/nvmtl-allow.txt
++ICON_MD=5c26c97a688b7b1f04dec067f1d06fe3
++if [ "$BUILD" = 26B123 ] && [ "$PICK" != legacy ] && [ "$(printf '%s\n' "$NV_IDS" | grep -vx 1AEF)" = 2206 ] \
++    && grep -Fxq "F 644 1de7e3b4f0205d2fc29dc76cf923d724 $NVMTL_ALLOW" "$WMAN" \
++    && grep -Fxq 'F 755 2495059cf4f9bae5139e0706b1ee7fab /Library/GPUBundles/NVMTLDriver.bundle/Contents/MacOS/NVMTLDriver' "$WMAN" \
++    && grep -Fxq 'F 755 908504968c9757d82340911ce5d63fda /Library/GPUBundles/nvmtl/libvulkan_nouveau.dylib' "$WMAN"; then
++  ICON_LIST=$(mktemp /tmp/gg-driver-icons.XXXXXX) || die "no temporary file"
++  sed '/^# the icon agent draws on the CPU:/d; /^-iconservicesagent$/d' "$FILES$NVMTL_ALLOW" > "$ICON_LIST" \
++    && [ "$(sum "$ICON_LIST")" = "$ICON_MD" ] || die "unexpected NVMTL rules after enabling Metal for iconservicesagent"
++fi
++
+ SYSMNT=${SYS:-/}
+ if mount | grep -F " on $SYSMNT (" | grep -q 'read-only'; then
+   if [ "$MODE" = "--apply" ]; then /sbin/mount -uw "$SYSMNT" 2>/dev/null; mount | grep -F " on $SYSMNT (" | grep -q 'read-only' && die "the system volume is read-only and could not be made writable"; say "system volume remounted writable"
+@@ -443,17 +459,29 @@ KCCLASH=$({ for k in "$FILES"/Library/Extensions/*.kext; do [ -d "$k" ] && print
+              printf '%s\n' "$KCOTHERS"; } | kc_clash_gate) \
+   || die "two extensions define the same class, and the kernel would refuse the collection at start: $KCCLASH"
+ echo "== 2. the driver's files"
+-want=0; have=0; made=0; nsys=0; ndata=0
++want=0; have=0; made=0; nsys=0; ndata=0; icon_change=0
+ # MEASURED on macOS 27.2: neither `cp -X` nor `ditto --noextattr --norsrc` drops com.apple.quarantine - the copy
+ # carries it (macOS applies it to the destination; only com.apple.provenance is left when it is removed). launchd
+ # refuses a job file that has it with error 155, and a kit unpacked from a downloaded archive has it on everything: a
+ # laptop reported every one of the kit's jobs refused that way, so the collection loader never ran and macOS 27 started
+ # with no driver at all. Removing the attribute is the only thing that works; do not "simplify" this back to cp -X.
+ unquarantine() { /usr/bin/xattr -d com.apple.quarantine "$1" 2>/dev/null; return 0; }
+-put() { local kind=$1 a=$2 md=$3 path=$4 d src; d=$(r "$4"); src=$(srcof "$4")
++put() { local kind=$1 a=$2 md=$3 path=$4 d src current; d=$(r "$4"); src=$(srcof "$4")
+   # the loader and its job are placed in step 2b (the kit's own names, re-signed with its entitlement), never by this loop:
+   # a copy placed here and then re-signed would no longer match its MANIFEST checksum
+   case "$path" in "$AUX_OLD_BIN_PATH"|"$AUX_OLD_JOB_PATH"|"$AUX_BIN_PATH"|"$AUX_JOB_PATH") return 0;; esac
++  if [ "$path" = "$NVMTL_ALLOW" ] && [ -n "$ICON_LIST" ]; then
++    if [ -L "$d" ]; then say "  kept NVMTL rules linked at $d"; return 0; fi
++    if [ -f "$d" ]; then
++      current=$(sum "$d") || die "could not read the NVMTL rules in $d"
++      if [ "$current" != "$md" ] && [ "$current" != "$ICON_MD" ]; then
++        say "  kept custom NVMTL rules in $d"
++        return 0
++      fi
++    fi
++    src=$ICON_LIST; md=$ICON_MD
++    say "  NVMTL: allow Metal for iconservicesagent on the RTX 3080"
++  fi
+   want=$((want+1))
+   [ -d "$d" ] && [ ! -L "$d" ] && die "$path is a folder on the macOS being set up; nothing was placed there"
+   case "$kind" in
+@@ -462,6 +490,7 @@ put() { local kind=$1 a=$2 md=$3 path=$4 d src; d=$(r "$4"); src=$(srcof "$4")
+     E) if [ -e "$d" ]; then have=$((have+1)); return 0; fi;;
+   esac
+   made=$((made+1)); case "$path" in /Library/*) ndata=$((ndata+1));; *) nsys=$((nsys+1));; esac
++  if [ "$src" = "$ICON_LIST" ]; then icon_change=1; fi
+   if [ "$path" = "$AUXKC" ] && [ -z "$SYS" ] && [ -f "$d" ]; then
+     bk=${TARGET_BOOTID:-$(booted_kcid)}
+     if [ -n "$bk" ] && [ "$(kc_bootid "$d")" = "$bk" ] && [ "$(kc_bootid "$src")" != "$bk" ]; then
+@@ -550,8 +579,8 @@ done
+ 
+ echo "== 3b. saved icon images"
+ # Icons drawn by an earlier driver stay in two caches and keep showing after an update (seen with Safari, Maps and
+-# FaceTime in the Dock). The system rebuilds both on demand, so they are removed whenever driver files were placed.
+-if [ "$MODE" = "--apply" ] && [ "$made" -gt 0 ]; then
++# FaceTime in the Dock). Changing just the icon agent's Metal policy needs no global cache removal.
++if [ "$MODE" = "--apply" ] && [ "$made" -gt "$icon_change" ]; then
+   rm -rf "$DATA/Library/Caches/com.apple.iconservices.store"
+   find "$DATA/private/var/folders" -maxdepth 4 -name com.apple.dock.iconcache -type f -delete 2>/dev/null
+   say "  removed the saved icon images (rebuilt at the next start)"
+diff --git a/tests/native/settings_icons.m b/tests/native/settings_icons.m
+new file mode 100644
+index 0000000000000000000000000000000000000000..84b3fec131c8a142e1c1bc1e58e09f2025a1d75a
+--- /dev/null
++++ b/tests/native/settings_icons.m
+@@ -0,0 +1,98 @@
++// Check the TableUI requests made by System Settings on 26B123 at 2x.
++// clang -fobjc-arc -framework Foundation -framework CoreGraphics settings_icons.m -o settings_icons
++#import <Foundation/Foundation.h>
++#import <CoreGraphics/CoreGraphics.h>
++#include <dlfcn.h>
++#include <sys/sysctl.h>
++
++@interface NSObject (SettingsIconServices)
++- (instancetype)initWithType:(NSString *)type;
++- (instancetype)initWithBundleIdentifier:(NSString *)identifier;
+++ (id)imageDescriptorNamed:(NSString *)name;
++- (void)setSize:(CGSize)size;
++- (void)getImageForImageDescriptor:(id)descriptor completion:(void (^)(id))reply;
++- (id)generateImageWithDescriptor:(id)descriptor;
++- (CGImageRef)CGImage;
++@end
++
++// These symbols have white strokes. Even the grey tiles without a symbol peak below 200.
++// Treat a missing image or a transparent tile as an error, never as a stale background.
++static int foreground(id image, size_t side) {
++    CGImageRef cg = [image respondsToSelector:@selector(CGImage)] ? [image CGImage] : NULL;
++    uint8_t rgba[64 * 64][4] = {0};
++    if (!cg || side > 64 || CGImageGetWidth(cg) != side || CGImageGetHeight(cg) != side) return -1;
++    CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
++    CGContextRef ctx = CGBitmapContextCreate(rgba, side, side, 8, side * 4, rgb,
++                                            kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
++    CGColorSpaceRelease(rgb);
++    if (!ctx) return -1;
++    CGContextDrawImage(ctx, CGRectMake(0, 0, side, side), cg);
++    CGContextRelease(ctx);
++    int white = 0;
++    size_t opaque = 0;
++    for (size_t i = 0; i < side * side; i++) {
++        if (rgba[i][3] > 190) opaque++;
++        if (rgba[i][0] > 215 && rgba[i][1] > 215 && rgba[i][2] > 215) white++;
++    }
++    return opaque > side * side / 2 ? white : -1;
++}
++
++static int check(NSString *name, NSString *table, int points, BOOL refresh) {
++    NSString *identifier = [@"com.apple." stringByAppendingString:name];
++    id icon = [name hasPrefix:@"graphic-icon."] ? [[NSClassFromString(@"ISIcon") alloc] initWithType:identifier]
++                                                : [[NSClassFromString(@"ISIcon") alloc] initWithBundleIdentifier:identifier];
++    id descriptor = [NSClassFromString(@"ISImageDescriptor") imageDescriptorNamed:table];
++    if (!descriptor || ![icon respondsToSelector:@selector(getImageForImageDescriptor:completion:)]) return -1;
++    [descriptor setSize:CGSizeMake(points, points)];
++    __block int count = -1;
++    __block BOOL done = NO;
++    [icon getImageForImageDescriptor:descriptor completion:^(id image) {
++        dispatch_async(dispatch_get_main_queue(), ^{
++            count = foreground(image, points * 2);
++            done = YES;
++        });
++    }];
++    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:10];
++    while (!done && deadline.timeIntervalSinceNow > 0)
++        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
++    if (refresh && count == 0 && [icon respondsToSelector:@selector(generateImageWithDescriptor:)]) {
++        printf("Requesting a fresh image for %s at %d pt\n", identifier.UTF8String, points);
++        count = foreground([icon generateImageWithDescriptor:descriptor], points * 2);
++    }
++    return count;
++}
++
++int main(int argc, char **argv) {
++    @autoreleasepool {
++        BOOL refresh = argc == 2 && !strcmp(argv[1], "--refresh-blank");
++        char build[32];
++        size_t length = sizeof(build);
++        if ((argc != 1 && !refresh) || sysctlbyname("kern.osversion", build, &length, NULL, 0) || strcmp(build, "26B123")) {
++            fprintf(stderr, "Usage on 26B123: settings_icons [--refresh-blank]\n");
++            return 2;
++        }
++        void *lib = dlopen("/System/Library/PrivateFrameworks/IconServices.framework/IconServices", RTLD_LAZY);
++        NSString *__unsafe_unretained *table = lib ? (NSString *__unsafe_unretained *)dlsym(lib, "kISImageDescriptorTableUIName") : NULL;
++        if (!table || !*table) return 2;
++        NSArray *sidebar = @[@"ControlCenter-Settings.extension", @"graphic-icon.gear", @"graphic-icon.wifi",
++            @"graphic-icon.bluetooth", @"graphic-icon.local-network", @"graphic-icon.vpn", @"graphic-icon.energy",
++            @"graphic-icon.accessibility", @"graphic-icon.search", @"graphic-icon.wallpaper", @"graphic-icon.dark-mode",
++            @"graphic-icon.display", @"graphic-icon.desktop", @"graphic-icon.notifications", @"graphic-icon.sound",
++            @"graphic-icon.focus", @"graphic-icon.screen-time", @"graphic-icon.privacy", @"graphic-icon.sensitive-media-check",
++            @"graphic-icon.background-security-improvements", @"graphic-icon.content-and-privacy-restrictions"];
++        NSArray *rows = @[@"SystemProfiler.AboutExtension", @"settings.Storage", @"LoginItems-Settings.extension",
++            @"Startup-Disk-Settings.extension", @"BluetoothSettings", @"settings.PrivacySecurity.extension",
++            @"graphic-icon.bluetooth", @"graphic-icon.input-monitoring", @"graphic-icon.microphone",
++            @"graphic-icon.privacy", @"graphic-icon.sensitive-media-check"];
++        int failed = 0;
++        for (NSArray *group in @[sidebar, rows]) {
++            int points = group == sidebar ? 24 : 32;
++            for (NSString *name in group) {
++                int count = check(name, *table, points, refresh);
++                printf("%d pt %s foreground=%d\n", points, name.UTF8String, count);
++                if (count <= 0) failed++;
++            }
++        }
++        return failed ? 1 : 0;
++    }
++}
+diff --git a/tests/test_settings_icons.py b/tests/test_settings_icons.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..d8bfb2e82747f1bb9a69f1cf31d355c13db970b5
+--- /dev/null
++++ b/tests/test_settings_icons.py
+@@ -0,0 +1,108 @@
++"""Exercise NVMTL policy selection and installation on temporary system and data volumes."""
++import os
++import plistlib
++import unittest
++
++from tests import test_legacy_nvidia_27 as base
++
++
++ALLOW = "Library/GPUBundles/nvmtl-allow.txt"
++METAL = b"# macOS 27: WindowServer must get the device, so it sits above the catch-all\nWindowServer\n*\n"
++STOCK = (b"# the icon agent draws on the CPU: through this driver its layered icons come out transparent\n"
++         b"-iconservicesagent\n" + METAL)
++DRIVERS = {
++    "Library/GPUBundles/NVMTLDriver.bundle/Contents/MacOS/NVMTLDriver": "2495059cf4f9bae5139e0706b1ee7fab",
++    "Library/GPUBundles/nvmtl/libvulkan_nouveau.dylib": "908504968c9757d82340911ce5d63fda",
++}
++
++
++class SettingsIcons(unittest.TestCase):
++    def setUp(self):
++        p = self.volume = base.Package()
++        p.setUp()
++        self.addCleanup(p.tearDown)
++        self.rules = p.data / ALLOW
++        self.source = p.pkg / "payload" / ALLOW
++        base.put(self.source, STOCK)
++        installer = p.pkg / "install-driver.sh"
++        script = installer.read_text()
++        # Use tiny stand-ins for the two binaries. Keep the shipped policy and its checksums intact.
++        with (p.pkg / "MANIFEST").open("a") as manifest:
++            manifest.write(f"F 644 {base.md5(self.source)} /{ALLOW}\n")
++            for path, pin in DRIVERS.items():
++                binary = p.pkg / "payload" / path
++                base.put(binary, path.encode())
++                script = script.replace(pin, base.md5(binary))
++                manifest.write(f"F 755 {base.md5(binary)} /{path}\n")
++        # The unprivileged fixture owns the files and has no signed kernel collection loader.
++        installer.write_text(script.replace('$a 0:0', f'$a {os.getuid()}:{os.getgid()}'))
++        (p.bin / "chown").write_text("#!/bin/bash\nexit 0\n")
++        (p.bin / "chown").chmod(0o755)
++        with (p.pkg / "auxkcload-job.sh").open("a") as aux:
++            aux.write("\naux_place() { return 0; }\n")
++
++    def install(self, mode="--apply", ids=("2206", "1AEF")):
++        rc, out = self.volume.run_drv(mode, ids=ids)
++        self.assertEqual(rc, 0, out)
++        return out
++
++    def test_update_keeps_original_and_caches_and_is_idempotent(self):
++        self.install(ids=("2D05",))
++        self.assertEqual(self.rules.read_bytes(), STOCK)
++        cache = self.volume.data / "Library/Caches/com.apple.iconservices.store/entry"
++        base.put(cache)
++        self.assertIn("allow Metal for iconservicesagent", self.install("--dry-run"))
++        self.assertEqual(self.rules.read_bytes(), STOCK)
++        self.assertIn(", 1 placed", self.install())
++        self.assertEqual(self.rules.read_bytes(), METAL)
++        self.assertEqual(self.source.read_bytes(), STOCK)
++        backups = list(self.volume.data.glob("Library/NullMoth/backups/driver-*/" + ALLOW))
++        self.assertEqual([b.read_bytes() for b in backups], [STOCK])
++        self.assertIn(", 0 placed", self.install())
++        self.assertTrue(cache.is_file())
++
++    def test_install_and_uninstall_preserve_the_preexisting_file(self):
++        base.put(self.rules, STOCK)
++        self.install(ids=("2206",))
++        self.assertEqual(self.rules.read_bytes(), METAL)
++        self.install("--uninstall")
++        self.assertEqual(self.rules.read_bytes(), STOCK)
++
++    def test_custom_rules_survive(self):
++        custom = b"-MyApp\n" + STOCK
++        base.put(self.rules, custom)
++        self.assertIn("kept custom NVMTL rules", self.install())
++        self.assertEqual(self.rules.read_bytes(), custom)
++
++    def test_linked_rules_are_not_replaced(self):
++        self.rules.parent.mkdir(parents=True)
++        self.rules.symlink_to(self.source)
++        self.assertIn("kept NVMTL rules linked", self.install())
++        self.assertTrue(self.rules.is_symlink())
++        self.assertEqual(self.source.read_bytes(), STOCK)
++
++    def test_unknown_hardware_build_or_renderer_keeps_the_package_policy(self):
++        for ids in ((), ("1B80",), ("2206", "2D05")):
++            self.assertNotIn("allow Metal for iconservicesagent", self.install("--dry-run", ids))
++        p = self.volume
++        manifest = p.pkg / "MANIFEST"
++        for path in DRIVERS:
++            binary = p.pkg / "payload" / path
++            original = manifest.read_text()
++            old = base.md5(binary)
++            binary.write_bytes(b"another version")
++            manifest.write_text(original.replace(old, base.md5(binary)))
++            self.assertNotIn("allow Metal for iconservicesagent", self.install("--dry-run"))
++            binary.write_bytes(path.encode())
++            manifest.write_text(original)
++        (p.pkg / "BUILT-ON.txt").write_text("BuildVersion: 26B124\n")
++        base.put(p.sys / "System/Library/CoreServices/SystemVersion.plist",
++                 plistlib.dumps({"ProductBuildVersion": "26B124"}))
++        self.assertNotIn("allow Metal for iconservicesagent", self.install("--dry-run"))
++
++    def test_tampered_source_is_rejected_before_filtering(self):
++        self.source.write_bytes(METAL)
++        rc, out = self.volume.run_drv("--dry-run", ids=("2206",))
++        self.assertNotEqual(rc, 0)
++        self.assertIn("changed /" + ALLOW, out)
++        self.assertFalse(self.rules.exists())
