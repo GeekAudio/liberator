@@ -61,6 +61,19 @@ class SettingsIcons(unittest.TestCase):
         self.assertIn(", 0 placed", self.install())
         self.assertTrue(cache.is_file())
 
+    def test_rtx_4070_with_or_without_its_audio_function(self):
+        base.put(self.rules, STOCK)
+        for ids in (("2786",), ("22BC", "2786")):
+            with self.subTest(ids=ids):
+                self.assertIn("allow Metal for iconservicesagent on the RTX 4070", self.install("--dry-run", ids))
+                self.assertEqual(self.rules.read_bytes(), STOCK)
+        self.install(ids=("2786", "22BC"))
+        self.assertEqual(self.rules.read_bytes(), METAL)
+        self.assertEqual(self.source.read_bytes(), STOCK)
+        self.assertIn(", 0 placed", self.install(ids=("2786",)))
+        self.install("--uninstall", ids=("2786", "22BC"))
+        self.assertEqual(self.rules.read_bytes(), STOCK)
+
     def test_install_and_uninstall_preserve_the_preexisting_file(self):
         base.put(self.rules, STOCK)
         self.install(ids=("2206",))
@@ -82,8 +95,16 @@ class SettingsIcons(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), STOCK)
 
     def test_unknown_hardware_build_or_renderer_keeps_the_package_policy(self):
-        for ids in ((), ("1B80",), ("2206", "2D05")):
-            self.assertNotIn("allow Metal for iconservicesagent", self.install("--dry-run", ids))
+        for ids in ((), ("1B80",), ("2206", "2D05"), ("2786", "2206"), ("2786", "2786"),
+                    ("2786", "1AEF"), ("22BC",), ("2783", "22BC"), ("2709", "22BB")):
+            with self.subTest(ids=ids):
+                self.assertNotIn("allow Metal for iconservicesagent", self.install("--dry-run", ids))
+
+        def check_both_cards():
+            for ids in (("2206", "1AEF"), ("2786", "22BC")):
+                with self.subTest(ids=ids):
+                    self.assertNotIn("allow Metal for iconservicesagent", self.install("--dry-run", ids))
+
         p = self.volume
         manifest = p.pkg / "MANIFEST"
         for path in DRIVERS:
@@ -92,13 +113,13 @@ class SettingsIcons(unittest.TestCase):
             old = base.md5(binary)
             binary.write_bytes(b"another version")
             manifest.write_text(original.replace(old, base.md5(binary)))
-            self.assertNotIn("allow Metal for iconservicesagent", self.install("--dry-run"))
+            check_both_cards()
             binary.write_bytes(path.encode())
             manifest.write_text(original)
         (p.pkg / "BUILT-ON.txt").write_text("BuildVersion: 26B124\n")
         base.put(p.sys / "System/Library/CoreServices/SystemVersion.plist",
                  plistlib.dumps({"ProductBuildVersion": "26B124"}))
-        self.assertNotIn("allow Metal for iconservicesagent", self.install("--dry-run"))
+        check_both_cards()
 
     def test_tampered_source_is_rejected_before_filtering(self):
         self.source.write_bytes(METAL)

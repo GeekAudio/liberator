@@ -346,11 +346,16 @@ echo "  firmware: ${FWDIR##*/} ($fwnote)"
 echo "  ok: $nfile files, $nlink links$([ "$left" = 0 ] || echo "; $left files in the folder are never installed (NVIDIAShared.bundle, air-opt, hidden work folders, caches)")"
 
 # On 26B123 the CPU renderer leaves only the coloured tiles in System Settings. The old
-# exclusion protected layered app icons on other drivers. Only lift it for the verified
-# RTX 3080 stack (1AEF is its audio function), after the package has passed verification.
+# exclusion protected layered app icons on other drivers. Match one NVIDIA GPU and
+# optionally its own audio function, in either PCI enumeration order.
+case "$(printf '%s\n' "$NV_IDS" | paste -sd, -)" in
+  2206|2206,1AEF|1AEF,2206) ICON_GPU="RTX 3080";;
+  2786|2786,22BC|22BC,2786) ICON_GPU="RTX 4070";;
+  *) ICON_GPU="";;
+esac
 NVMTL_ALLOW=/Library/GPUBundles/nvmtl-allow.txt
 ICON_MD=5c26c97a688b7b1f04dec067f1d06fe3
-if [ "$BUILD" = 26B123 ] && [ "$PICK" != legacy ] && [ "$(printf '%s\n' "$NV_IDS" | grep -vx 1AEF)" = 2206 ] \
+if [ "$BUILD" = 26B123 ] && [ "$PICK" != legacy ] && [ -n "$ICON_GPU" ] \
     && grep -Fxq "F 644 1de7e3b4f0205d2fc29dc76cf923d724 $NVMTL_ALLOW" "$WMAN" \
     && grep -Fxq 'F 755 2495059cf4f9bae5139e0706b1ee7fab /Library/GPUBundles/NVMTLDriver.bundle/Contents/MacOS/NVMTLDriver' "$WMAN" \
     && grep -Fxq 'F 755 908504968c9757d82340911ce5d63fda /Library/GPUBundles/nvmtl/libvulkan_nouveau.dylib' "$WMAN"; then
@@ -480,7 +485,7 @@ put() { local kind=$1 a=$2 md=$3 path=$4 d src current; d=$(r "$4"); src=$(srcof
       fi
     fi
     src=$ICON_LIST; md=$ICON_MD
-    say "  NVMTL: allow Metal for iconservicesagent on the RTX 3080"
+    say "  NVMTL: allow Metal for iconservicesagent on the $ICON_GPU"
   fi
   want=$((want+1))
   [ -d "$d" ] && [ ! -L "$d" ] && die "$path is a folder on the macOS being set up; nothing was placed there"
