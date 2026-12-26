@@ -24,7 +24,7 @@
 
 ## R3 构建与测试
 
-15 个入口都以 Beta 12 为基线。`finder-spotlight`、`archive`、`dock` 已合入栈布局修复，别重复叠加。通用宿主使用 `a2x-stack-cache`，导出后在源码目录运行 `python3 -m unittest tests.test_stack_layout_cache`。构建时给 `build-host.sh` 的首个参数传 `a2x-stack-cache`。独立测试构建不含本机系统宿主的权限配置。
+16 个入口都以 Beta 12 为基线。`finder-spotlight`、`archive`、`dock` 已合入栈布局修复，别重复叠加。通用宿主使用 `a2x-stack-cache`，导出后在源码目录运行 `python3 -m unittest tests.test_stack_layout_cache`。构建时给 `build-host.sh` 的首个参数传 `a2x-stack-cache`。独立测试构建不含本机系统宿主的权限配置。
 
 单独导出 `nvmtl-history` 后，在 `source/nvidia` 分别执行以下测试。实卡对照和限制见 [CHANGES.md](CHANGES.md)。
 
@@ -102,3 +102,17 @@ bash dock-src/tests/native/test_dock.sh "$PWD/dock-test/a2xhost-mac"
 保留 [Liberator 许可](licenses/Liberator-LICENSE)及[声明](licenses/Liberator-NOTICE.md)、[图形驱动许可](licenses/NVIDIA-LICENSE)及[声明](licenses/NVIDIA-NOTICE)、[转译器许可](licenses/Translator-LICENSE)。各文件继续适用其标明的许可。
 
 Required Notice: Copyright (c) 2026 NullMoth Systems (https://nullmothsystems.com)
+
+## sharingd 旧宿主定向更新（R3 重发新增）
+
+在 Intel 26B123 上发现一个独立的 `/usr/local/libexec/sharingd` 旧转译宿主导致 Swift 异步栈回收错误，持续退出 139 和 stderr 增长。上游 Beta 12 已包含栈修复；[PR #106](https://github.com/nullmoth/liberator/pull/106) 为独立回归验证，不重复更改生产实现。
+
+本机刷新定制宿主后，同一服务 PID 连续观察 5 分钟，launchd 启动次数未变，stderr 增量为 0。另验证 R3 通用模板重建的候选：旧宿主跨架构回归 exit 106、新候选 exit 0，9 个原生栈检查、故障变体与实际 guest 测试通过；同一测试工作树 2,736 项快速测试（43 跳过，零失败）。最终 R3 工具在工作区副本验证安装、重复安装、回退、未知或已修复宿主保留、符号链接和篡改拒绝。**实际服务使用的是本机定制修复，R3 工具生成的通用模板版本尚未在实际 sharingd 服务加载；未验证 AirDrop/Handoff 实际传输。**
+
+安装包中的 `Sharingd.command` 独立于 Install.command：
+
+- `./Sharingd.command --check`（默认）：只读检查当前账户 launchd 路径、26B123 和旧宿主哈希；缺失、其他版本、已修复或未知宿主不写入。
+- `./Sharingd.command --install`：仅在已知旧宿主完整 SHA-256 匹配、签名和文件身份检查成功时，在本机用包内通用宿主重建 x86_64 切片，保留旧 Info.plist、两份 ARM 切片和原有 x86 权限，不分发本机 Apple 二进制或权限文件。备份独立保存在 `/Library/NullMoth/GeekAudio-System-26B123-r3-sharingd`。
+- `./Sharingd.command --rollback`：仅回退本工具生成且未被修改的版本，原备份不被覆盖。常规 Uninstall.command 不管理这个独立工具。不会主动结束服务、重启系统或修改 EFI/安全设置。等待 launchd 自然加载后确认服务稳定；如果稳定的旧进程尚未退出，文件校验不等于进程已加载。
+
+源码包 `sharingd-swift-regression` 是独立测试补丁，导出后运行 `python3 -m unittest tests.test_swift_door_stack_pop`；如有独立候选宿主，设置 `A2X_TEST_HOST` 与可选的 `A2X_TEST_OLD_HOST` 可覆盖完整 guest。`tools/sharingd/` 保存定向工具对应源码，实际使用请用安装包，不要把测试宿主当作系统宿主。

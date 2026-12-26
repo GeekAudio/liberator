@@ -75,6 +75,11 @@
       "sha256": "0aec97e20e278c65a200c3cb47605c006647f717b82c4d11b13c3c472e10dddd",
       "tree": "acddf45730347077e5ff3d4944cfcbaaa16c5387",
       "from": "edee55e49692d4195fe5bafe2e9faeb749feee63"
+    },
+    "sharingd-swift-regression": {
+      "sha256": "77511dccfe3a558c96853435fac883e7b93bb4aaf8a00aa71e57e67321c92c82",
+      "tree": "09f945f7f953e08dbe84022bb5a447da9b48ae02",
+      "from": "d0f9587b316c37ef1ae9bb0f368678f89103d357"
     }
   }
 }

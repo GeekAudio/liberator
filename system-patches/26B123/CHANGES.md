@@ -1,6 +1,6 @@
 **适用范围**　Intel x86_64 · macOS 27.2（26B123）· [Liberator Beta 12](https://github.com/nullmoth/liberator/releases/tag/v3.0.0-beta.12)。图形相关实测来自 RTX 3080、NVMTL 和 NVK 环境。
 
-源码包 `Liberator-Beta12-System-Patches-26B123-r3.zip`，按症状选用其中的 **15 份独立源码补丁**。包内附中文说明、源码校验工具和系统设置专项工具。构建或集成后才能改变相应组件的行为。需要中文版安装应用的用户请下载 [Liberator ZH 0.12.0](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-zh.1)。
+源码包 `Liberator-Beta12-System-Patches-26B123-r3.zip`，按症状选用其中的 **16 份独立源码补丁**。包内附中文说明、源码校验工具和系统设置专项工具。构建或集成后才能改变相应组件的行为。需要中文版安装应用的用户请下载 [Liberator ZH 0.12.0](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-zh.1)。
 
 ## 功能修复
 
@@ -44,3 +44,17 @@
 - 基线为 `3c1fa1e`。每次从干净基线选择一份补丁，**不要依次应用全部文件**。多个专用宿主修改同一份转译层源码。
 - 发布前逐份验证了 SHA-256、应用后的 Git 源码树和反向还原。实机结果来自各组件单独验证或注明的等效实现，整套组合未做统一安装和重启验收。
 - 安装包、Apple 二进制、EFI、内核扩展成品和个人日志均未随附。校验值见 `SHA256SUMS.txt`。PR 链接供核对来源，版本以包内清单为准。
+
+## sharingd 旧宿主定向更新（R3 重发新增）
+
+在 Intel 26B123 上发现一个独立的 `/usr/local/libexec/sharingd` 旧转译宿主导致 Swift 异步栈回收错误，持续退出 139 和 stderr 增长。上游 Beta 12 已包含栈修复；[PR #106](https://github.com/nullmoth/liberator/pull/106) 为独立回归验证，不重复更改生产实现。
+
+本机刷新定制宿主后，同一服务 PID 连续观察 5 分钟，launchd 启动次数未变，stderr 增量为 0。另验证 R3 通用模板重建的候选：旧宿主跨架构回归 exit 106、新候选 exit 0，9 个原生栈检查、故障变体与实际 guest 测试通过；同一测试工作树 2,736 项快速测试（43 跳过，零失败）。最终 R3 工具在工作区副本验证安装、重复安装、回退、未知或已修复宿主保留、符号链接和篡改拒绝。**实际服务使用的是本机定制修复，R3 工具生成的通用模板版本尚未在实际 sharingd 服务加载；未验证 AirDrop/Handoff 实际传输。**
+
+安装包中的 `Sharingd.command` 独立于 Install.command：
+
+- `./Sharingd.command --check`（默认）：只读检查当前账户 launchd 路径、26B123 和旧宿主哈希；缺失、其他版本、已修复或未知宿主不写入。
+- `./Sharingd.command --install`：仅在已知旧宿主完整 SHA-256 匹配、签名和文件身份检查成功时，在本机用包内通用宿主重建 x86_64 切片，保留旧 Info.plist、两份 ARM 切片和原有 x86 权限，不分发本机 Apple 二进制或权限文件。备份独立保存在 `/Library/NullMoth/GeekAudio-System-26B123-r3-sharingd`。
+- `./Sharingd.command --rollback`：仅回退本工具生成且未被修改的版本，原备份不被覆盖。常规 Uninstall.command 不管理这个独立工具。不会主动结束服务、重启系统或修改 EFI/安全设置。等待 launchd 自然加载后确认服务稳定；如果稳定的旧进程尚未退出，文件校验不等于进程已加载。
+
+源码包 `sharingd-swift-regression` 是独立测试补丁，导出后运行 `python3 -m unittest tests.test_swift_door_stack_pop`；如有独立候选宿主，设置 `A2X_TEST_HOST` 与可选的 `A2X_TEST_OLD_HOST` 可覆盖完整 guest。`tools/sharingd/` 保存定向工具对应源码，实际使用请用安装包，不要把测试宿主当作系统宿主。
