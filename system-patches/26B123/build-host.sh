@@ -13,6 +13,7 @@ root=$(cd "$2" && pwd -P)
 out=$3
 export A2X_APP_PROFILE=
 case "$1" in
+    a2x-stack-cache) probe=tests/native/stack_layout_cache.c ;;
     finder-spotlight) probe=tests/native/run_spotlight.py ;;
     dock) probe=source/interp/dock_route.h ;;
     MenuBarAgent|ControlCenter) probe=tests/native/menu_class_name.c; export A2X_APP_PROFILE=$1 ;;

@@ -2,14 +2,14 @@
   "base": "3c1fa1ea494ca7741d9ece97d4ffa7e58b7acce8",
   "patches": {
     "finder-spotlight": {
-      "sha256": "6bc18dbda863b89aa85bffd3150b406b45b8e73f8b7454d85f90ba6d3aa4d7ee",
-      "tree": "77bf27f66ecb02cc167356996951407847ac7662",
-      "from": "9078bebcb720486a14a6f5280da85f80ed087b6c"
+      "sha256": "0568931371847d4f5857ce7fbe4623d04bfbbf240ef25e19ac82a2dd8784d800",
+      "tree": "e8d795eab9ad3d5531d6d17a0fbd1c05baaaba9e",
+      "from": "9078bebcb720486a14a6f5280da85f80ed087b6c + 1d47a9fd69d671cde93f19020f9fadc7a3a1f556"
     },
     "dock": {
-      "sha256": "99feae1d1b7b483b1d2ca0e3ce592ebfdc2e8fc80890fce487ae3ac7afcbdf70",
-      "tree": "a11ddfa07430a08f7e7001dcf40fb7ce34d02597",
-      "from": "e825a66283fafadb4137680e1dd911de00d6e046"
+      "sha256": "892ccc2ba6edb14d438f83f43e17ae71eb2486c63807583bdeed6789e27540c8",
+      "tree": "5d0bdcd42b1583c434666dbf85346e9ce7bcfcb4",
+      "from": "e825a66283fafadb4137680e1dd911de00d6e046 + 1d47a9fd69d671cde93f19020f9fadc7a3a1f556"
     },
     "menubar": {
       "sha256": "5bb2bd3d5173643f365571bc1a405a697d2885bbc30726111fbbe12854d94336",
@@ -27,9 +27,9 @@
       "from": "ebe6ae4b2f8fbefcf0e0dbc72f401dbc5bc9e8a9"
     },
     "archive": {
-      "sha256": "6dff3a757298916a2cc5b22ccd52e897761e9e0c2366b62d44796fce25bfa1a7",
-      "tree": "d8267fbbcb147cd17eb445910c52482490d84ef1",
-      "from": "e5f0e2450523efe4bb77e276979bc716d7fa9d0a"
+      "sha256": "06a07bbfddfac9831a4a3e88e29f4cf85ae84432b7af484364ccff6bae0062f5",
+      "tree": "dd870574db511e8342198e01ad42b139c5008c5e",
+      "from": "e5f0e2450523efe4bb77e276979bc716d7fa9d0a + 1d47a9fd69d671cde93f19020f9fadc7a3a1f556"
     },
     "preview": {
       "sha256": "918b596c74c22e961f5f0724798ef4cdd919879412250c6c508a8798c0b68f3b",
@@ -65,6 +65,16 @@
       "sha256": "6b0def8f03d1fecdb789e4ce0a3f5499a6c8d947d0370e64ff390aeb82f71279",
       "tree": "a19b2549c530f785fd5aaa1a353a9e788ef6408d",
       "from": "f789871996f7be9a25a849b710415d45366b1298 / nullmoth/liberator#92"
+    },
+    "a2x-stack-cache": {
+      "sha256": "2000cde7c4a2e2cf04b7863d6a27311c63f5306ee956f0948b7d679193463294",
+      "tree": "531c84b806f8b910d3c007cab927ee767ce2ee2a",
+      "from": "1d47a9fd69d671cde93f19020f9fadc7a3a1f556"
+    },
+    "nvmtl-history": {
+      "sha256": "0aec97e20e278c65a200c3cb47605c006647f717b82c4d11b13c3c472e10dddd",
+      "tree": "acddf45730347077e5ff3d4944cfcbaaa16c5387",
+      "from": "edee55e49692d4195fe5bafe2e9faeb749feee63"
     }
   }
 }

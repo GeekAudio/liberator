@@ -1,5 +1,5 @@
 diff --git a/source/interp/a64_priv.h b/source/interp/a64_priv.h
-index 10233cf6de80bce274d0a1346be597212f05dbb7..1e0ea87dd7754a0b27255c89f8c12d4c88181c5e 100644
+index 10233cf..1e0ea87 100644
 --- a/source/interp/a64_priv.h
 +++ b/source/interp/a64_priv.h
 @@ -43,7 +43,7 @@ uint64_t a64_extend(uint64_t v, unsigned option, unsigned sh);
@@ -48,7 +48,7 @@ index 10233cf6de80bce274d0a1346be597212f05dbb7..1e0ea87dd7754a0b27255c89f8c12d4c
      uint64_t v = 0; cpyn(&v, (const void *)(uintptr_t)a, n); return v;
  }
 diff --git a/source/interp/a64_rt.c b/source/interp/a64_rt.c
-index d6e97744c8453ad779d4037147b80c4d23979339..7cd36ebfd5e0bab71110600320d5901bf9763177 100644
+index d6e9774..7cd36eb 100644
 --- a/source/interp/a64_rt.c
 +++ b/source/interp/a64_rt.c
 @@ -256,11 +256,13 @@ extern unsigned a64_door_flags(const char *name);
@@ -107,7 +107,7 @@ index d6e97744c8453ad779d4037147b80c4d23979339..7cd36ebfd5e0bab71110600320d5901b
                  }
                  ncalls++;
 diff --git a/source/interp/a64slot.c b/source/interp/a64slot.c
-index 85a7847d88d06aee134f53632687f903ac54933a..0c93687e4ee421668010bfa2dae863a3851566a6 100644
+index 85a7847..0c93687 100644
 --- a/source/interp/a64slot.c
 +++ b/source/interp/a64slot.c
 @@ -574,6 +574,30 @@ static void wback(E *e, const struct a64_dec *d, int wb, int64_t off) {
@@ -206,7 +206,7 @@ index 85a7847d88d06aee134f53632687f903ac54933a..0c93687e4ee421668010bfa2dae863a3
      }
      default: break;
 diff --git a/source/interp/abi_structs_gen.c b/source/interp/abi_structs_gen.c
-index 737ee0fb38dba301c8d72f956cd481982077c52e..ea0c81a57b9074933f3ed492320ba2854652c9f2 100644
+index 737ee0f..ea0c81a 100644
 --- a/source/interp/abi_structs_gen.c
 +++ b/source/interp/abi_structs_gen.c
 @@ -3031,7 +3031,11 @@ void __arm2x86_abi_gen_SICreateNewIndex(void) {
@@ -234,7 +234,7 @@ index 737ee0fb38dba301c8d72f956cd481982077c52e..ea0c81a57b9074933f3ed492320ba285
      unsigned long a9 = *(unsigned long *)(__arm_sp + 8);
      A2X_RX(0) = (unsigned long)f(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9);
 diff --git a/source/interp/exc_front.c b/source/interp/exc_front.c
-index 33d33038a0e313d349b6516548885dfe9dc0de28..363f07cbc1402d42cbdea7fdd122aa482960ab46 100644
+index 33d3303..363f07c 100644
 --- a/source/interp/exc_front.c
 +++ b/source/interp/exc_front.c
 @@ -12,6 +12,7 @@
@@ -393,8 +393,102 @@ index 33d33038a0e313d349b6516548885dfe9dc0de28..363f07cbc1402d42cbdea7fdd122aa48
 +#undef msgh_request_port
 +#undef msgh_reply_port
  #include "exc_front_server.c"
+diff --git a/source/interp/host.c b/source/interp/host.c
+index dcddeb6..f42577d 100644
+--- a/source/interp/host.c
++++ b/source/interp/host.c
+@@ -150,18 +150,23 @@ __thread unsigned long a2x_native_lr;
+    tail on. plain = 1 means the caller's layout already is one 8-byte place per argument. */
+ /* 32 = the width of the hand-over's stack window (native_door.ll); chosen by us, one call met so far has 22 */
+ #define A2X_STK_ARGS 32
+-struct a2x_stk_layout { unsigned long lr; int plain, n; unsigned short offs[A2X_STK_ARGS]; unsigned char sizes[A2X_STK_ARGS]; unsigned tail; };
+-#define A2X_STK_SITES 1024
+-static struct a2x_stk_layout *a2x_stk_site[A2X_STK_SITES];
++struct a2x_stk_layout { int plain, n; unsigned short offs[A2X_STK_ARGS]; unsigned char sizes[A2X_STK_ARGS]; unsigned tail; };
++#define A2X_STK_BITS 13
++#define A2X_STK_SITES (1u << A2X_STK_BITS)
++struct a2x_stk_entry {
++    unsigned long lr;  /* 0 = unused, 1 = being filled, otherwise an aligned return address */
++    unsigned generation;
++    struct a2x_stk_layout layout;
++};
++static struct a2x_stk_entry a2x_stk_site[A2X_STK_SITES];
++extern unsigned a64_code_gen;
+ 
+ /* Reads the stores to the stack that precede the call at lr - 4 and works out how the caller laid its stack
+    arguments out. Walks back at most 128 instructions and stops at an earlier call, a return, a jump, or a change
+    of the stack pointer, since offsets before any of those mean something else. */
+-static struct a2x_stk_layout *a2x_stk_scan(unsigned long lr) {
+-    struct a2x_stk_layout *L = calloc(1, sizeof *L);
+-    if (!L) return 0;
+-    L->lr = lr; L->plain = 1;
+-    if (lr < 8 || (lr & 3) || lr - 4 < __arm_text_base || lr - __arm_text_base > __arm_text_size) return L;
++static struct a2x_stk_layout *a2x_stk_scan(unsigned long lr, struct a2x_stk_layout *L) {
++    memset(L, 0, sizeof *L);
++    L->plain = 1;
+     uint32_t call; memcpy(&call, a2x_code_view(lr - 4), 4);
+     if ((call & 0xfc000000u) != 0x94000000u && (call & 0xfffff000u) != 0xd63f0000u) return L;   /* not a call: leave as is */
+     struct { int off, size; } st[64]; int ns = 0;
+@@ -209,6 +214,27 @@ static struct a2x_stk_layout *a2x_stk_scan(unsigned long lr) {
+     return L;
+ }
+ 
++/* Both doors borrow immutable records. Never replace a published entry: other
++   threads and nested callbacks may still be reading it. Bound both storage and
++   probing. A busy or full cluster must not block re-entry or lose a packed ABI. */
++static const struct a2x_stk_layout *a2x_stk_lookup(unsigned long lr, struct a2x_stk_layout *scratch) {
++    if (lr < 8 || (lr & 3) || lr - 4 < __arm_text_base || lr - __arm_text_base > __arm_text_size) return 0;
++    unsigned gen = __atomic_load_n(&a64_code_gen, __ATOMIC_ACQUIRE);
++    unsigned h = (unsigned)(((lr >> 2) * 0x9E3779B97F4A7C15UL) >> (64 - A2X_STK_BITS));
++    for (unsigned i = 0; i < 8; i++) {
++        struct a2x_stk_entry *e = &a2x_stk_site[(h + i) & (A2X_STK_SITES - 1)];
++        unsigned long key = __atomic_load_n(&e->lr, __ATOMIC_ACQUIRE);
++        if (!key && __atomic_compare_exchange_n(&e->lr, &key, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++            e->generation = gen;
++            a2x_stk_scan(lr, &e->layout);
++            __atomic_store_n(&e->lr, lr, __ATOMIC_RELEASE);
++            return &e->layout;
++        }
++        if (key == lr && e->generation == gen) return &e->layout;
++    }
++    return a2x_stk_scan(lr, scratch);
++}
++
+ /* the callee's stack arguments: AAPCS64 puts the 9th argument onward on the arm stack, and SysV expects
+       them on ours, so the door copies a bounded window across. 16 words covers every signature we have met;
+       a function wanting more would read our frame, which is why the count is fixed and documented. */
+@@ -216,12 +242,8 @@ void __arm2x86_stack_args_n(unsigned long asp, unsigned long *out, int W) {
+     if (!asp) { memset(out, 0, (size_t)W * sizeof *out); return; }
+     unsigned long lr = a2x_native_lr;
+     if (lr) {
+-        unsigned h = (unsigned)((lr >> 2) * 0x9E3779B97F4A7C15UL >> 54) & (A2X_STK_SITES - 1);
+-        struct a2x_stk_layout *L = __atomic_load_n(&a2x_stk_site[h], __ATOMIC_ACQUIRE);
+-        if (!L || L->lr != lr) {
+-            L = a2x_stk_scan(lr);                      /* an earlier record for another call site in this slot is left to leak: it may be in use */
+-            if (L) __atomic_store_n(&a2x_stk_site[h], L, __ATOMIC_RELEASE);
+-        }
++        struct a2x_stk_layout scratch;
++        const struct a2x_stk_layout *L = a2x_stk_lookup(lr, &scratch);
+         if (L && !L->plain) {
+             int n = 0;
+             for (; n < L->n && n < W; n++) {
+@@ -241,12 +263,8 @@ void __arm2x86_stack_args(unsigned long asp, unsigned long *out) { __arm2x86_sta
+    0 (out untouched) when its layout already is one 8-byte place per argument or is not known. */
+ int a2x_stk_relay(unsigned long lr, unsigned long asp, unsigned long *out, int W) {
+     if (!asp || !lr) return 0;
+-    unsigned h = (unsigned)((lr >> 2) * 0x9E3779B97F4A7C15UL >> 54) & (A2X_STK_SITES - 1);
+-    struct a2x_stk_layout *L = __atomic_load_n(&a2x_stk_site[h], __ATOMIC_ACQUIRE);
+-    if (!L || L->lr != lr) {
+-        L = a2x_stk_scan(lr);
+-        if (L) __atomic_store_n(&a2x_stk_site[h], L, __ATOMIC_RELEASE);
+-    }
++    struct a2x_stk_layout scratch;
++    const struct a2x_stk_layout *L = a2x_stk_lookup(lr, &scratch);
+     if (!L || L->plain) return 0;
+     int n = 0;
+     for (; n < L->n && n < W; n++) {
 diff --git a/source/interp/host_doors.c b/source/interp/host_doors.c
-index 06de606d2f546bcd3b8957752b6a2b19fe9aa43b..fd3030575575378533d69281214704aeb2a9cd10 100644
+index 06de606..fd30305 100644
 --- a/source/interp/host_doors.c
 +++ b/source/interp/host_doors.c
 @@ -35,6 +35,12 @@ void __arm2x86_ensure_stack(void) {
@@ -411,7 +505,7 @@ index 06de606d2f546bcd3b8957752b6a2b19fe9aa43b..fd3030575575378533d69281214704ae
  
  /* the bridge's door into guest code: arguments are already in the register file, and x0/v0 come back there */
 diff --git a/source/interp/mkhost-mac3.sh b/source/interp/mkhost-mac3.sh
-index 34f89d8a022170e325283def4c6e31ff90256ed4..9f1d72abff6e63e770a8fd1a124915c38b5aa9fe 100755
+index 34f89d8..9f1d72a 100755
 --- a/source/interp/mkhost-mac3.sh
 +++ b/source/interp/mkhost-mac3.sh
 @@ -37,6 +37,7 @@ python3 "$D/mkcbslots.py" || { echo "mkhost: mkcbslots.py failed — REFUSING to
@@ -423,7 +517,7 @@ index 34f89d8a022170e325283def4c6e31ff90256ed4..9f1d72abff6e63e770a8fd1a124915c3
    "$D/native_door.o" "$D/eh_guard.o" || exit 3
  echo "host: $O"
 diff --git a/source/interp/mkhost.sh b/source/interp/mkhost.sh
-index 0423ddb8a4e41f0d0018fb0f35abf3df30992a50..5d6fce432a662cc976836e70247dd843acd8978c 100755
+index 0423ddb..5d6fce4 100755
 --- a/source/interp/mkhost.sh
 +++ b/source/interp/mkhost.sh
 @@ -38,6 +38,7 @@ python3 "$D/mkcbslots.py" || { echo "mkhost: mkcbslots.py failed — REFUSING to
@@ -435,7 +529,7 @@ index 0423ddb8a4e41f0d0018fb0f35abf3df30992a50..5d6fce432a662cc976836e70247dd843
    "$D/native_door.o" "$D/eh_guard.o" || exit 3
  echo "host: $O"
 diff --git a/source/interp/mkrftable.py b/source/interp/mkrftable.py
-index 8511cd3453737f63dafa91e4e6c972696153952f..4268b6c801961a1ad5b13a7e2f6c14aa99477471 100644
+index 8511cd3..4268b6c 100644
 --- a/source/interp/mkrftable.py
 +++ b/source/interp/mkrftable.py
 @@ -59,16 +59,25 @@ for n in [k for k in range(29) if k != 18]:
@@ -470,7 +564,7 @@ index 8511cd3453737f63dafa91e4e6c972696153952f..4268b6c801961a1ad5b13a7e2f6c14aa
  if len(pairs) < 100:
      sys.exit(f'mkrftable: only {len(pairs)} entries found in xlat2.py — the table shape must have changed, '
 diff --git a/source/interp/mksigtable.py b/source/interp/mksigtable.py
-index 0b76d9d0026c77ff31ede20eb5f83fc892fb7ce1..f1f8cb6f281868eac52ba6e74bdfcbe1b09c85a8 100644
+index 0b76d9d..f1f8cb6 100644
 --- a/source/interp/mksigtable.py
 +++ b/source/interp/mksigtable.py
 @@ -148,6 +148,45 @@ abi_module = importlib.util.module_from_spec(abi_spec)
@@ -567,7 +661,7 @@ index 0b76d9d0026c77ff31ede20eb5f83fc892fb7ce1..f1f8cb6f281868eac52ba6e74bdfcbe1
  out += [
      '',
 diff --git a/source/interp/narrow8_extra.h b/source/interp/narrow8_extra.h
-index b6e5e2b2c92b2e7a8d7fc832a0adc77d81c330ab..19ea24eeabfb9fecce712566f7dbcdfcccef0765 100644
+index b6e5e2b..19ea24e 100644
 --- a/source/interp/narrow8_extra.h
 +++ b/source/interp/narrow8_extra.h
 @@ -1,8 +1,12 @@
@@ -586,7 +680,7 @@ index b6e5e2b2c92b2e7a8d7fc832a0adc77d81c330ab..19ea24eeabfb9fecce712566f7dbcdfc
         Found by the imported-and-native census (tools/retwidth/census_native.py): mds family imports, N8, was unlisted. */
      /* mds does `mov w8, w0; sub x21, x8, #1` on the result and sends it to its client as the reply status; both
 diff --git a/source/interp/objc_bridge.c b/source/interp/objc_bridge.c
-index 9bfc429223f2c9fd33cd58d1c80a1c3ef34f14da..e2f23a82ebe05ccef6f505962b6c31a38c5d6f4c 100644
+index 9bfc429..e2f23a8 100644
 --- a/source/interp/objc_bridge.c
 +++ b/source/interp/objc_bridge.c
 @@ -15,12 +15,14 @@
@@ -1135,7 +1229,7 @@ index 9bfc429223f2c9fd33cd58d1c80a1c3ef34f14da..e2f23a82ebe05ccef6f505962b6c31a3
 +    A2X_RX(0)=((fn)a2x_need("mach_msg_dispatch_chain_init"))(chain);A2X_RX(1)=0;
 +}
 diff --git a/source/interp/rf_host_extra.txt b/source/interp/rf_host_extra.txt
-index 191f5f26cfbf6662f68f5912aeb9ac73b9b208c0..47d1d6b43a9897d9751e3f741febd3c6cba90004 100644
+index 191f5f2..47d1d6b 100644
 --- a/source/interp/rf_host_extra.txt
 +++ b/source/interp/rf_host_extra.txt
 @@ -123,6 +123,9 @@ _CFGregorianDateGetAbsoluteTime	__arm2x86_abi_cf_CFGregorianDateGetAbsoluteTime
@@ -1168,7 +1262,7 @@ index 191f5f26cfbf6662f68f5912aeb9ac73b9b208c0..47d1d6b43a9897d9751e3f741febd3c6
 +__CFRuntimeRegisterClass	__arm2x86_abi_CFRuntimeRegisterClass
 +_mach_msg_dispatch_chain_init	__arm2x86_abi_mach_msg_dispatch_chain_init
 diff --git a/source/interp/rf_table.h b/source/interp/rf_table.h
-index 560d9e1bbcd89a5327b629f31b82ac1cb4e0dbcc..42bde55e3fe9e84f0950f33e8c73fdac90c45009 100644
+index 560d9e1..42bde55 100644
 --- a/source/interp/rf_table.h
 +++ b/source/interp/rf_table.h
 @@ -34,10 +34,13 @@ extern void __arm2x86_abi_gen_CATransform3DTranslate(void);
@@ -1335,7 +1429,7 @@ index 560d9e1bbcd89a5327b629f31b82ac1cb4e0dbcc..42bde55e3fe9e84f0950f33e8c73fdac
 +#define A64_RF_TABLE_N 711
  
 diff --git a/source/interp/sig_door.c b/source/interp/sig_door.c
-index 4b5d0f9b385d0c0600187c10cc81d9e910f2a18f..59f27d0a6a153e75ecbf820510bcf5d446307caa 100644
+index 4b5d0f9..59f27d0 100644
 --- a/source/interp/sig_door.c
 +++ b/source/interp/sig_door.c
 @@ -45,7 +45,10 @@ extern FILE *a2x_errf(void);
@@ -1361,7 +1455,7 @@ index 4b5d0f9b385d0c0600187c10cc81d9e910f2a18f..59f27d0a6a153e75ecbf820510bcf5d4
              ni++;
          } else if (k == 'f') {
 diff --git a/source/interp/sig_table.h b/source/interp/sig_table.h
-index 944f33b08894791998b66efa4946c7e5a38e270b..d58de3a931fa050e7e083b209eec5da1f5c4a3b9 100644
+index 944f33b..d58de3a 100644
 --- a/source/interp/sig_table.h
 +++ b/source/interp/sig_table.h
 @@ -19,6 +19,7 @@ struct a64_sig {
@@ -2601,7 +2695,7 @@ index 944f33b08894791998b66efa4946c7e5a38e270b..d58de3a931fa050e7e083b209eec5da1
  // THE CALLS WE CANNOT TYPE, BY NAME. sigdb refused a parameter or the return (struct by value, long
 diff --git a/source/interp/swift_objc_metadata.c b/source/interp/swift_objc_metadata.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..770e2e8cce6865807821ccb24313d260e5e748eb
+index 0000000..770e2e8
 --- /dev/null
 +++ b/source/interp/swift_objc_metadata.c
 @@ -0,0 +1,171 @@
@@ -2777,7 +2871,7 @@ index 0000000000000000000000000000000000000000..770e2e8cce6865807821ccb24313d260
 +}
 +void *a2x_arm_metadata_tree(void *metadata) { return adapt_tree(metadata, 0); }
 diff --git a/source/translator/ops/abigen/abi_gen.py b/source/translator/ops/abigen/abi_gen.py
-index a5ec6ad02a0a6f7fe4fe7ce47fd842f10b2d08d4..515b3343f70e461bfa50d8fe85fb93f5420df2c1 100644
+index a5ec6ad..515b334 100644
 --- a/source/translator/ops/abigen/abi_gen.py
 +++ b/source/translator/ops/abigen/abi_gen.py
 @@ -105,6 +105,8 @@ def emit(sym, e, out):
@@ -2802,7 +2896,7 @@ index a5ec6ad02a0a6f7fe4fe7ce47fd842f10b2d08d4..515b3343f70e461bfa50d8fe85fb93f5
      rt = rkind if rkind else SCALAR_C_RET.get(e.get('cret'), SCALAR_RET[ret])
      out.append('void __arm2x86_abi_gen_%s(void) {' % sym)
 diff --git a/tests/narrow8_planted.c b/tests/narrow8_planted.c
-index 2738fd5af24202ce74755ce451aa81611a537701..5be8c6f26f9fef4681fe45ba9788ebd2c792e750 100644
+index 2738fd5..5be8c6f 100644
 --- a/tests/narrow8_planted.c
 +++ b/tests/narrow8_planted.c
 @@ -9,6 +9,7 @@
@@ -2826,7 +2920,7 @@ index 2738fd5af24202ce74755ce451aa81611a537701..5be8c6f26f9fef4681fe45ba9788ebd2
      expect("listed hand row, CheckAccessAndScopes", "_SIPersistentIDStoreCheckAccessAndScopesForOIDs", planted_char, 0x01);
 diff --git a/tests/native/block-boundary.c b/tests/native/block-boundary.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..53cc3dfd1b9cd7835acf7742e2266889f56b055c
+index 0000000..53cc3df
 --- /dev/null
 +++ b/tests/native/block-boundary.c
 @@ -0,0 +1,52 @@
@@ -2884,7 +2978,7 @@ index 0000000000000000000000000000000000000000..53cc3dfd1b9cd7835acf7742e2266889
 +#endif
 diff --git a/tests/native/cf-bag-heap.c b/tests/native/cf-bag-heap.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..441923c9a9f1a7492f33b5bd3fbae90dd74e2a48
+index 0000000..441923c
 --- /dev/null
 +++ b/tests/native/cf-bag-heap.c
 @@ -0,0 +1,94 @@
@@ -2984,7 +3078,7 @@ index 0000000000000000000000000000000000000000..441923c9a9f1a7492f33b5bd3fbae90d
 +}
 diff --git a/tests/native/cf-callback-records.c b/tests/native/cf-callback-records.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..9a59941cb986865b4b1bcf2f06edbbc52004ac38
+index 0000000..9a59941
 --- /dev/null
 +++ b/tests/native/cf-callback-records.c
 @@ -0,0 +1,156 @@
@@ -3146,7 +3240,7 @@ index 0000000000000000000000000000000000000000..9a59941cb986865b4b1bcf2f06edbbc5
 +}
 diff --git a/tests/native/cf-runtime-class.c b/tests/native/cf-runtime-class.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..f860517b7151d0f242dc289f256c08cc7b87610b
+index 0000000..f860517
 --- /dev/null
 +++ b/tests/native/cf-runtime-class.c
 @@ -0,0 +1,81 @@
@@ -3233,7 +3327,7 @@ index 0000000000000000000000000000000000000000..f860517b7151d0f242dc289f256c08cc
 +}
 diff --git a/tests/native/compare_spotlight_queries.py b/tests/native/compare_spotlight_queries.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..3321de898327aa1bd09c3159fda89121e75e3a1a
+index 0000000..3321de8
 --- /dev/null
 +++ b/tests/native/compare_spotlight_queries.py
 @@ -0,0 +1,127 @@
@@ -3366,7 +3460,7 @@ index 0000000000000000000000000000000000000000..3321de898327aa1bd09c3159fda89121
 +    compare(args.host.resolve(strict=True), path)
 diff --git a/tests/native/exception_front_lifetime.c b/tests/native/exception_front_lifetime.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..fdc82536a5cc68986b31ed864d95ab3165884b1c
+index 0000000..fdc8253
 --- /dev/null
 +++ b/tests/native/exception_front_lifetime.c
 @@ -0,0 +1,57 @@
@@ -3429,7 +3523,7 @@ index 0000000000000000000000000000000000000000..fdc82536a5cc68986b31ed864d95ab31
 +}
 diff --git a/tests/native/general-mapping-blocks.c b/tests/native/general-mapping-blocks.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..6cfa621e202151f1fc7863a5c8cb3bcf29112787
+index 0000000..6cfa621
 --- /dev/null
 +++ b/tests/native/general-mapping-blocks.c
 @@ -0,0 +1,70 @@
@@ -3505,7 +3599,7 @@ index 0000000000000000000000000000000000000000..6cfa621e202151f1fc7863a5c8cb3bcf
 +#endif
 diff --git a/tests/native/literal-boundary.c b/tests/native/literal-boundary.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..5367de069751fd10846f2dab12cad8b80418e4ef
+index 0000000..5367de0
 --- /dev/null
 +++ b/tests/native/literal-boundary.c
 @@ -0,0 +1,40 @@
@@ -3551,7 +3645,7 @@ index 0000000000000000000000000000000000000000..5367de069751fd10846f2dab12cad8b8
 +}
 diff --git a/tests/native/literal-pages.c b/tests/native/literal-pages.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..e76862d28bf55ceef97f0b80f0aed079379ead5c
+index 0000000..e76862d
 --- /dev/null
 +++ b/tests/native/literal-pages.c
 @@ -0,0 +1,48 @@
@@ -3605,7 +3699,7 @@ index 0000000000000000000000000000000000000000..e76862d28bf55ceef97f0b80f0aed079
 +}
 diff --git a/tests/native/md-deallocator-blocks.c b/tests/native/md-deallocator-blocks.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..04cfd634684a17f2ec3d6012df6af6f3fffeb240
+index 0000000..04cfd63
 --- /dev/null
 +++ b/tests/native/md-deallocator-blocks.c
 @@ -0,0 +1,59 @@
@@ -3670,7 +3764,7 @@ index 0000000000000000000000000000000000000000..04cfd634684a17f2ec3d6012df6af6f3
 +#endif
 diff --git a/tests/native/mds-block-boundary.c b/tests/native/mds-block-boundary.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..519d45fb43f956b4534b28525a079327df4aa50b
+index 0000000..519d45f
 --- /dev/null
 +++ b/tests/native/mds-block-boundary.c
 @@ -0,0 +1,59 @@
@@ -3735,7 +3829,7 @@ index 0000000000000000000000000000000000000000..519d45fb43f956b4534b28525a079327
 +#endif
 diff --git a/tests/native/mds-private-blocks.c b/tests/native/mds-private-blocks.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..a87908db4d277393333a2aaf85c98a5b34ccb7eb
+index 0000000..a87908d
 --- /dev/null
 +++ b/tests/native/mds-private-blocks.c
 @@ -0,0 +1,102 @@
@@ -3843,7 +3937,7 @@ index 0000000000000000000000000000000000000000..a87908db4d277393333a2aaf85c98a5b
 +#endif
 diff --git a/tests/native/mdstore-array-block.c b/tests/native/mdstore-array-block.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..248d07ba86c7dab8e9d2642b0ae61dea47348848
+index 0000000..248d07b
 --- /dev/null
 +++ b/tests/native/mdstore-array-block.c
 @@ -0,0 +1,41 @@
@@ -3890,7 +3984,7 @@ index 0000000000000000000000000000000000000000..248d07ba86c7dab8e9d2642b0ae61dea
 +#endif
 diff --git a/tests/native/mdstore-deallocator.c b/tests/native/mdstore-deallocator.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..da946c5a0dba78f4b4f32cddef916e756d8fb1f9
+index 0000000..da946c5
 --- /dev/null
 +++ b/tests/native/mdstore-deallocator.c
 @@ -0,0 +1,51 @@
@@ -3947,7 +4041,7 @@ index 0000000000000000000000000000000000000000..da946c5a0dba78f4b4f32cddef916e75
 +#endif
 diff --git a/tests/native/mig-dispatch.c b/tests/native/mig-dispatch.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..e3c3b99014b2c5ee43d923fd006c4386ab4ea810
+index 0000000..e3c3b99
 --- /dev/null
 +++ b/tests/native/mig-dispatch.c
 @@ -0,0 +1,133 @@
@@ -4086,7 +4180,7 @@ index 0000000000000000000000000000000000000000..e3c3b99014b2c5ee43d923fd006c4386
 +#endif
 diff --git a/tests/native/node-query-context.c b/tests/native/node-query-context.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..f328490c51eccdb784feaccb9a7801062ae21901
+index 0000000..f328490
 --- /dev/null
 +++ b/tests/native/node-query-context.c
 @@ -0,0 +1,33 @@
@@ -4125,7 +4219,7 @@ index 0000000000000000000000000000000000000000..f328490c51eccdb784feaccb9a780106
 +#endif
 diff --git a/tests/native/objc_destructor_lifetime.mm b/tests/native/objc_destructor_lifetime.mm
 new file mode 100644
-index 0000000000000000000000000000000000000000..1690f61caa1da5017fccc25cd587b01cff10bf79
+index 0000000..1690f61
 --- /dev/null
 +++ b/tests/native/objc_destructor_lifetime.mm
 @@ -0,0 +1,60 @@
@@ -4191,7 +4285,7 @@ index 0000000000000000000000000000000000000000..1690f61caa1da5017fccc25cd587b01c
 +}
 diff --git a/tests/native/run_spotlight.py b/tests/native/run_spotlight.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..a23742c9d1222954dea574d1e6f98beac4b8f410
+index 0000000..a23742c
 --- /dev/null
 +++ b/tests/native/run_spotlight.py
 @@ -0,0 +1,101 @@
@@ -4298,7 +4392,7 @@ index 0000000000000000000000000000000000000000..a23742c9d1222954dea574d1e6f98bea
 +        print(f'{total} checks passed')
 diff --git a/tests/native/spotlight_bulk.c b/tests/native/spotlight_bulk.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..7bec079df426298ea1743afad0247dc10d5290c4
+index 0000000..7bec079
 --- /dev/null
 +++ b/tests/native/spotlight_bulk.c
 @@ -0,0 +1,71 @@
@@ -4375,7 +4469,7 @@ index 0000000000000000000000000000000000000000..7bec079df426298ea1743afad0247dc1
 +#endif
 diff --git a/tests/native/spotlight_file_callbacks.c b/tests/native/spotlight_file_callbacks.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..015be51975adc14241d792821a51ca8a41fddf8e
+index 0000000..015be51
 --- /dev/null
 +++ b/tests/native/spotlight_file_callbacks.c
 @@ -0,0 +1,237 @@
@@ -4618,7 +4712,7 @@ index 0000000000000000000000000000000000000000..015be51975adc14241d792821a51ca8a
 +#endif
 diff --git a/tests/native/spotlight_path_filter.c b/tests/native/spotlight_path_filter.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..2e670542b9fef9d0f8a42f81fc979c5bda57ca95
+index 0000000..2e67054
 --- /dev/null
 +++ b/tests/native/spotlight_path_filter.c
 @@ -0,0 +1,94 @@
@@ -4718,7 +4812,7 @@ index 0000000000000000000000000000000000000000..2e670542b9fef9d0f8a42f81fc979c5b
 +#endif
 diff --git a/tests/native/spotlight_query_client.c b/tests/native/spotlight_query_client.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..b7ec10d7ed2df61a14b2bfca069c1b01e9eeff14
+index 0000000..b7ec10d
 --- /dev/null
 +++ b/tests/native/spotlight_query_client.c
 @@ -0,0 +1,63 @@
@@ -4787,7 +4881,7 @@ index 0000000000000000000000000000000000000000..b7ec10d7ed2df61a14b2bfca069c1b01
 +}
 diff --git a/tests/native/spotlight_retained_blocks.c b/tests/native/spotlight_retained_blocks.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..6fcdc3bd601af0dda50939b599a874294c51e4b7
+index 0000000..6fcdc3b
 --- /dev/null
 +++ b/tests/native/spotlight_retained_blocks.c
 @@ -0,0 +1,107 @@
@@ -4900,7 +4994,7 @@ index 0000000000000000000000000000000000000000..6fcdc3bd601af0dda50939b599a87429
 +#endif
 diff --git a/tests/native/spotlight_worker.h b/tests/native/spotlight_worker.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..70dae312f4c091f677f79d8b13692cd2dc975b47
+index 0000000..70dae31
 --- /dev/null
 +++ b/tests/native/spotlight_worker.h
 @@ -0,0 +1,48 @@
@@ -4952,9 +5046,114 @@ index 0000000000000000000000000000000000000000..70dae312f4c091f677f79d8b13692cd2
 +    assert(!mach_port_deallocate(self, token));
 +    return count_tokens(kind);
 +}
+diff --git a/tests/native/stack_layout_cache.c b/tests/native/stack_layout_cache.c
+new file mode 100644
+index 0000000..94ad661
+--- /dev/null
++++ b/tests/native/stack_layout_cache.c
+@@ -0,0 +1,99 @@
++// Test the actual host.c stack decoder and both entry points, isolated from loader dependencies.
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <pthread.h>
++#include <assert.h>
++#include <malloc/malloc.h>
++typedef unsigned long word;
++static uint32_t code[1<<20];
++static word sites[16], __arm_text_base, __arm_text_size, allocs, bytes, released;
++static __thread word a2x_native_lr;
++unsigned a64_code_gen;
++#define A2X_GUEST_BASE 0x100000000UL
++#define A2X_GUEST_LEN 0x260000000UL
++static const void *a2x_code_view(word a) {return (const void *)a;}
++static void *track(void *p) {
++    assert(p);
++    __atomic_add_fetch(&bytes, malloc_size(p), __ATOMIC_RELAXED);
++    __atomic_add_fetch(&allocs, 1, __ATOMIC_RELAXED);
++    return p;
++}
++#define malloc(n) track(malloc(n))
++#define calloc(n,s) track(calloc(n,s))
++#define free(p) do {__atomic_add_fetch(&released, 1, __ATOMIC_RELAXED); free(p);} while(0)
++#include "section.inc"
++#undef malloc
++#undef calloc
++#undef free
++
++static void test(word lr, int packed) {
++    word src[65], out[65];
++    for(int i=0;i<65;i++) src[i]=0x12345678abcdef01UL+i;
++    a2x_native_lr=lr;
++    for(int swift=0;swift<2;swift++) {
++        int width=swift?64:16;
++        memset(out,0xaa,sizeof out);
++        if(swift) assert(a2x_stk_relay(lr,(word)src,out,width)==packed);
++        else __arm2x86_stack_args((word)src,out);
++        assert(out[width]==0xaaaaaaaaaaaaaaaaUL);
++        if(!packed) {
++            for(int i=0;i<width;i++) assert(out[i]==(swift?0xaaaaaaaaaaaaaaaaUL:src[i]));
++        } else {
++            assert(out[0]==0xabcdef01 && out[1]==0x12345678);
++            for(int i=2;i<width;i++) assert(out[i]==src[i-1]);
++        }
++    }
++}
++static void *worker(void *arg) {
++    for(unsigned i=0;i<25000;i++) {
++        unsigned idx=(i+(word)arg)%16;
++        test(sites[idx],idx%2);
++    }
++    return 0;
++}
++int main(void) {
++    __arm_text_base=(word)code;
++    __arm_text_size=sizeof code;
++    int count=0;
++    // Force wrap-around: these addresses all hash to the last slot.
++    for(int i=4;i<(1<<20) && count<16;i++) {
++        word lr=(word)&code[i];
++        if((((lr>>2)*0x9E3779B97F4A7C15UL)>>(64-A2X_STK_BITS))!=A2X_STK_SITES-1) continue;
++        code[i-4]=0xd65f03c0; // ret
++        code[i-3]=(count%2)?0xb90003e0:0xd503201f; // str w0,[sp] or nop
++        code[i-2]=(count%2)?0xb90007e1:0xd503201f; // str w1,[sp,#4] or nop
++        code[i-1]=0x94000000; // bl
++        sites[count++]=lr;
++    }
++    assert(count==16);
++    for(unsigned i=0;i<100000;i++) test(sites[i%16],i%2);
++    printf("100000 C + 100000 Swift: allocations=%lu frees=%lu allocated_bytes=%lu\n",allocs,released,bytes);
++    assert(!allocs && !released);
++    test(0,0); test(0xdead5a2cbeefUL,0); test(sites[1]+2,0); test((word)code-4,0);
++    word out[16]; memset(out,0x55,sizeof out);
++    assert(!a2x_stk_relay(sites[1],0,out,16) && out[0]==0x5555555555555555UL);
++    __arm2x86_stack_args(0,out);
++    for(int i=0;i<16;i++) assert(out[i]==0);
++    assert(sizeof a2x_stk_site <= 1024*1024);
++    struct a2x_stk_layout scratch;
++    const struct a2x_stk_layout *old=a2x_stk_lookup(sites[1],&scratch);
++    assert(old!=&scratch && !old->plain);
++    assert(a2x_stk_lookup(sites[15],&scratch)==&scratch);
++    ((uint32_t*)sites[1])[-2]=((uint32_t*)sites[1])[-3]=0xd503201f;
++    ++a64_code_gen;
++    test(sites[1],0);
++    assert(!old->plain && old->n==2);
++    ((uint32_t*)sites[1])[-3]=0xb90003e0;
++    ((uint32_t*)sites[1])[-2]=0xb90007e1;
++    ++a64_code_gen;
++    memset(a2x_stk_site,0,sizeof a2x_stk_site);
++    a2x_stk_site[A2X_STK_SITES-1].lr=1; // Simulate an interrupted publisher.
++    pthread_t threads[8];
++    for(word i=0;i<8;i++) assert(!pthread_create(&threads[i],0,worker,(void*)i));
++    for(int i=0;i<8;i++) assert(!pthread_join(threads[i],0));
++    assert(!allocs && !released && a2x_stk_site[A2X_STK_SITES-1].lr==1);
++    printf("generation change, held reader, busy slot, wrap-around, 8 threads x 25000 pairs PASS; table=%zu bytes\n",sizeof a2x_stk_site);
++    puts("PASS");
++}
 diff --git a/tests/native/token-blocks.c b/tests/native/token-blocks.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..027d210f3560a66332238b1d67d848efbe8da325
+index 0000000..027d210
 --- /dev/null
 +++ b/tests/native/token-blocks.c
 @@ -0,0 +1,90 @@
@@ -5049,7 +5248,7 @@ index 0000000000000000000000000000000000000000..027d210f3560a66332238b1d67d848ef
 +}
 +#endif
 diff --git a/tests/test_narrow8_planted.py b/tests/test_narrow8_planted.py
-index 7f6494166be61c46d555579ddc7bc10bb1752193..b6a723f260d15db2772f7183c79fe10977e86123 100644
+index 7f64941..b6a723f 100644
 --- a/tests/test_narrow8_planted.py
 +++ b/tests/test_narrow8_planted.py
 @@ -25,7 +25,7 @@ class Planted(unittest.TestCase):
@@ -5061,3 +5260,34 @@ index 7f6494166be61c46d555579ddc7bc10bb1752193..b6a723f260d15db2772f7183c79fe109
          self.assertNotIn("FAIL", run.stdout)
  
  if __name__ == "__main__":
+diff --git a/tests/test_stack_layout_cache.py b/tests/test_stack_layout_cache.py
+new file mode 100644
+index 0000000..de47fc4
+--- /dev/null
++++ b/tests/test_stack_layout_cache.py
+@@ -0,0 +1,25 @@
++"""Exercise the host's actual stack argument decoder, without loading a guest."""
++from pathlib import Path
++import platform
++import subprocess
++import tempfile
++import unittest
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++@unittest.skipUnless(platform.system() == "Darwin", "macOS host")
++class StackLayoutCache(unittest.TestCase):
++    def test_collision_and_reentry(self):
++        host = (ROOT / "source/interp/host.c").read_text()
++        start = host.index("#define A2X_STK_ARGS ")
++        stop = host.index("/* WHICH ARGUMENTS ARE FUNCTION POINTERS", start)
++        with tempfile.TemporaryDirectory() as tmp:
++            path = Path(tmp)
++            (path / "section.inc").write_text(host[start:stop])
++            binary = path / "test"
++            subprocess.run(
++                ["cc", "-O2", "-I", tmp, str(ROOT / "tests/native/stack_layout_cache.c"), "-o", str(binary)],
++                check=True,
++            )
++            subprocess.run([str(binary)], check=True, timeout=30)

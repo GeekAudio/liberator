@@ -1,6 +1,6 @@
 diff --git a/source/interp/archive_xpc.h b/source/interp/archive_xpc.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..a571fd4270f7ad2128e5721c78eaa29cbb79c900
+index 0000000..a571fd4
 --- /dev/null
 +++ b/source/interp/archive_xpc.h
 @@ -0,0 +1,36 @@
@@ -41,7 +41,7 @@ index 0000000000000000000000000000000000000000..a571fd4270f7ad2128e5721c78eaa29c
 +#undef AU_APP
 +#endif
 diff --git a/source/interp/host.c b/source/interp/host.c
-index dcddeb69033b3ff7cf8ac27dd426b6f63b38ee1d..323bf49a506191bba345b700f7994d633b38fe55 100644
+index dcddeb6..a60ac09 100644
 --- a/source/interp/host.c
 +++ b/source/interp/host.c
 @@ -38,6 +38,9 @@ extern char ***_NSGetArgv(void);
@@ -54,7 +54,97 @@ index dcddeb69033b3ff7cf8ac27dd426b6f63b38ee1d..323bf49a506191bba345b700f7994d63
  #include "rf_table.h"
  #include <objc/runtime.h>
  #include <signal.h>
-@@ -5680,6 +5683,13 @@ int main(int argc, char **argv, char **envp) {
+@@ -150,18 +153,23 @@ __thread unsigned long a2x_native_lr;
+    tail on. plain = 1 means the caller's layout already is one 8-byte place per argument. */
+ /* 32 = the width of the hand-over's stack window (native_door.ll); chosen by us, one call met so far has 22 */
+ #define A2X_STK_ARGS 32
+-struct a2x_stk_layout { unsigned long lr; int plain, n; unsigned short offs[A2X_STK_ARGS]; unsigned char sizes[A2X_STK_ARGS]; unsigned tail; };
+-#define A2X_STK_SITES 1024
+-static struct a2x_stk_layout *a2x_stk_site[A2X_STK_SITES];
++struct a2x_stk_layout { int plain, n; unsigned short offs[A2X_STK_ARGS]; unsigned char sizes[A2X_STK_ARGS]; unsigned tail; };
++#define A2X_STK_BITS 13
++#define A2X_STK_SITES (1u << A2X_STK_BITS)
++struct a2x_stk_entry {
++    unsigned long lr;  /* 0 = unused, 1 = being filled, otherwise an aligned return address */
++    unsigned generation;
++    struct a2x_stk_layout layout;
++};
++static struct a2x_stk_entry a2x_stk_site[A2X_STK_SITES];
++extern unsigned a64_code_gen;
+ 
+ /* Reads the stores to the stack that precede the call at lr - 4 and works out how the caller laid its stack
+    arguments out. Walks back at most 128 instructions and stops at an earlier call, a return, a jump, or a change
+    of the stack pointer, since offsets before any of those mean something else. */
+-static struct a2x_stk_layout *a2x_stk_scan(unsigned long lr) {
+-    struct a2x_stk_layout *L = calloc(1, sizeof *L);
+-    if (!L) return 0;
+-    L->lr = lr; L->plain = 1;
+-    if (lr < 8 || (lr & 3) || lr - 4 < __arm_text_base || lr - __arm_text_base > __arm_text_size) return L;
++static struct a2x_stk_layout *a2x_stk_scan(unsigned long lr, struct a2x_stk_layout *L) {
++    memset(L, 0, sizeof *L);
++    L->plain = 1;
+     uint32_t call; memcpy(&call, a2x_code_view(lr - 4), 4);
+     if ((call & 0xfc000000u) != 0x94000000u && (call & 0xfffff000u) != 0xd63f0000u) return L;   /* not a call: leave as is */
+     struct { int off, size; } st[64]; int ns = 0;
+@@ -209,6 +217,27 @@ static struct a2x_stk_layout *a2x_stk_scan(unsigned long lr) {
+     return L;
+ }
+ 
++/* Both doors borrow immutable records. Never replace a published entry: other
++   threads and nested callbacks may still be reading it. Bound both storage and
++   probing. A busy or full cluster must not block re-entry or lose a packed ABI. */
++static const struct a2x_stk_layout *a2x_stk_lookup(unsigned long lr, struct a2x_stk_layout *scratch) {
++    if (lr < 8 || (lr & 3) || lr - 4 < __arm_text_base || lr - __arm_text_base > __arm_text_size) return 0;
++    unsigned gen = __atomic_load_n(&a64_code_gen, __ATOMIC_ACQUIRE);
++    unsigned h = (unsigned)(((lr >> 2) * 0x9E3779B97F4A7C15UL) >> (64 - A2X_STK_BITS));
++    for (unsigned i = 0; i < 8; i++) {
++        struct a2x_stk_entry *e = &a2x_stk_site[(h + i) & (A2X_STK_SITES - 1)];
++        unsigned long key = __atomic_load_n(&e->lr, __ATOMIC_ACQUIRE);
++        if (!key && __atomic_compare_exchange_n(&e->lr, &key, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++            e->generation = gen;
++            a2x_stk_scan(lr, &e->layout);
++            __atomic_store_n(&e->lr, lr, __ATOMIC_RELEASE);
++            return &e->layout;
++        }
++        if (key == lr && e->generation == gen) return &e->layout;
++    }
++    return a2x_stk_scan(lr, scratch);
++}
++
+ /* the callee's stack arguments: AAPCS64 puts the 9th argument onward on the arm stack, and SysV expects
+       them on ours, so the door copies a bounded window across. 16 words covers every signature we have met;
+       a function wanting more would read our frame, which is why the count is fixed and documented. */
+@@ -216,12 +245,8 @@ void __arm2x86_stack_args_n(unsigned long asp, unsigned long *out, int W) {
+     if (!asp) { memset(out, 0, (size_t)W * sizeof *out); return; }
+     unsigned long lr = a2x_native_lr;
+     if (lr) {
+-        unsigned h = (unsigned)((lr >> 2) * 0x9E3779B97F4A7C15UL >> 54) & (A2X_STK_SITES - 1);
+-        struct a2x_stk_layout *L = __atomic_load_n(&a2x_stk_site[h], __ATOMIC_ACQUIRE);
+-        if (!L || L->lr != lr) {
+-            L = a2x_stk_scan(lr);                      /* an earlier record for another call site in this slot is left to leak: it may be in use */
+-            if (L) __atomic_store_n(&a2x_stk_site[h], L, __ATOMIC_RELEASE);
+-        }
++        struct a2x_stk_layout scratch;
++        const struct a2x_stk_layout *L = a2x_stk_lookup(lr, &scratch);
+         if (L && !L->plain) {
+             int n = 0;
+             for (; n < L->n && n < W; n++) {
+@@ -241,12 +266,8 @@ void __arm2x86_stack_args(unsigned long asp, unsigned long *out) { __arm2x86_sta
+    0 (out untouched) when its layout already is one 8-byte place per argument or is not known. */
+ int a2x_stk_relay(unsigned long lr, unsigned long asp, unsigned long *out, int W) {
+     if (!asp || !lr) return 0;
+-    unsigned h = (unsigned)((lr >> 2) * 0x9E3779B97F4A7C15UL >> 54) & (A2X_STK_SITES - 1);
+-    struct a2x_stk_layout *L = __atomic_load_n(&a2x_stk_site[h], __ATOMIC_ACQUIRE);
+-    if (!L || L->lr != lr) {
+-        L = a2x_stk_scan(lr);
+-        if (L) __atomic_store_n(&a2x_stk_site[h], L, __ATOMIC_RELEASE);
+-    }
++    struct a2x_stk_layout scratch;
++    const struct a2x_stk_layout *L = a2x_stk_lookup(lr, &scratch);
+     if (!L || L->plain) return 0;
+     int n = 0;
+     for (; n < L->n && n < W; n++) {
+@@ -5680,6 +5701,13 @@ int main(int argc, char **argv, char **envp) {
              gpath = argv[1];
          }
      }
@@ -68,7 +158,7 @@ index dcddeb69033b3ff7cf8ac27dd426b6f63b38ee1d..323bf49a506191bba345b700f7994d63
      a2x_report_to_file(gpath, argc, argv);
      a2x_guest_env(gpath);   /* every entry (launcher, CLI, bundle, route) has its guest path here */
      { extern void a2x_wl_arm(void); a2x_wl_arm(); }   /* scan results from the older Wi-Fi driver family */
-@@ -5836,6 +5846,9 @@ int main(int argc, char **argv, char **envp) {
+@@ -5836,6 +5864,9 @@ int main(int argc, char **argv, char **envp) {
            interpreter's own memmove. Dependencies first, the program last. ARM2X86_NO_INITS=1 turns it off. */
      a2x_secinit_as_guest(trace);  /* r14u: Apple's secinit as the guest, after the images, before any guest code */
      xpc_role_from_guest(trace);   /* before any guest code, initialisers included */
@@ -79,7 +169,7 @@ index dcddeb69033b3ff7cf8ac27dd426b6f63b38ee1d..323bf49a506191bba345b700f7994d63
  
      late_install_hooks();
 diff --git a/source/interp/mkhost-mac3.sh b/source/interp/mkhost-mac3.sh
-index 34f89d8a022170e325283def4c6e31ff90256ed4..3e090430675fe11d01da41ce3423641c2fb1ddb6 100755
+index 34f89d8..3e09043 100755
 --- a/source/interp/mkhost-mac3.sh
 +++ b/source/interp/mkhost-mac3.sh
 @@ -10,6 +10,12 @@
@@ -110,7 +200,7 @@ index 34f89d8a022170e325283def4c6e31ff90256ed4..3e090430675fe11d01da41ce3423641c
    "$D/host_doors.c" "$D/cb_host.c" "$D/tlv.c" "$D/sig_door.c" "$D/gss_abi.c" "$D/audit_abi.c" "$D/sig_guest.c" "$D/armident.c" "$D/exc_front.c" "$D/spawn_arch.c" "$D/ws_quartz.c" "$D/sl_display.c" "$D/swift_xi.c" "$D/ls_gate.c" "$D/guest_sections.c" "$D/guest_infoplist.c" "$D/cb_slots.o" "$D/swift_door.o" "$D/objc_bridge.c" "$D/swift_vlb.c" "$D/cxx_bridge.cpp" "$D/kreq_auxkc.c" \
 diff --git a/stock27/hosts/mkarchivehost.sh b/stock27/hosts/mkarchivehost.sh
 new file mode 100755
-index 0000000000000000000000000000000000000000..4acec3a8f2b7cdeb89ec1fa2234e6d14eaf18cd3
+index 0000000..4acec3a
 --- /dev/null
 +++ b/stock27/hosts/mkarchivehost.sh
 @@ -0,0 +1,39 @@
@@ -155,7 +245,7 @@ index 0000000000000000000000000000000000000000..4acec3a8f2b7cdeb89ec1fa2234e6d14
 +echo "Staged $dest/a2xhost-mac"
 diff --git a/tests/native/archive_utility.c b/tests/native/archive_utility.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..e305485a22ca5cc21b9495589864a4bd5b084965
+index 0000000..e305485
 --- /dev/null
 +++ b/tests/native/archive_utility.c
 @@ -0,0 +1,33 @@
@@ -192,9 +282,114 @@ index 0000000000000000000000000000000000000000..e305485a22ca5cc21b9495589864a4bd
 +    puts("AUHelperService registered in the standalone process domain");
 +    return 0;
 +}
+diff --git a/tests/native/stack_layout_cache.c b/tests/native/stack_layout_cache.c
+new file mode 100644
+index 0000000..94ad661
+--- /dev/null
++++ b/tests/native/stack_layout_cache.c
+@@ -0,0 +1,99 @@
++// Test the actual host.c stack decoder and both entry points, isolated from loader dependencies.
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <pthread.h>
++#include <assert.h>
++#include <malloc/malloc.h>
++typedef unsigned long word;
++static uint32_t code[1<<20];
++static word sites[16], __arm_text_base, __arm_text_size, allocs, bytes, released;
++static __thread word a2x_native_lr;
++unsigned a64_code_gen;
++#define A2X_GUEST_BASE 0x100000000UL
++#define A2X_GUEST_LEN 0x260000000UL
++static const void *a2x_code_view(word a) {return (const void *)a;}
++static void *track(void *p) {
++    assert(p);
++    __atomic_add_fetch(&bytes, malloc_size(p), __ATOMIC_RELAXED);
++    __atomic_add_fetch(&allocs, 1, __ATOMIC_RELAXED);
++    return p;
++}
++#define malloc(n) track(malloc(n))
++#define calloc(n,s) track(calloc(n,s))
++#define free(p) do {__atomic_add_fetch(&released, 1, __ATOMIC_RELAXED); free(p);} while(0)
++#include "section.inc"
++#undef malloc
++#undef calloc
++#undef free
++
++static void test(word lr, int packed) {
++    word src[65], out[65];
++    for(int i=0;i<65;i++) src[i]=0x12345678abcdef01UL+i;
++    a2x_native_lr=lr;
++    for(int swift=0;swift<2;swift++) {
++        int width=swift?64:16;
++        memset(out,0xaa,sizeof out);
++        if(swift) assert(a2x_stk_relay(lr,(word)src,out,width)==packed);
++        else __arm2x86_stack_args((word)src,out);
++        assert(out[width]==0xaaaaaaaaaaaaaaaaUL);
++        if(!packed) {
++            for(int i=0;i<width;i++) assert(out[i]==(swift?0xaaaaaaaaaaaaaaaaUL:src[i]));
++        } else {
++            assert(out[0]==0xabcdef01 && out[1]==0x12345678);
++            for(int i=2;i<width;i++) assert(out[i]==src[i-1]);
++        }
++    }
++}
++static void *worker(void *arg) {
++    for(unsigned i=0;i<25000;i++) {
++        unsigned idx=(i+(word)arg)%16;
++        test(sites[idx],idx%2);
++    }
++    return 0;
++}
++int main(void) {
++    __arm_text_base=(word)code;
++    __arm_text_size=sizeof code;
++    int count=0;
++    // Force wrap-around: these addresses all hash to the last slot.
++    for(int i=4;i<(1<<20) && count<16;i++) {
++        word lr=(word)&code[i];
++        if((((lr>>2)*0x9E3779B97F4A7C15UL)>>(64-A2X_STK_BITS))!=A2X_STK_SITES-1) continue;
++        code[i-4]=0xd65f03c0; // ret
++        code[i-3]=(count%2)?0xb90003e0:0xd503201f; // str w0,[sp] or nop
++        code[i-2]=(count%2)?0xb90007e1:0xd503201f; // str w1,[sp,#4] or nop
++        code[i-1]=0x94000000; // bl
++        sites[count++]=lr;
++    }
++    assert(count==16);
++    for(unsigned i=0;i<100000;i++) test(sites[i%16],i%2);
++    printf("100000 C + 100000 Swift: allocations=%lu frees=%lu allocated_bytes=%lu\n",allocs,released,bytes);
++    assert(!allocs && !released);
++    test(0,0); test(0xdead5a2cbeefUL,0); test(sites[1]+2,0); test((word)code-4,0);
++    word out[16]; memset(out,0x55,sizeof out);
++    assert(!a2x_stk_relay(sites[1],0,out,16) && out[0]==0x5555555555555555UL);
++    __arm2x86_stack_args(0,out);
++    for(int i=0;i<16;i++) assert(out[i]==0);
++    assert(sizeof a2x_stk_site <= 1024*1024);
++    struct a2x_stk_layout scratch;
++    const struct a2x_stk_layout *old=a2x_stk_lookup(sites[1],&scratch);
++    assert(old!=&scratch && !old->plain);
++    assert(a2x_stk_lookup(sites[15],&scratch)==&scratch);
++    ((uint32_t*)sites[1])[-2]=((uint32_t*)sites[1])[-3]=0xd503201f;
++    ++a64_code_gen;
++    test(sites[1],0);
++    assert(!old->plain && old->n==2);
++    ((uint32_t*)sites[1])[-3]=0xb90003e0;
++    ((uint32_t*)sites[1])[-2]=0xb90007e1;
++    ++a64_code_gen;
++    memset(a2x_stk_site,0,sizeof a2x_stk_site);
++    a2x_stk_site[A2X_STK_SITES-1].lr=1; // Simulate an interrupted publisher.
++    pthread_t threads[8];
++    for(word i=0;i<8;i++) assert(!pthread_create(&threads[i],0,worker,(void*)i));
++    for(int i=0;i<8;i++) assert(!pthread_join(threads[i],0));
++    assert(!allocs && !released && a2x_stk_site[A2X_STK_SITES-1].lr==1);
++    printf("generation change, held reader, busy slot, wrap-around, 8 threads x 25000 pairs PASS; table=%zu bytes\n",sizeof a2x_stk_site);
++    puts("PASS");
++}
 diff --git a/tests/test_archive_utility.py b/tests/test_archive_utility.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..41fd3230c8382ed4c8046524073de4e3afc3ead5
+index 0000000..41fd323
 --- /dev/null
 +++ b/tests/test_archive_utility.py
 @@ -0,0 +1,23 @@
@@ -221,3 +416,34 @@ index 0000000000000000000000000000000000000000..41fd3230c8382ed4c8046524073de4e3
 +def load_tests(loader, tests, pattern):
 +    # The Windows packaging suite treats a skipped test as a failure.
 +    return tests if sys.platform == "darwin" else unittest.TestSuite()
+diff --git a/tests/test_stack_layout_cache.py b/tests/test_stack_layout_cache.py
+new file mode 100644
+index 0000000..de47fc4
+--- /dev/null
++++ b/tests/test_stack_layout_cache.py
+@@ -0,0 +1,25 @@
++"""Exercise the host's actual stack argument decoder, without loading a guest."""
++from pathlib import Path
++import platform
++import subprocess
++import tempfile
++import unittest
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++@unittest.skipUnless(platform.system() == "Darwin", "macOS host")
++class StackLayoutCache(unittest.TestCase):
++    def test_collision_and_reentry(self):
++        host = (ROOT / "source/interp/host.c").read_text()
++        start = host.index("#define A2X_STK_ARGS ")
++        stop = host.index("/* WHICH ARGUMENTS ARE FUNCTION POINTERS", start)
++        with tempfile.TemporaryDirectory() as tmp:
++            path = Path(tmp)
++            (path / "section.inc").write_text(host[start:stop])
++            binary = path / "test"
++            subprocess.run(
++                ["cc", "-O2", "-I", tmp, str(ROOT / "tests/native/stack_layout_cache.c"), "-o", str(binary)],
++                check=True,
++            )
++            subprocess.run([str(binary)], check=True, timeout=30)

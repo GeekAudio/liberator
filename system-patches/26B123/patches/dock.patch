@@ -1,5 +1,5 @@
 diff --git a/kit/system/install-system.sh b/kit/system/install-system.sh
-index 4dfa1a9872d7a7b3b98b72085085c104e545e37d..bcde28eed8385fee207b602a6e81a5d7491a56a8 100755
+index 4dfa1a9..bcde28e 100755
 --- a/kit/system/install-system.sh
 +++ b/kit/system/install-system.sh
 @@ -177,6 +177,25 @@ run mkdir -p "$(r /usr/libexec/a2x)"
@@ -29,7 +29,7 @@ index 4dfa1a9872d7a7b3b98b72085085c104e545e37d..bcde28eed8385fee207b602a6e81a5d7
  # xpcproxy without a second exec, so a service keeps the identity launchd gave it, and starts every other program
  # through a2xhost-mac or a2xhost-cat.
 diff --git a/source/interp/a2xdispatch.c b/source/interp/a2xdispatch.c
-index a61d6c921866a3db032a472781655a554fc5c7e1..62ea1c9522b1334f4e72094ed5b9ac96d24a56a0 100644
+index a61d6c9..62ea1c9 100644
 --- a/source/interp/a2xdispatch.c
 +++ b/source/interp/a2xdispatch.c
 @@ -64,7 +64,7 @@ static const char *lab_host(const char *ship) {
@@ -59,7 +59,7 @@ index a61d6c921866a3db032a472781655a554fc5c7e1..62ea1c9522b1334f4e72094ed5b9ac96
      return hit;
  }
 diff --git a/source/interp/a64_ldst.c b/source/interp/a64_ldst.c
-index ecafbb4194755cda4cc5e57a6a6e8c825936be2c..5d2e625b1c23acb725907e3534be08618ce110e9 100644
+index ecafbb4..5d2e625 100644
 --- a/source/interp/a64_ldst.c
 +++ b/source/interp/a64_ldst.c
 @@ -1,6 +1,10 @@
@@ -98,7 +98,7 @@ index ecafbb4194755cda4cc5e57a6a6e8c825936be2c..5d2e625b1c23acb725907e3534be0861
      } else {
          mst(a, trw(rz(s, rt), n == 8), n);
 diff --git a/source/interp/a64_priv.h b/source/interp/a64_priv.h
-index 10233cf6de80bce274d0a1346be597212f05dbb7..e790b39d09ef1d4bff5e7c6684df1c9f2690495b 100644
+index 10233cf..e790b39 100644
 --- a/source/interp/a64_priv.h
 +++ b/source/interp/a64_priv.h
 @@ -105,6 +105,8 @@ int a64_sha(a64 *s, uint32_t i);       /* the SHA-1 and SHA-256 round instructio
@@ -111,7 +111,7 @@ index 10233cf6de80bce274d0a1346be597212f05dbb7..e790b39d09ef1d4bff5e7c6684df1c9f
      uint64_t imm;                       /* immediate, offset, logical mask, or (generic) the instruction word */
      uint8_t rd, rn, rm, ra;             /* ra doubles as Rt2 / cond / bit / hw / option, per form */
 diff --git a/source/interp/a64i.h b/source/interp/a64i.h
-index 67fe10d10d98b92bbf7f83a561abab7e209209de..9ebbd6cb18ee80a07fee5caecfa755218ca64271 100644
+index 67fe10d..9ebbd6c 100644
 --- a/source/interp/a64i.h
 +++ b/source/interp/a64i.h
 @@ -11,6 +11,11 @@
@@ -127,7 +127,7 @@ index 67fe10d10d98b92bbf7f83a561abab7e209209de..9ebbd6cb18ee80a07fee5caecfa75521
      uint64_t x[31];                 // x0..x30
      uint64_t sp;
 diff --git a/source/interp/a64slot.c b/source/interp/a64slot.c
-index 85a7847d88d06aee134f53632687f903ac54933a..2901313335b6c3708f85f21c16d3d01f9a22a5bf 100644
+index 85a7847..2901313 100644
 --- a/source/interp/a64slot.c
 +++ b/source/interp/a64slot.c
 @@ -1027,6 +1027,7 @@ static int emit_insn(E *e, const img_t *m, uint64_t A, uint32_t i, int *fall) {
@@ -140,7 +140,7 @@ index 85a7847d88d06aee134f53632687f903ac54933a..2901313335b6c3708f85f21c16d3d01f
      case A64X_ADR: {
 diff --git a/source/interp/dock_bind.h b/source/interp/dock_bind.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..0f86bdee8dc8070f6be9c122af3cf4748111d45e
+index 0000000..0f86bde
 --- /dev/null
 +++ b/source/interp/dock_bind.h
 @@ -0,0 +1,39 @@
@@ -185,7 +185,7 @@ index 0000000000000000000000000000000000000000..0f86bdee8dc8070f6be9c122af3cf474
 +#endif
 diff --git a/source/interp/dock_helper.h b/source/interp/dock_helper.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..3ccdcd104357e4b57806667cda3e3707916facb4
+index 0000000..3ccdcd1
 --- /dev/null
 +++ b/source/interp/dock_helper.h
 @@ -0,0 +1,43 @@
@@ -234,7 +234,7 @@ index 0000000000000000000000000000000000000000..3ccdcd104357e4b57806667cda3e3707
 +#endif
 diff --git a/source/interp/dock_metal.h b/source/interp/dock_metal.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..badfbb3faa94528d1c49614472fa0363e0935a55
+index 0000000..badfbb3
 --- /dev/null
 +++ b/source/interp/dock_metal.h
 @@ -0,0 +1,30 @@
@@ -270,7 +270,7 @@ index 0000000000000000000000000000000000000000..badfbb3faa94528d1c49614472fa0363
 +#endif
 diff --git a/source/interp/dock_peer.h b/source/interp/dock_peer.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..828b35a7944916701fdbc7a3271112fd5d9f891c
+index 0000000..828b35a
 --- /dev/null
 +++ b/source/interp/dock_peer.h
 @@ -0,0 +1,122 @@
@@ -398,7 +398,7 @@ index 0000000000000000000000000000000000000000..828b35a7944916701fdbc7a3271112fd
 +#endif
 diff --git a/source/interp/dock_route.h b/source/interp/dock_route.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..e0a00df2216998d17d6203ea78f3c6566253bb8d
+index 0000000..e0a00df
 --- /dev/null
 +++ b/source/interp/dock_route.h
 @@ -0,0 +1,30 @@
@@ -434,7 +434,7 @@ index 0000000000000000000000000000000000000000..e0a00df2216998d17d6203ea78f3c656
 +#endif
 diff --git a/source/interp/dock_tables.h b/source/interp/dock_tables.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..aa40f5a05342032d0e1c03f74a7411c18520c45f
+index 0000000..aa40f5a
 --- /dev/null
 +++ b/source/interp/dock_tables.h
 @@ -0,0 +1,13 @@
@@ -453,7 +453,7 @@ index 0000000000000000000000000000000000000000..aa40f5a05342032d0e1c03f74a7411c1
 +#endif
 diff --git a/source/interp/dock_xpc.h b/source/interp/dock_xpc.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..c767939a99cdff5f0913668a4b1a423c2357dc02
+index 0000000..c767939
 --- /dev/null
 +++ b/source/interp/dock_xpc.h
 @@ -0,0 +1,31 @@
@@ -489,7 +489,7 @@ index 0000000000000000000000000000000000000000..c767939a99cdff5f0913668a4b1a423c
 +
 +#endif
 diff --git a/source/interp/host.c b/source/interp/host.c
-index dcddeb69033b3ff7cf8ac27dd426b6f63b38ee1d..4bf2a87593f5dc17ac947a3abdc76f7c34d8ff1b 100644
+index dcddeb6..3b23bb0 100644
 --- a/source/interp/host.c
 +++ b/source/interp/host.c
 @@ -38,7 +38,11 @@ extern char ***_NSGetArgv(void);
@@ -504,7 +504,97 @@ index dcddeb69033b3ff7cf8ac27dd426b6f63b38ee1d..4bf2a87593f5dc17ac947a3abdc76f7c
  #include <objc/runtime.h>
  #include <signal.h>
  #include <sys/ucontext.h>
-@@ -637,6 +641,7 @@ static uint64_t guest_lookup(const char *name) {
+@@ -150,18 +154,23 @@ __thread unsigned long a2x_native_lr;
+    tail on. plain = 1 means the caller's layout already is one 8-byte place per argument. */
+ /* 32 = the width of the hand-over's stack window (native_door.ll); chosen by us, one call met so far has 22 */
+ #define A2X_STK_ARGS 32
+-struct a2x_stk_layout { unsigned long lr; int plain, n; unsigned short offs[A2X_STK_ARGS]; unsigned char sizes[A2X_STK_ARGS]; unsigned tail; };
+-#define A2X_STK_SITES 1024
+-static struct a2x_stk_layout *a2x_stk_site[A2X_STK_SITES];
++struct a2x_stk_layout { int plain, n; unsigned short offs[A2X_STK_ARGS]; unsigned char sizes[A2X_STK_ARGS]; unsigned tail; };
++#define A2X_STK_BITS 13
++#define A2X_STK_SITES (1u << A2X_STK_BITS)
++struct a2x_stk_entry {
++    unsigned long lr;  /* 0 = unused, 1 = being filled, otherwise an aligned return address */
++    unsigned generation;
++    struct a2x_stk_layout layout;
++};
++static struct a2x_stk_entry a2x_stk_site[A2X_STK_SITES];
++extern unsigned a64_code_gen;
+ 
+ /* Reads the stores to the stack that precede the call at lr - 4 and works out how the caller laid its stack
+    arguments out. Walks back at most 128 instructions and stops at an earlier call, a return, a jump, or a change
+    of the stack pointer, since offsets before any of those mean something else. */
+-static struct a2x_stk_layout *a2x_stk_scan(unsigned long lr) {
+-    struct a2x_stk_layout *L = calloc(1, sizeof *L);
+-    if (!L) return 0;
+-    L->lr = lr; L->plain = 1;
+-    if (lr < 8 || (lr & 3) || lr - 4 < __arm_text_base || lr - __arm_text_base > __arm_text_size) return L;
++static struct a2x_stk_layout *a2x_stk_scan(unsigned long lr, struct a2x_stk_layout *L) {
++    memset(L, 0, sizeof *L);
++    L->plain = 1;
+     uint32_t call; memcpy(&call, a2x_code_view(lr - 4), 4);
+     if ((call & 0xfc000000u) != 0x94000000u && (call & 0xfffff000u) != 0xd63f0000u) return L;   /* not a call: leave as is */
+     struct { int off, size; } st[64]; int ns = 0;
+@@ -209,6 +218,27 @@ static struct a2x_stk_layout *a2x_stk_scan(unsigned long lr) {
+     return L;
+ }
+ 
++/* Both doors borrow immutable records. Never replace a published entry: other
++   threads and nested callbacks may still be reading it. Bound both storage and
++   probing. A busy or full cluster must not block re-entry or lose a packed ABI. */
++static const struct a2x_stk_layout *a2x_stk_lookup(unsigned long lr, struct a2x_stk_layout *scratch) {
++    if (lr < 8 || (lr & 3) || lr - 4 < __arm_text_base || lr - __arm_text_base > __arm_text_size) return 0;
++    unsigned gen = __atomic_load_n(&a64_code_gen, __ATOMIC_ACQUIRE);
++    unsigned h = (unsigned)(((lr >> 2) * 0x9E3779B97F4A7C15UL) >> (64 - A2X_STK_BITS));
++    for (unsigned i = 0; i < 8; i++) {
++        struct a2x_stk_entry *e = &a2x_stk_site[(h + i) & (A2X_STK_SITES - 1)];
++        unsigned long key = __atomic_load_n(&e->lr, __ATOMIC_ACQUIRE);
++        if (!key && __atomic_compare_exchange_n(&e->lr, &key, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++            e->generation = gen;
++            a2x_stk_scan(lr, &e->layout);
++            __atomic_store_n(&e->lr, lr, __ATOMIC_RELEASE);
++            return &e->layout;
++        }
++        if (key == lr && e->generation == gen) return &e->layout;
++    }
++    return a2x_stk_scan(lr, scratch);
++}
++
+ /* the callee's stack arguments: AAPCS64 puts the 9th argument onward on the arm stack, and SysV expects
+       them on ours, so the door copies a bounded window across. 16 words covers every signature we have met;
+       a function wanting more would read our frame, which is why the count is fixed and documented. */
+@@ -216,12 +246,8 @@ void __arm2x86_stack_args_n(unsigned long asp, unsigned long *out, int W) {
+     if (!asp) { memset(out, 0, (size_t)W * sizeof *out); return; }
+     unsigned long lr = a2x_native_lr;
+     if (lr) {
+-        unsigned h = (unsigned)((lr >> 2) * 0x9E3779B97F4A7C15UL >> 54) & (A2X_STK_SITES - 1);
+-        struct a2x_stk_layout *L = __atomic_load_n(&a2x_stk_site[h], __ATOMIC_ACQUIRE);
+-        if (!L || L->lr != lr) {
+-            L = a2x_stk_scan(lr);                      /* an earlier record for another call site in this slot is left to leak: it may be in use */
+-            if (L) __atomic_store_n(&a2x_stk_site[h], L, __ATOMIC_RELEASE);
+-        }
++        struct a2x_stk_layout scratch;
++        const struct a2x_stk_layout *L = a2x_stk_lookup(lr, &scratch);
+         if (L && !L->plain) {
+             int n = 0;
+             for (; n < L->n && n < W; n++) {
+@@ -241,12 +267,8 @@ void __arm2x86_stack_args(unsigned long asp, unsigned long *out) { __arm2x86_sta
+    0 (out untouched) when its layout already is one 8-byte place per argument or is not known. */
+ int a2x_stk_relay(unsigned long lr, unsigned long asp, unsigned long *out, int W) {
+     if (!asp || !lr) return 0;
+-    unsigned h = (unsigned)((lr >> 2) * 0x9E3779B97F4A7C15UL >> 54) & (A2X_STK_SITES - 1);
+-    struct a2x_stk_layout *L = __atomic_load_n(&a2x_stk_site[h], __ATOMIC_ACQUIRE);
+-    if (!L || L->lr != lr) {
+-        L = a2x_stk_scan(lr);
+-        if (L) __atomic_store_n(&a2x_stk_site[h], L, __ATOMIC_RELEASE);
+-    }
++    struct a2x_stk_layout scratch;
++    const struct a2x_stk_layout *L = a2x_stk_lookup(lr, &scratch);
+     if (!L || L->plain) return 0;
+     int n = 0;
+     for (; n < L->n && n < W; n++) {
+@@ -637,6 +659,7 @@ static uint64_t guest_lookup(const char *name) {
        separately so one line of the log answers "did a class pointer stay NULL". */
  #define MISSING_MAX 32
  struct ctx {
@@ -512,7 +602,7 @@ index dcddeb69033b3ff7cf8ac27dd426b6f63b38ee1d..4bf2a87593f5dc17ac947a3abdc76f7c
      uint64_t text;              /* the image's __TEXT vmaddr — the slide is zero, we map where it asks */
      unsigned long nrebase, nbind, nmissing;
      const char *first_missing;
-@@ -836,8 +841,10 @@ static void apply(const struct a64_fixup *f, void *vc) {
+@@ -836,8 +859,10 @@ static void apply(const struct a64_fixup *f, void *vc) {
              return;
          }
      }
@@ -525,7 +615,7 @@ index dcddeb69033b3ff7cf8ac27dd426b6f63b38ee1d..4bf2a87593f5dc17ac947a3abdc76f7c
          /* A route exists for when the function is native. Where this system has no native copy and the program
             brings its own (for example a framework inside the app that exists only as arm64 code), the program's
             own definition is the one to call; the route would stop with "native function not found". */
-@@ -898,7 +905,7 @@ static void apply(const struct a64_fixup *f, void *vc) {
+@@ -898,7 +923,7 @@ static void apply(const struct a64_fixup *f, void *vc) {
      if (!a && nm && f->lib_ordinal >= 1 && f->lib_ordinal <= 252) {
          void *t = a2x_twolevel_sym(c, f->lib_ordinal, nm);
          if (t) {
@@ -534,7 +624,7 @@ index dcddeb69033b3ff7cf8ac27dd426b6f63b38ee1d..4bf2a87593f5dc17ac947a3abdc76f7c
              Dl_info di;
              if (flat && flat != t && dladdr(flat, &di) && di.dli_fname && a2x_flat_is_deliberate(di.dli_fname)) t = flat;
              else if (flat && flat != t) {
-@@ -3512,7 +3519,7 @@ static void a2x_seal_code(unsigned first) {
+@@ -3512,7 +3537,7 @@ static void a2x_seal_code(unsigned first) {
      }
  }
  
@@ -543,7 +633,7 @@ index dcddeb69033b3ff7cf8ac27dd426b6f63b38ee1d..4bf2a87593f5dc17ac947a3abdc76f7c
      /* new guest code: every decode cache starts a new epoch (fixups below rewrite bytes of these images) */
      { extern unsigned a64_code_gen; __atomic_add_fetch(&a64_code_gen, 1, __ATOMIC_RELEASE); }
      /* ── 3. fixups for every image, now that all exports are known ── */
-@@ -3522,7 +3529,9 @@ static int finish_images(unsigned first, uint64_t text, int trace) {
+@@ -3522,7 +3547,9 @@ static int finish_images(unsigned first, uint64_t text, int trace) {
      for (unsigned i = first; i < g_nimg; i++) {
          stage(ST_FIXUPS, (int)i, 0, g_img[i].path);
          cx.cur = i; memset(cx.dlh, 0, sizeof cx.dlh); memset(cx.dlh_done, 0, sizeof cx.dlh_done);
@@ -553,7 +643,7 @@ index dcddeb69033b3ff7cf8ac27dd426b6f63b38ee1d..4bf2a87593f5dc17ac947a3abdc76f7c
          if (rc && rc != -2) {       /* -2 is a classic image with LC_DYLD_INFO instead of chained fixups */
              fprintf(stderr, "[host] fixups failed for %s rc=%d\n", g_img[i].path, rc);
              return 5;
-@@ -3850,7 +3859,7 @@ int a2x_late_guest_load(const char *path) {
+@@ -3850,7 +3877,7 @@ int a2x_late_guest_load(const char *path) {
      free(g_fnew); g_fnew = 0;
      install_fault_handler();
      fprintf(stderr, "[host] late guest image %s (images %u..%u)\n", use, n0, g_nimg - 1);
@@ -562,7 +652,7 @@ index dcddeb69033b3ff7cf8ac27dd426b6f63b38ee1d..4bf2a87593f5dc17ac947a3abdc76f7c
      if (rc) { fprintf(stderr, "[host] late load of %s: registration failed (rc %d)\n", use, rc); goto out; }
      a2x_seal_code(n0);
      run_static_inits(n0, g_hargc, g_hargv, g_henvp, trace);
-@@ -5316,6 +5325,7 @@ static void a2x_adopt_signature(const char *guest) {
+@@ -5316,6 +5343,7 @@ static void a2x_adopt_signature(const char *guest) {
  
  #include <mach/mach.h>
  #include <servers/bootstrap.h>
@@ -570,7 +660,7 @@ index dcddeb69033b3ff7cf8ac27dd426b6f63b38ee1d..4bf2a87593f5dc17ac947a3abdc76f7c
  extern void *xpc_pipe_create_from_port(mach_port_t port, uint64_t flags);
  /* LIBXPC TAKES ITS ROLE FROM THE MAIN EXECUTABLE'S SECTIONS, and the main executable is this host.
        _libxpc_initializer runs getsectbyname("__TEXT", "__launchd" / "__xpcproxy" / "__launchctl") before a line
-@@ -5497,7 +5507,7 @@ static void a2x_guest_env(const char *guest) {
+@@ -5497,7 +5525,7 @@ static void a2x_guest_env(const char *guest) {
      fclose(f);
  }
  
@@ -579,7 +669,7 @@ index dcddeb69033b3ff7cf8ac27dd426b6f63b38ee1d..4bf2a87593f5dc17ac947a3abdc76f7c
  static int a2x_one_exec(int *argcp, char ***argvp) {
      char **argv = *argvp;
      char self[4096]; uint32_t sz = sizeof self;
-@@ -5513,15 +5523,8 @@ static int a2x_one_exec(int *argcp, char ***argvp) {
+@@ -5513,15 +5541,8 @@ static int a2x_one_exec(int *argcp, char ***argvp) {
      void *m = mmap(0, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0); close(fd);
      if (m == MAP_FAILED) { fprintf(stderr, "a2xhost: cannot map the guest %s\n", guest); _exit(3); }
      cat = memmem(m, (size_t)st.st_size, "/System/iOSSupport", 18) != 0;
@@ -597,7 +687,7 @@ index dcddeb69033b3ff7cf8ac27dd426b6f63b38ee1d..4bf2a87593f5dc17ac947a3abdc76f7c
      munmap(m, (size_t)st.st_size);
      if (setenv("CFProcessPath", guest, 1) != 0 || setenv("A2X_GUEST", guest, 1) != 0) {
          fprintf(stderr, "a2xhost: setenv failed: %s\n", strerror(errno)); _exit(4);
-@@ -5682,6 +5685,9 @@ int main(int argc, char **argv, char **envp) {
+@@ -5682,6 +5703,9 @@ int main(int argc, char **argv, char **envp) {
      }
      a2x_report_to_file(gpath, argc, argv);
      a2x_guest_env(gpath);   /* every entry (launcher, CLI, bundle, route) has its guest path here */
@@ -607,7 +697,7 @@ index dcddeb69033b3ff7cf8ac27dd426b6f63b38ee1d..4bf2a87593f5dc17ac947a3abdc76f7c
      { extern void a2x_wl_arm(void); a2x_wl_arm(); }   /* scan results from the older Wi-Fi driver family */
      { extern void a2x_dnil_arm(void); a2x_dnil_arm(); } /* a nil Data from translated code, read by native Swift */
      /* a guest under the standalone host had getprogname() = "a2xhost-mac": +[AOSUtilities isDaemon] read 0 in
-@@ -5768,7 +5774,10 @@ int main(int argc, char **argv, char **envp) {
+@@ -5768,7 +5792,10 @@ int main(int argc, char **argv, char **envp) {
      /* The guest libc++ is loaded after everything else: initializers run last-loaded first, and its locale and
         iostream state must exist before any other image's initializer touches a stream. libc++abi and libunwind stay native
         (the exception runtime, and layout-identical), which is why its re-exports are not guest definitions. */
@@ -619,7 +709,7 @@ index dcddeb69033b3ff7cf8ac27dd426b6f63b38ee1d..4bf2a87593f5dc17ac947a3abdc76f7c
  
      /* the function-start list is searched by every callback argument, so sort it once */
      if (ndlfail)
-@@ -5792,7 +5801,7 @@ int main(int argc, char **argv, char **envp) {
+@@ -5792,7 +5819,7 @@ int main(int argc, char **argv, char **envp) {
                  g_fstart_dropped, FSTARTS_MAX, (unsigned long)g_nfstart + g_fstart_dropped);
      if (trace) fprintf(stderr, "[host] %u guest function start(s)\n", g_nfstart);
  
@@ -628,7 +718,7 @@ index dcddeb69033b3ff7cf8ac27dd426b6f63b38ee1d..4bf2a87593f5dc17ac947a3abdc76f7c
      a2x_seal_code(0);
      /* After the program is mapped and its code pages have their second view: the drawing helper loads libraries
         and opens the graphics device, and their memory must not land in a range the steps above still claim. */
-@@ -5836,6 +5845,7 @@ int main(int argc, char **argv, char **envp) {
+@@ -5836,6 +5863,7 @@ int main(int argc, char **argv, char **envp) {
            interpreter's own memmove. Dependencies first, the program last. ARM2X86_NO_INITS=1 turns it off. */
      a2x_secinit_as_guest(trace);  /* r14u: Apple's secinit as the guest, after the images, before any guest code */
      xpc_role_from_guest(trace);   /* before any guest code, initialisers included */
@@ -636,7 +726,7 @@ index dcddeb69033b3ff7cf8ac27dd426b6f63b38ee1d..4bf2a87593f5dc17ac947a3abdc76f7c
      run_static_inits(0, gargc, gargv, envp, trace);
  
      late_install_hooks();
-@@ -5843,6 +5853,11 @@ int main(int argc, char **argv, char **envp) {
+@@ -5843,6 +5871,11 @@ int main(int argc, char **argv, char **envp) {
      if (trace) fprintf(stderr, "[host] entry 0x%llx\n", (unsigned long long)(text + entryoff));
      stage(ST_GUEST, 0, 0, gpath);
      install_fault_handler();
@@ -649,7 +739,7 @@ index dcddeb69033b3ff7cf8ac27dd426b6f63b38ee1d..4bf2a87593f5dc17ac947a3abdc76f7c
      if (r) { fprintf(stderr, "[host] the program did not complete (reason %d above)\n", r); return 7; }
      if (trace) fprintf(stderr, "[host] main returned %ld\n", (long)xs[0]);
 diff --git a/source/interp/objc_bridge.c b/source/interp/objc_bridge.c
-index 9bfc429223f2c9fd33cd58d1c80a1c3ef34f14da..99261f9f3cae2fddf2d8f5ef4288999efbd0922b 100644
+index 9bfc429..99261f9 100644
 --- a/source/interp/objc_bridge.c
 +++ b/source/interp/objc_bridge.c
 @@ -2102,6 +2102,12 @@ static void a2x_bv_put(unsigned long imp, const char *ty) {
@@ -681,7 +771,7 @@ index 9bfc429223f2c9fd33cd58d1c80a1c3ef34f14da..99261f9f3cae2fddf2d8f5ef4288999e
          static int said; if (!said) { said = 1; fprintf(stderr, "objc_bridge: by-value table full (%u), later IMPs keep the old entry mapping\n", a2x_bv_n); }
          return;
 diff --git a/source/nvidia/plugin/NVMTLDevice.m b/source/nvidia/plugin/NVMTLDevice.m
-index bf1d7b944f32136153d27c6bd10061cd63a1c63e..5a6c2fe48bf92adfc540bf6734193df772639372 100644
+index bf1d7b9..5a6c2fe 100644
 --- a/source/nvidia/plugin/NVMTLDevice.m
 +++ b/source/nvidia/plugin/NVMTLDevice.m
 @@ -29,6 +29,7 @@
@@ -701,7 +791,7 @@ index bf1d7b944f32136153d27c6bd10061cd63a1c63e..5a6c2fe48bf92adfc540bf6734193df7
  - (instancetype)initWithAcceleratorPort:(mach_port_t)port {
      nvlog("-[NVMTLDevice initWithAcceleratorPort:%u] in %s", port, getprogname());
      {   /* this driver is built for macOS 27 only (the 1401 line keeps its own 15/26 check): on any other macOS, or
-@@ -993,6 +996,7 @@ static id nvmtl_refuse_before_init(id obj)
+@@ -993,6 +996,7 @@ - (instancetype)initWithAcceleratorPort:(mach_port_t)port {
      nvmtl_gl_caps_enable();
      if (nvmtl_vk_vendor() == 0x1002 || nvmtl_vk_vendor() == 0x8086) nvmtl_nmxvt_register();
      if (nvmtl_vk_vendor() == 0x10de) {   /* NVDEC/NVENC are NVIDIA engines reached through NVRM */
@@ -724,7 +814,7 @@ index bf1d7b944f32136153d27c6bd10061cd63a1c63e..5a6c2fe48bf92adfc540bf6734193df7
      objc_setAssociatedObject(fn, &kKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
      const uint32_t x = nvmtl_function_spv_fnv(fn);
      char air[17] = "-";
-@@ -3419,6 +3431,7 @@ static void nvmtl_binding_fields(MTLStructType *st, NSUInteger base, NSUInteger
+@@ -3419,6 +3431,7 @@ - (void)newRenderPipelineStateWithTileDescriptor:(MTLTileRenderPipelineDescripto
  #import "NVMTL4ML.m"
  #import "NVMTLVendorCompiler.m"
  #include "nvmtl_vk.c"
@@ -734,7 +824,7 @@ index bf1d7b944f32136153d27c6bd10061cd63a1c63e..5a6c2fe48bf92adfc540bf6734193df7
  #import "NVMTLSass.m"
 diff --git a/source/nvidia/plugin/NVMTLDock.m b/source/nvidia/plugin/NVMTLDock.m
 new file mode 100644
-index 0000000000000000000000000000000000000000..fc10478cb961b7574d73cd7e146d453809d31827
+index 0000000..fc10478
 --- /dev/null
 +++ b/source/nvidia/plugin/NVMTLDock.m
 @@ -0,0 +1,39 @@
@@ -778,10 +868,10 @@ index 0000000000000000000000000000000000000000..fc10478cb961b7574d73cd7e146d4538
 +                     NULL, nvmtl_dock_prepare_resources);
 +}
 diff --git a/source/nvidia/plugin/NVMTLLibraryLoad.m b/source/nvidia/plugin/NVMTLLibraryLoad.m
-index 5c6f4b790a85603cebb679717787dcc046cb7dc1..fccf8a1bbc2e094e025b372e60cc60613763fe07 100644
+index 5c6f4b7..fccf8a1 100644
 --- a/source/nvidia/plugin/NVMTLLibraryLoad.m
 +++ b/source/nvidia/plugin/NVMTLLibraryLoad.m
-@@ -574,13 +574,9 @@ static NSString *nvmtl_spvcache_path(NSData *air, NSString *stage) {
+@@ -574,13 +574,9 @@ @interface NVMTLAirDigest : NSObject { @public CC_SHA256_CTX _ctx; }
  @implementation NVMTLAirDigest
  @end
  static const void *NVMTL_AIRDIGEST_KEY = &NVMTL_AIRDIGEST_KEY;
@@ -822,7 +912,7 @@ index 5c6f4b790a85603cebb679717787dcc046cb7dc1..fccf8a1bbc2e094e025b372e60cc6061
      NSDictionary *names = nvmtl_air_names(fn);
      uint32_t found = UINT32_MAX;
      for (NSString *key in names[@"args"]) {
-@@ -2947,7 +2951,7 @@ static NVMTLFunction *nvmtl_link_dylibs(NVMTLFunction *fn, NSArray *dylibs, NSEr
+@@ -2947,7 +2951,7 @@ static BOOL nvmtl_mtlb_dynamic(NSData *raw, NSString **nameOut, NSArray<NSString
  // actually reads the table; the metadata stays as a second form so a module that does carry it still matches.
  BOOL nvmtl_air_reads_function_table(NSString *air)
  {
@@ -831,7 +921,7 @@ index 5c6f4b790a85603cebb679717787dcc046cb7dc1..fccf8a1bbc2e094e025b372e60cc6061
      static NSArray<NSString *> *forms;
      static dispatch_once_t once;
      dispatch_once(&once, ^{
-@@ -3105,7 +3109,8 @@ id<MTLFunction> nvmtl_link_stage(id<MTLFunction> kIn, MTLLinkedFunctions *lfIn,
+@@ -3105,7 +3109,8 @@ static BOOL nvmtl_canon_on(void) {
      id<MTLFunction> k = kIn;
      if (![(id)k isKindOfClass:[NVMTLFunction class]]) return k;
      NVMTLFunction *fn = (NVMTLFunction *)k;
@@ -843,7 +933,7 @@ index 5c6f4b790a85603cebb679717787dcc046cb7dc1..fccf8a1bbc2e094e025b372e60cc6061
          fn = df;
 diff --git a/source/nvidia/plugin/nvmtl_dock_air.h b/source/nvidia/plugin/nvmtl_dock_air.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..f9e18b86f2a3b701172c21c155d6c4493d4c5e28
+index 0000000..f9e18b8
 --- /dev/null
 +++ b/source/nvidia/plugin/nvmtl_dock_air.h
 @@ -0,0 +1,53 @@
@@ -901,7 +991,7 @@ index 0000000000000000000000000000000000000000..f9e18b86f2a3b701172c21c155d6c449
 +
 +#endif
 diff --git a/source/nvidia/plugin/nvmtl_vk.c b/source/nvidia/plugin/nvmtl_vk.c
-index 55b30e010d15031d0c6542e7b32d9c663f1fe3ba..626e5f6386e8cfc03565851f28d25bde43f7f627 100644
+index 55b30e0..626e5f6 100644
 --- a/source/nvidia/plugin/nvmtl_vk.c
 +++ b/source/nvidia/plugin/nvmtl_vk.c
 @@ -3612,7 +3612,8 @@ static uint32_t nvmtl_bl_hash(const void *p) { uint64_t x = (uint64_t)(uintptr_t
@@ -937,7 +1027,7 @@ index 55b30e010d15031d0c6542e7b32d9c663f1fe3ba..626e5f6386e8cfc03565851f28d25bde
      return d;
  }
 diff --git a/source/nvidia/translator/translator/src/linked_functions.rs b/source/nvidia/translator/translator/src/linked_functions.rs
-index 218f6ec3abe9c700d27ba6f7c5432d249a823dcb..319d5f3643a196d404bc593bff0d9be71165d543 100644
+index 218f6ec..319d5f3 100644
 --- a/source/nvidia/translator/translator/src/linked_functions.rs
 +++ b/source/nvidia/translator/translator/src/linked_functions.rs
 @@ -570,6 +570,12 @@ pub fn specialize_visible_function_references(
@@ -1016,7 +1106,7 @@ index 218f6ec3abe9c700d27ba6f7c5432d249a823dcb..319d5f3643a196d404bc593bff0d9be7
          let entry = r#"define void @main() {
 diff --git a/tests/native/dock_bind.c b/tests/native/dock_bind.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..304637fc1d125dbf8d4e639261dd3500f186d3ed
+index 0000000..304637f
 --- /dev/null
 +++ b/tests/native/dock_bind.c
 @@ -0,0 +1,132 @@
@@ -1154,7 +1244,7 @@ index 0000000000000000000000000000000000000000..304637fc1d125dbf8d4e639261dd3500
 +}
 diff --git a/tests/native/dock_dispatch.c b/tests/native/dock_dispatch.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..6c5755d3e815fe6faf325a263aca020eaf3ea627
+index 0000000..6c5755d
 --- /dev/null
 +++ b/tests/native/dock_dispatch.c
 @@ -0,0 +1,50 @@
@@ -1210,7 +1300,7 @@ index 0000000000000000000000000000000000000000..6c5755d3e815fe6faf325a263aca020e
 +}
 diff --git a/tests/native/dock_frame.m b/tests/native/dock_frame.m
 new file mode 100644
-index 0000000000000000000000000000000000000000..852e0695c04383994b1b23484495b51b30fab89b
+index 0000000..852e069
 --- /dev/null
 +++ b/tests/native/dock_frame.m
 @@ -0,0 +1,132 @@
@@ -1348,7 +1438,7 @@ index 0000000000000000000000000000000000000000..852e0695c04383994b1b23484495b51b
 +}
 diff --git a/tests/native/dock_helper_libcxx.c b/tests/native/dock_helper_libcxx.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..49ba1a4e83450ed10d5fcd01640123e07b1c531b
+index 0000000..49ba1a4
 --- /dev/null
 +++ b/tests/native/dock_helper_libcxx.c
 @@ -0,0 +1,59 @@
@@ -1413,7 +1503,7 @@ index 0000000000000000000000000000000000000000..49ba1a4e83450ed10d5fcd01640123e0
 +}
 diff --git a/tests/native/dock_install.sh b/tests/native/dock_install.sh
 new file mode 100644
-index 0000000000000000000000000000000000000000..103e53809343cfd83bed7075d171a871fc5f4877
+index 0000000..103e538
 --- /dev/null
 +++ b/tests/native/dock_install.sh
 @@ -0,0 +1,34 @@
@@ -1453,7 +1543,7 @@ index 0000000000000000000000000000000000000000..103e53809343cfd83bed7075d171a871
 +echo "PASS DockHelper staging, exact match and empty entitlements"
 diff --git a/tests/native/dock_lowering.m b/tests/native/dock_lowering.m
 new file mode 100644
-index 0000000000000000000000000000000000000000..9cbe62976fd30ef6a04d5517d1a1c3a7e86049fb
+index 0000000..9cbe629
 --- /dev/null
 +++ b/tests/native/dock_lowering.m
 @@ -0,0 +1,74 @@
@@ -1533,7 +1623,7 @@ index 0000000000000000000000000000000000000000..9cbe62976fd30ef6a04d5517d1a1c3a7
 +}
 diff --git a/tests/native/dock_metal.m b/tests/native/dock_metal.m
 new file mode 100644
-index 0000000000000000000000000000000000000000..1d445d06ba5f542163190e5cec6a7d276eb272e0
+index 0000000..1d445d0
 --- /dev/null
 +++ b/tests/native/dock_metal.m
 @@ -0,0 +1,45 @@
@@ -1584,7 +1674,7 @@ index 0000000000000000000000000000000000000000..1d445d06ba5f542163190e5cec6a7d27
 +}
 diff --git a/tests/native/dock_peer.m b/tests/native/dock_peer.m
 new file mode 100644
-index 0000000000000000000000000000000000000000..8f0acad8069a8d665f5daa98875da437cd414ecd
+index 0000000..8f0acad
 --- /dev/null
 +++ b/tests/native/dock_peer.m
 @@ -0,0 +1,88 @@
@@ -1678,7 +1768,7 @@ index 0000000000000000000000000000000000000000..8f0acad8069a8d665f5daa98875da437
 +}
 diff --git a/tests/native/dock_rect.h b/tests/native/dock_rect.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..708365d7b33fe1e932fb2b08a3d50e270e910eeb
+index 0000000..708365d
 --- /dev/null
 +++ b/tests/native/dock_rect.h
 @@ -0,0 +1,6 @@
@@ -1690,7 +1780,7 @@ index 0000000000000000000000000000000000000000..708365d7b33fe1e932fb2b08a3d50e27
 +                    int keyboard, int touch, void *menu, void *container);
 diff --git a/tests/native/dock_rect.m b/tests/native/dock_rect.m
 new file mode 100644
-index 0000000000000000000000000000000000000000..09f1f551f4429db81f7ef4a39e9c36f82cc32240
+index 0000000..09f1f55
 --- /dev/null
 +++ b/tests/native/dock_rect.m
 @@ -0,0 +1,65 @@
@@ -1761,7 +1851,7 @@ index 0000000000000000000000000000000000000000..09f1f551f4429db81f7ef4a39e9c36f8
 +}
 diff --git a/tests/native/dock_rect.swift b/tests/native/dock_rect.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..8187a407eb9d7d44d8494e4754efe78cae90b312
+index 0000000..8187a40
 --- /dev/null
 +++ b/tests/native/dock_rect.swift
 @@ -0,0 +1,21 @@
@@ -1788,7 +1878,7 @@ index 0000000000000000000000000000000000000000..8187a407eb9d7d44d8494e4754efe78c
 +}
 diff --git a/tests/native/dock_tables.c b/tests/native/dock_tables.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..eefa721f742dcc174622d89d40c536d565d3b4be
+index 0000000..eefa721
 --- /dev/null
 +++ b/tests/native/dock_tables.c
 @@ -0,0 +1,76 @@
@@ -1870,7 +1960,7 @@ index 0000000000000000000000000000000000000000..eefa721f742dcc174622d89d40c536d5
 +}
 diff --git a/tests/native/dock_xpc.c b/tests/native/dock_xpc.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..e7789cb6a8b279d2f58cc41b8e4869d7f14db9ce
+index 0000000..e7789cb
 --- /dev/null
 +++ b/tests/native/dock_xpc.c
 @@ -0,0 +1,34 @@
@@ -1908,9 +1998,114 @@ index 0000000000000000000000000000000000000000..e7789cb6a8b279d2f58cc41b8e4869d7
 +    puts("DockHelper registered only for the system Dock");
 +    return 0;
 +}
+diff --git a/tests/native/stack_layout_cache.c b/tests/native/stack_layout_cache.c
+new file mode 100644
+index 0000000..94ad661
+--- /dev/null
++++ b/tests/native/stack_layout_cache.c
+@@ -0,0 +1,99 @@
++// Test the actual host.c stack decoder and both entry points, isolated from loader dependencies.
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <pthread.h>
++#include <assert.h>
++#include <malloc/malloc.h>
++typedef unsigned long word;
++static uint32_t code[1<<20];
++static word sites[16], __arm_text_base, __arm_text_size, allocs, bytes, released;
++static __thread word a2x_native_lr;
++unsigned a64_code_gen;
++#define A2X_GUEST_BASE 0x100000000UL
++#define A2X_GUEST_LEN 0x260000000UL
++static const void *a2x_code_view(word a) {return (const void *)a;}
++static void *track(void *p) {
++    assert(p);
++    __atomic_add_fetch(&bytes, malloc_size(p), __ATOMIC_RELAXED);
++    __atomic_add_fetch(&allocs, 1, __ATOMIC_RELAXED);
++    return p;
++}
++#define malloc(n) track(malloc(n))
++#define calloc(n,s) track(calloc(n,s))
++#define free(p) do {__atomic_add_fetch(&released, 1, __ATOMIC_RELAXED); free(p);} while(0)
++#include "section.inc"
++#undef malloc
++#undef calloc
++#undef free
++
++static void test(word lr, int packed) {
++    word src[65], out[65];
++    for(int i=0;i<65;i++) src[i]=0x12345678abcdef01UL+i;
++    a2x_native_lr=lr;
++    for(int swift=0;swift<2;swift++) {
++        int width=swift?64:16;
++        memset(out,0xaa,sizeof out);
++        if(swift) assert(a2x_stk_relay(lr,(word)src,out,width)==packed);
++        else __arm2x86_stack_args((word)src,out);
++        assert(out[width]==0xaaaaaaaaaaaaaaaaUL);
++        if(!packed) {
++            for(int i=0;i<width;i++) assert(out[i]==(swift?0xaaaaaaaaaaaaaaaaUL:src[i]));
++        } else {
++            assert(out[0]==0xabcdef01 && out[1]==0x12345678);
++            for(int i=2;i<width;i++) assert(out[i]==src[i-1]);
++        }
++    }
++}
++static void *worker(void *arg) {
++    for(unsigned i=0;i<25000;i++) {
++        unsigned idx=(i+(word)arg)%16;
++        test(sites[idx],idx%2);
++    }
++    return 0;
++}
++int main(void) {
++    __arm_text_base=(word)code;
++    __arm_text_size=sizeof code;
++    int count=0;
++    // Force wrap-around: these addresses all hash to the last slot.
++    for(int i=4;i<(1<<20) && count<16;i++) {
++        word lr=(word)&code[i];
++        if((((lr>>2)*0x9E3779B97F4A7C15UL)>>(64-A2X_STK_BITS))!=A2X_STK_SITES-1) continue;
++        code[i-4]=0xd65f03c0; // ret
++        code[i-3]=(count%2)?0xb90003e0:0xd503201f; // str w0,[sp] or nop
++        code[i-2]=(count%2)?0xb90007e1:0xd503201f; // str w1,[sp,#4] or nop
++        code[i-1]=0x94000000; // bl
++        sites[count++]=lr;
++    }
++    assert(count==16);
++    for(unsigned i=0;i<100000;i++) test(sites[i%16],i%2);
++    printf("100000 C + 100000 Swift: allocations=%lu frees=%lu allocated_bytes=%lu\n",allocs,released,bytes);
++    assert(!allocs && !released);
++    test(0,0); test(0xdead5a2cbeefUL,0); test(sites[1]+2,0); test((word)code-4,0);
++    word out[16]; memset(out,0x55,sizeof out);
++    assert(!a2x_stk_relay(sites[1],0,out,16) && out[0]==0x5555555555555555UL);
++    __arm2x86_stack_args(0,out);
++    for(int i=0;i<16;i++) assert(out[i]==0);
++    assert(sizeof a2x_stk_site <= 1024*1024);
++    struct a2x_stk_layout scratch;
++    const struct a2x_stk_layout *old=a2x_stk_lookup(sites[1],&scratch);
++    assert(old!=&scratch && !old->plain);
++    assert(a2x_stk_lookup(sites[15],&scratch)==&scratch);
++    ((uint32_t*)sites[1])[-2]=((uint32_t*)sites[1])[-3]=0xd503201f;
++    ++a64_code_gen;
++    test(sites[1],0);
++    assert(!old->plain && old->n==2);
++    ((uint32_t*)sites[1])[-3]=0xb90003e0;
++    ((uint32_t*)sites[1])[-2]=0xb90007e1;
++    ++a64_code_gen;
++    memset(a2x_stk_site,0,sizeof a2x_stk_site);
++    a2x_stk_site[A2X_STK_SITES-1].lr=1; // Simulate an interrupted publisher.
++    pthread_t threads[8];
++    for(word i=0;i<8;i++) assert(!pthread_create(&threads[i],0,worker,(void*)i));
++    for(int i=0;i<8;i++) assert(!pthread_join(threads[i],0));
++    assert(!allocs && !released && a2x_stk_site[A2X_STK_SITES-1].lr==1);
++    printf("generation change, held reader, busy slot, wrap-around, 8 threads x 25000 pairs PASS; table=%zu bytes\n",sizeof a2x_stk_site);
++    puts("PASS");
++}
 diff --git a/tests/native/test_dock.sh b/tests/native/test_dock.sh
 new file mode 100755
-index 0000000000000000000000000000000000000000..7f3b63893fff8f80e2ae00bc2e57580e458d900b
+index 0000000..7f3b638
 --- /dev/null
 +++ b/tests/native/test_dock.sh
 @@ -0,0 +1,85 @@
@@ -1999,3 +2194,34 @@ index 0000000000000000000000000000000000000000..7f3b63893fff8f80e2ae00bc2e57580e
 +        dock_lowering.m -framework Metal -framework Foundation -o "$tmp/lowering"
 +    "$tmp/lowering" "$translator"
 +fi
+diff --git a/tests/test_stack_layout_cache.py b/tests/test_stack_layout_cache.py
+new file mode 100644
+index 0000000..de47fc4
+--- /dev/null
++++ b/tests/test_stack_layout_cache.py
+@@ -0,0 +1,25 @@
++"""Exercise the host's actual stack argument decoder, without loading a guest."""
++from pathlib import Path
++import platform
++import subprocess
++import tempfile
++import unittest
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++@unittest.skipUnless(platform.system() == "Darwin", "macOS host")
++class StackLayoutCache(unittest.TestCase):
++    def test_collision_and_reentry(self):
++        host = (ROOT / "source/interp/host.c").read_text()
++        start = host.index("#define A2X_STK_ARGS ")
++        stop = host.index("/* WHICH ARGUMENTS ARE FUNCTION POINTERS", start)
++        with tempfile.TemporaryDirectory() as tmp:
++            path = Path(tmp)
++            (path / "section.inc").write_text(host[start:stop])
++            binary = path / "test"
++            subprocess.run(
++                ["cc", "-O2", "-I", tmp, str(ROOT / "tests/native/stack_layout_cache.c"), "-o", str(binary)],
++                check=True,
++            )
++            subprocess.run([str(binary)], check=True, timeout=30)

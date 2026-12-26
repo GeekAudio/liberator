@@ -1,0 +1,283 @@
+diff --git a/source/nvidia/plugin/nvmtl_mem.h b/source/nvidia/plugin/nvmtl_mem.h
+index 4cae82e..2a590cd 100644
+--- a/source/nvidia/plugin/nvmtl_mem.h
++++ b/source/nvidia/plugin/nvmtl_mem.h
+@@ -1,4 +1,4 @@
+-/* nvmtl_mem.h - every VkDeviceMemory this process allocates, with its base GPU address, for a fault report.
++/* nvmtl_mem.h - live and recent VkDeviceMemory allocations, with its base GPU address, for a fault report.
+ 
+    NVK maps a device memory once: a buffer bound at offset 0 answers the memory's base address, and an image bound at
+    offset O lives at base + O. So a fault address resolves to a memory (which kind of allocation, how large, created
+@@ -17,11 +17,33 @@ typedef struct { const void *img, *mem; uint64_t off; } nvmtl_mb_entry;
+ enum { NVMTL_MB_N = 4096 };
+ typedef struct { nvmtl_mb_entry e[NVMTL_MB_N]; uint32_t n; } nvmtl_mb_state;   /* the last image binds: image -> memory + offset */
+ 
++/* These fault-report tables live for the lifetime of the device. At a capacity
++   boundary keep all live resources and the last 2048 creations, in order. Only
++   compact when this buys at least a quarter of the table, so the linear work
++   is amortized. The caller holds the same lock as for realloc. */
++enum { NVMTL_HISTORY_RECENT = 2048 };
++static inline void nvmtl_mm_compact(nvmtl_mm_state *s)
++{
++    if (s->n < 2 * NVMTL_HISTORY_RECENT) return;
++    uint32_t end = s->n - NVMTL_HISTORY_RECENT, dead = 0;
++    for (uint32_t i = 0; i < end; i++) dead += s->e[i].died != 0;
++    if (dead < s->n / 4) return;
++    uint32_t n = 0;
++    s->unbased = 0;
++    for (uint32_t i = 0; i < s->n; i++) {
++        if (i < end && s->e[i].died) continue;
++        if (!s->e[i].base) s->unbased++;
++        s->e[n++] = s->e[i];
++    }
++    s->n = n;
++}
++
+ /* "ALIVE" or "DIED at seq N" */
+ static inline const char *nvmtl_mm_liveness(uint64_t died, char *buf, size_t cap) { if (died) snprintf(buf, cap, "DIED at seq %llu", (unsigned long long)died); else snprintf(buf, cap, "ALIVE"); return buf; }
+ static inline uint32_t nvmtl_mm_add(nvmtl_mm_state *s, const void *mem, uint64_t base, uint64_t size, uint32_t type, const char *kind, uint64_t seq)
+ {
+     if (!mem) return 0;
++    if (s->n == s->cap) nvmtl_mm_compact(s);
+     if (s->n == s->cap) { const uint32_t cap = s->cap ? s->cap * 2 : 1024; nvmtl_mm_entry *e = (nvmtl_mm_entry *)realloc(s->e, (size_t)cap * sizeof *e); if (!e) return 0; s->e = e; s->cap = cap; }
+     nvmtl_mm_entry *e = &s->e[s->n++];
+     e->mem = mem; e->base = base; e->size = size; e->type = type; e->seq = seq; e->died = 0; snprintf(e->kind, sizeof e->kind, "%s", kind ? kind : "?");
+@@ -49,7 +71,7 @@ static inline const nvmtl_mm_entry *nvmtl_mm_at(const nvmtl_mm_state *s, uint64_
+ static inline void nvmtl_mm_describe(const nvmtl_mm_state *s, uint64_t addr, char *line, size_t cap)
+ {
+     const nvmtl_mm_entry *e = nvmtl_mm_at(s, addr);
+-    if (!e) { snprintf(line, cap, "0x%llx is in no memory this process ever mapped (%u memories, %llu without a base address)", (unsigned long long)addr, s->n, (unsigned long long)s->unbased); return; }
++    if (!e) { snprintf(line, cap, "0x%llx is in no retained memory record (%u memories, %llu without a base address)", (unsigned long long)addr, s->n, (unsigned long long)s->unbased); return; }
+     char lv[40]; nvmtl_mm_liveness(e->died, lv, sizeof lv);
+     snprintf(line, cap, "0x%llx = %s memory %p (base 0x%llx, size %llu, created seq %llu, %s) + offset %llu", (unsigned long long)addr, e->kind, e->mem,
+              (unsigned long long)e->base, (unsigned long long)e->size, (unsigned long long)e->seq, lv, (unsigned long long)(addr - e->base));
+diff --git a/source/nvidia/plugin/nvmtl_slots.h b/source/nvidia/plugin/nvmtl_slots.h
+index 6f69d6b..207eea3 100644
+--- a/source/nvidia/plugin/nvmtl_slots.h
++++ b/source/nvidia/plugin/nvmtl_slots.h
+@@ -24,7 +24,7 @@ typedef struct { nvmtl_sl_slot *s; uint32_t n; uint64_t writes, allocs, drops; }
+ 
+ typedef struct { const void *img, *mem, *view; uint64_t off, size, seq, died, parked, avail; uint32_t w, h, fmt, storage, placed, pooled, layers, mips, flags, usage, samples, chain; } nvmtl_im_entry;
+ /* parked: in a heap/buffer park since this seq, 0 when in use; size: the memory the image needs (its requirement); avail: the memory it was given from its bind offset (0 = unknown) */
+-/* heads/chain: a hash index over the append-only history - heads[bucket] is 1 + the newest entry of that bucket, each
++/* heads/chain: a hash index over the retained history - heads[bucket] is 1 + the newest entry of that bucket, each
+    entry's chain is 1 + the next older one. Without it every image death, park and reuse scanned the WHOLE history under
+    g_sl_lock: Cyberpunk creates and frees textures every frame, the history only grows, and on 11-07 ~28% of the game's
+    main-thread samples sat in that scan inside -[NVMTLTexture dealloc] (the 100-135 ms hitches). */
+@@ -39,7 +39,7 @@ static inline uint32_t nvmtl_im_bucket(const void *img)
+ typedef struct { const void *view, *img; uint32_t type, base_layer, layers, base_mip, mips; uint32_t s_idx, t_idx; uint64_t s_addr, t_addr, seq, died; uint32_t live_next; } nvmtl_vw_entry;
+ /* type: VkImageViewType + 1 (0 = not recorded); s_/t_: the sampled and storage descriptor indices and the header addresses the view carried (0 = not read); seq/died: created / destroyed */
+ enum { NVMTL_VW_LIVE_BUCKETS = 4096 };
+-/* The history remains append-only. Only live records participate in the hot-path index.
++/* Only live records participate in the hot-path index.
+    Indices, rather than pointers, survive growth of the history allocation. Callers retain
+    the existing state lock for both the records and the index. */
+ typedef struct { nvmtl_vw_entry *e; uint32_t n, cap, indexed_n, live_heads[NVMTL_VW_LIVE_BUCKETS]; } nvmtl_vw_state;
+@@ -87,12 +87,49 @@ static inline void nvmtl_sl_drop(nvmtl_sl_state *s, uint32_t slot, uint64_t seq)
+     s->s[slot].state = 2; s->s[slot].drop_seq = seq; s->drops++;
+ }
+ 
++/* Rebuild both indices after moving records. Image IDs are only used to
++   set parameters immediately after insertion, before releasing g_sl_lock. */
++static inline void nvmtl_im_compact(nvmtl_im_state *s)
++{
++    if (s->n < 2 * NVMTL_HISTORY_RECENT) return;
++    uint32_t end = s->n - NVMTL_HISTORY_RECENT, dead = 0;
++    for (uint32_t i = 0; i < end; i++) dead += s->e[i].died != 0;
++    if (dead < s->n / 4) return;
++    memset(s->heads, 0, sizeof s->heads);
++    uint32_t n = 0;
++    for (uint32_t i = 0; i < s->n; i++) {
++        if (i < end && s->e[i].died) continue;
++        uint32_t b = nvmtl_im_bucket(s->e[i].img);
++        s->e[n] = s->e[i];
++        s->e[n].chain = s->heads[b];
++        s->heads[b] = ++n;
++    }
++    s->n = n;
++}
++static inline void nvmtl_vw_compact(nvmtl_vw_state *s)
++{
++    if (s->n < 2 * NVMTL_HISTORY_RECENT) return;
++    uint32_t end = s->n - NVMTL_HISTORY_RECENT, dead = 0;
++    for (uint32_t i = 0; i < end; i++) dead += s->e[i].died != 0;
++    if (dead < s->n / 4) return;
++    uint32_t n = 0;
++    for (uint32_t i = 0; i < s->n; i++) {
++        if (i < end && s->e[i].died) continue;
++        s->e[n++] = s->e[i];
++    }
++    s->n = n;
++    s->indexed_n = 0;
++    nvmtl_vw_live_sync(s);
++}
++
+ static inline uint32_t nvmtl_im_add(nvmtl_im_state *s, const void *img, const void *mem, uint64_t off, uint64_t size, const void *view,
+                                     uint32_t w, uint32_t h, uint32_t fmt, uint32_t storage, uint32_t placed, uint32_t pooled, uint64_t seq)
+ {
+     if (!img) return 0;
++    if (s->n == s->cap) nvmtl_im_compact(s);
+     if (s->n == s->cap) { const uint32_t cap = s->cap ? s->cap * 2 : 4096; nvmtl_im_entry *e = (nvmtl_im_entry *)realloc(s->e, (size_t)cap * sizeof *e); if (!e) return 0; s->e = e; s->cap = cap; }
+     nvmtl_im_entry *e = &s->e[s->n++];
++    memset(e, 0, sizeof *e);
+     e->img = img; e->mem = mem; e->off = off; e->size = size; e->view = view; e->w = w; e->h = h; e->fmt = fmt; e->storage = storage; e->placed = placed; e->pooled = pooled; e->seq = seq; e->died = 0; e->parked = 0;
+     { const uint32_t b = nvmtl_im_bucket(img); e->chain = s->heads[b]; s->heads[b] = s->n; }   /* s->n is already 1 + this entry */
+     s->live++;
+@@ -116,6 +153,7 @@ static inline void nvmtl_im_recycled(nvmtl_im_state *s, const void *img) { nvmtl
+ static inline void nvmtl_vw_add_ex(nvmtl_vw_state *s, const void *view, const void *img, uint32_t type1, uint32_t base_layer, uint32_t layers, uint32_t base_mip, uint32_t mips)
+ {
+     if (!view || !img) return;
++    if (s->n == s->cap) nvmtl_vw_compact(s);
+     if (s->n == s->cap) { const uint32_t cap = s->cap ? s->cap * 2 : 4096; nvmtl_vw_entry *e = (nvmtl_vw_entry *)realloc(s->e, (size_t)cap * sizeof *e); if (!e) return; s->e = e; s->cap = cap; }
+     nvmtl_vw_live_sync(s);
+     nvmtl_vw_entry *e = &s->e[s->n++]; e->view = view; e->img = img; e->type = type1; e->base_layer = base_layer; e->layers = layers; e->base_mip = base_mip; e->mips = mips;
+@@ -156,7 +194,7 @@ static inline uint32_t nvmtl_vw_dump(const nvmtl_vw_state *s, FILE *f)
+                 e->t_idx, (unsigned long long)e->t_addr, e->type ? e->type - 1 : 0, e->base_layer, e->layers, e->base_mip, e->mips, (unsigned long long)e->seq, (unsigned long long)e->died); }
+     return s->n;
+ }
+-/* Every view that ever held descriptor index idx (either role), oldest first: the index's history. Emits one line per
++/* Every retained view that held descriptor index idx (either role), oldest first: the index's history. Emits one line per
+    holder and a verdict; returns how many holders. */
+ static inline unsigned nvmtl_vw_index_history(const nvmtl_vw_state *vw, const nvmtl_im_state *im, uint32_t idx, const void *now_view, nvmtl_sl_emit emit, void *ctx)
+ {
+diff --git a/source/nvidia/plugin/nvmtl_vk.c b/source/nvidia/plugin/nvmtl_vk.c
+index 55b30e0..02d597b 100644
+--- a/source/nvidia/plugin/nvmtl_vk.c
++++ b/source/nvidia/plugin/nvmtl_vk.c
+@@ -297,7 +297,7 @@ static void nvmtl_fx_note_barrier(VkCommandBuffer cb, VkPipelineStageFlags ss, V
+ static nvmtl_pl_state g_pl; static pthread_mutex_t g_pl_lock = PTHREAD_MUTEX_INITIALIZER;
+ // Live GPU ranges (nvmtl_live.h): every buffer with a device address, from creation to destruction, for the fault file.
+ static nvmtl_lv_state g_lv; static pthread_mutex_t g_lv_lock = PTHREAD_MUTEX_INITIALIZER;
+-// Heap slots and images (nvmtl_slots.h): what each bindless slot's descriptors name, and every image's lifetime, for the fault report.
++// Heap slots and images (nvmtl_slots.h): what each bindless slot's descriptors name, and retained image lifetimes, for the fault report.
+ static nvmtl_sl_state g_sl; static nvmtl_im_state g_im; static nvmtl_vw_state g_vw; static pthread_mutex_t g_sl_lock = PTHREAD_MUTEX_INITIALIZER;
+ int nvmtl_resid_describe_slot(uint32_t slot, char *out, size_t cap);   /* NVMTLEmbedded.m: the live texture object holding a slot */
+ void nvmtl_heaps_dump(FILE *f, void (*emit)(void *, const char *));   /* NVMTLObjects.m: every live app heap at device loss */
+@@ -3651,7 +3651,12 @@ static void nvmtl_bl_forget(const void *view)
+ }
+ static PFN_vkDestroyImageView g_bl_real_destroy_view;
+ static VKAPI_ATTR void VKAPI_CALL nvmtl_bl_destroy_view(VkDevice d, VkImageView v, const VkAllocationCallbacks *a)
+-{ nvmtl_bl_forget((const void *)v); g_bl_real_destroy_view(d, v, a); }
++{
++    /* Include temporary and deferred views, not just texture-owned views. */
++    nvmtl_vw_note_died((const void *)v);
++    nvmtl_bl_forget((const void *)v);
++    g_bl_real_destroy_view(d, v, a);
++}
+ void nvmtl_bl_hook_destroy(void) { if (!g_bl_real_destroy_view && pvkDestroyImageView) { g_bl_real_destroy_view = pvkDestroyImageView; pvkDestroyImageView = nvmtl_bl_destroy_view; } }
+ // A run of `count` consecutive bindless slots for a texture view pool, so base + index addresses a view. Taken from
+ // never-used slots only (the recycled ones are scattered); 0 when the heap has no run left. Each slot starts as the
+@@ -6866,7 +6871,7 @@ static void nvmtl_fault_file_write(nvk_cmdbuf *c)
+     nvmtl_tabshadow_census(f);
+     {   char line[200]; snprintf(line, sizeof line, "fault context: the plugin uses one VkQueue (%p, family %u): every command buffer, the dying one included, and NVK's SET_TEX_HEADER_POOL re-emits go through it", (void *)g_queue, g_qfam); nvmtl_fx_emit_both(f, line); }
+     nvmtl_loss_section(f, "table shadow");
+-    {   // every image this process made: memory, bind, shape, requirement, lifetime
++    {   // live and recent images: memory, bind, shape, requirement, lifetime
+         lk = nvmtl_loss_mutex_lock(&g_sl_lock, "g_sl_lock"); const uint32_t nimg = nvmtl_im_dump(&g_im, f); if (lk) pthread_mutex_unlock(&g_sl_lock);
+         nvlog_every("fault context: %u images written to the fault file with their memory, bind, shape, requirement and lifetime", nimg);
+     }
+@@ -6904,7 +6909,7 @@ static void nvmtl_fault_file_write(nvk_cmdbuf *c)
+         fprintf(f, "page cached 0x%llx 0x%llx %llu seq %llu\n", (unsigned long long)a, (unsigned long long)(a + pbytes), (unsigned long long)pbytes, (unsigned long long)g_keep_page[i]->life.last_seq); }
+     if (lk) pthread_mutex_unlock(&g_keep_lock);
+     nvmtl_loss_section(f, "address pages");
+-    {   // every heap slot's health, and every image this process made, with its lifetime
++    {   // every heap slot's health, and live and recent images, with its lifetime
+         const nvmtl_sl_dummies d = { { g_dummyImg.view, NULL, nvmtl_heap_storage_dummy(), g_dummyTexView, g_dummyTexView } };   // the heap's storage dummy (2D array when it exists)
+         lk = nvmtl_loss_mutex_lock(&g_sl_lock, "g_sl_lock");
+         nvmtl_sl_census(&g_sl, &g_im, &g_vw, &d, nvmtl_fx_emit_both, f);
+@@ -8728,9 +8733,9 @@ void nvmtl_vk_image_destroy(nvk_image *i)
+ }
+ static void nvmtl_vk_image_destroy_now(nvk_image *i)
+ {
+-    if (!i->img) { if (i->view) { nvmtl_vw_note_died(i->view); pvkDestroyImageView(g_dev, (VkImageView)i->view, NULL); i->view = NULL; } return; }   // a view held by the grace (texel entries: nvmtl_image_grace_reap)
++    if (!i->img) { if (i->view) { pvkDestroyImageView(g_dev, (VkImageView)i->view, NULL); i->view = NULL; } return; }   // a view held by the grace (texel entries: nvmtl_image_grace_reap)
+     nvmtl_vk_image_upload_barrier(i);   // an async upload must finish before we free this image's memory (#96)
+-    if (i->view) { nvmtl_vw_note_died(i->view); pvkDestroyImageView(g_dev, (VkImageView)i->view, NULL); }
++    if (i->view) { pvkDestroyImageView(g_dev, (VkImageView)i->view, NULL); }
+     nvmtl_dlss_views_drop((VkImage)i->img);   // DLSS's own views of this image go with it
+     pvkDestroyImage(g_dev, (VkImage)i->img, NULL);
+     if (i->pool) { if (i->sysmem) g_sys_bytes -= i->alloc; else g_vram_bytes -= i->alloc; image_pool_release(i); }
+@@ -8814,7 +8819,7 @@ void nvmtl_vk_image_free_backing(nvk_image *o)
+ {
+     if (g_state != 1 || !o || !o->img) return;
+     pthread_mutex_lock(&g_sl_lock); nvmtl_im_died(&g_im, o->img, g_cmd_submitted); pthread_mutex_unlock(&g_sl_lock);
+-    if (o->view) { nvmtl_vw_note_died(o->view); pvkDestroyImageView(g_dev, (VkImageView)o->view, NULL); }
++    if (o->view) { pvkDestroyImageView(g_dev, (VkImageView)o->view, NULL); }
+     pvkDestroyImage(g_dev, (VkImage)o->img, NULL);
+     if (o->mem) { pvkFreeMemory(g_dev, (VkDeviceMemory)o->mem, NULL); g_alloc_bytes -= o->alloc; if (o->sysmem) { g_sys_bytes -= o->alloc; g_sys_align -= (o->alloc + 65535ull) & ~65535ull; } else { g_vram_bytes -= o->alloc; g_img_align -= (o->alloc + 65535ull) & ~65535ull; nvmtl_vk_budget_discharge(o->alloc); }    }
+     memset(o, 0, sizeof *o);
+diff --git a/source/nvidia/tools/test_history.c b/source/nvidia/tools/test_history.c
+new file mode 100644
+index 0000000..c979e28
+--- /dev/null
++++ b/source/nvidia/tools/test_history.c
+@@ -0,0 +1,56 @@
++/* cc -I plugin tools/test_history.c -o test_history && ./test_history */
++#include "nvmtl_slots.h"
++#include <assert.h>
++
++static nvmtl_mm_state mm;
++static nvmtl_im_state im;
++static nvmtl_vw_state vw;
++static const void *handle(uintptr_t n) { return (const void *)(n << 8); }
++
++static void record(uintptr_t key, uint32_t seq, int live)
++{
++    const void *h = handle(key);
++    assert(nvmtl_mm_add(&mm, h, key == 1 ? 0 : 4096 * key, 4096, 0, "texture", seq));
++    uint32_t id = nvmtl_im_add(&im, h, h, 0, 4096, h, 32, 32, 1, 0, 0, 0, seq);
++    assert(id && !im.e[id - 1].layers);
++    nvmtl_im_set_params(&im, id, 3, 1, 0, 1, 1, 4096);
++    nvmtl_vw_add(&vw, h, h);
++    assert(nvmtl_vw_find_live(&vw, h));
++    if (!live) {
++        nvmtl_mm_died(&mm, h, seq);
++        nvmtl_im_died(&im, h, seq);
++        nvmtl_vw_died(&vw, h, seq);
++    }
++}
++
++int main(void)
++{
++    record(1, 1, 1);
++    nvmtl_im_parked(&im, handle(1), 42);
++    for (uint32_t i = 2; i <= 200000; i++) record(i, i, 0);
++    assert(im.live == 1 && mm.live == 1 && mm.unbased == 1);
++    assert(im.cap == 4096 && mm.cap == 4096 && vw.cap == 4096);
++    assert(!nvmtl_im_by_img(&im, handle(2)) && !nvmtl_mm_by_mem(&mm, handle(2)));
++    assert(!nvmtl_vw_find(&vw, handle(2)));
++    assert(nvmtl_vw_find_live(&vw, handle(1)));
++    assert(nvmtl_im_by_img(&im, handle(1))->parked == 42);
++    assert(nvmtl_mm_by_mem(&mm, handle(1))->seq == 1);
++    for (uint32_t i = 200001 - NVMTL_HISTORY_RECENT; i <= 200000; i++) {
++        assert(nvmtl_im_by_img(&im, handle(i))->died == i);
++        assert(nvmtl_vw_find(&vw, handle(i))->died == i);
++        assert(!nvmtl_vw_find_live(&vw, handle(i)));
++        assert(nvmtl_mm_at(&mm, 4096ull * i)->died == i);
++    }
++    /* Reused handle, then enough live objects to force real growth and index rebuilds. */
++    for (uint32_t i = 200000; i < 210000; i++) record(i, i + 1, 1);
++    assert(im.live == 10001 && mm.live == 10001 && mm.unbased == 1);
++    for (uint32_t i = 200000; i < 210000; i++) {
++        assert(nvmtl_im_by_img(&im, handle(i))->seq == i + 1);
++        assert(nvmtl_vw_find_live(&vw, handle(i)) == nvmtl_vw_find(&vw, handle(i)));
++        assert(nvmtl_mm_by_mem(&mm, handle(i))->seq == i + 1);
++    }
++    assert(nvmtl_im_by_view(&im, &vw, handle(1))->layers == 3);
++    puts("PASS: 200000 creations, recent history, parked image, handle reuse, 10001 live resources");
++    free(im.e); free(vw.e); free(mm.e);
++    return 0;
++}
+diff --git a/source/nvidia/tools/test_slots.c b/source/nvidia/tools/test_slots.c
+index 9b1db7c..faabb0b 100644
+--- a/source/nvidia/tools/test_slots.c
++++ b/source/nvidia/tools/test_slots.c
+@@ -39,7 +39,7 @@ int main(void)
+     { char ml[300]; nvmtl_mm_describe(&mm, 0x2ef822000ull, ml, sizeof ml);
+       ARM("an address inside a live memory resolves to it with the offset", strstr(ml, "0x2ef822000 = nvmtl_vk_heap_create_body memory 0xaa (base 0x2ef000000, size 67108864, created seq 90, ALIVE) + offset 8527872") != NULL);
+       nvmtl_mm_describe(&mm, 0x1ull, ml, sizeof ml);
+-      ARM("an address in no memory says so (negative control)", strstr(ml, "is in no memory this process ever mapped (1 memories, 0 without a base address)") != NULL);
++      ARM("an address in no memory says so (negative control)", strstr(ml, "is in no retained memory record (1 memories, 0 without a base address)") != NULL);
+       nvmtl_mm_died(&mm, memA, 777); nvmtl_mm_describe(&mm, 0x2ef822000ull, ml, sizeof ml);
+       ARM("after the memory is freed the same address resolves to it as DIED", strstr(ml, "DIED at seq 777) + offset 8527872") != NULL && mm.live == 0);
+       nvmtl_mm_add(&mm, memA, 0x300000000ull, 4096, 1, "reuse", 800);

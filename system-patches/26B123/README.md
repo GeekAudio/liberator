@@ -1,4 +1,4 @@
-# Liberator Beta 12 系统修复补丁 · 26B123 R2
+# Liberator Beta 12 系统修复补丁 · 26B123 R3
 
 目标为 Intel x86_64 上运行的 macOS 27.2（26B123）。[修复清单与实测边界](CHANGES.md)列出了适用症状、对应组件和原始 PR。下文命令从解压目录运行。
 
@@ -6,6 +6,8 @@
 
 | 用途 | 补丁名 | 需要处理的组件 |
 | --- | --- | --- |
+| WindowServer 等进程的 128 B 堆增长 | `a2x-stack-cache` | 通用 A2X 宿主及碰撞回归 |
+| 驱动内存、图像和视图记录持续增长 | `nvmtl-history` | NVMTL 插件及保留策略测试 |
 | 访达搜索、Spotlight 回调 | `finder-spotlight` | Finder 与索引服务的 A2X 宿主 |
 | Dock 右键菜单定位和首次显示 | `dock` | A2X 宿主与分派、NVMTL、着色器转译器。已含日历补丁 |
 | 只修复日历星期 | `calendar` | NVMTL 插件 |
@@ -20,13 +22,26 @@
 
 **一个输出目录只放一个组件。** 每份补丁均从同一干净基线生成。不同宿主修改的文件有重叠，不能把它们当成按编号连续安装的更新。不要用测试宿主替换通用宿主。包中没有系统安装器。
 
-## R2 新增的设置图标修复
+## R3 构建与测试
 
-R1 的 12 份补丁原样保留。新增 [#92](https://github.com/nullmoth/liberator/pull/92) 对应的 `settings-metal`。Beta 12 的 NVMTL 规则强制 `iconservicesagent` 用 CPU 渲染，部分图标只剩底色。在 26B123、单张 RTX 3080（10de:2206）、匹配原版 NVMTL、NVK 和规则时，这份补丁允许它使用 Metal。单独更新规则不清空全局图标缓存。原包内容不变。
+15 个入口都以 Beta 12 为基线。`finder-spotlight`、`archive`、`dock` 已合入栈布局修复，别重复叠加。通用宿主使用 `a2x-stack-cache`，导出后在源码目录运行 `python3 -m unittest tests.test_stack_layout_cache`。构建时给 `build-host.sh` 的首个参数传 `a2x-stack-cache`。独立测试构建不含本机系统宿主的权限配置。
+
+单独导出 `nvmtl-history` 后，在 `source/nvidia` 分别执行以下测试。实卡对照和限制见 [CHANGES.md](CHANGES.md)。
+
+```sh
+cc -O2 -Iplugin tools/test_slots.c -o test_slots && ./test_slots
+cc -O2 -Iplugin tools/test_history.c -o test_history && ./test_history
+```
+
+复现安装包的驱动源码时，在导出的 `dock` 树中依次应用 `capture.patch`、`webkit-gpu.patch`、`nvmtl-history.patch`，日历已包含。该组合和上游独立驱动补丁的范围不同。
+
+## 继承 R2 的设置图标修复
+
+R2 新增 [#92](https://github.com/nullmoth/liberator/pull/92) 对应的 `settings-metal`。Beta 12 的 NVMTL 规则强制 `iconservicesagent` 用 CPU 渲染，部分图标只剩底色。在 26B123、单张 RTX 3080（10de:2206）、匹配原版 NVMTL、NVK 和规则时，这份补丁允许它使用 Metal。单独更新规则不清空全局图标缓存。原包内容不变。
 
 用下方的 `prepare.py` 导出 `settings-metal` 后，可在导出目录运行 `python3 -m unittest tests.test_settings_icons tests.test_legacy_nvidia_27`。这份补丁自带 32 项 2× 检查。`settings-icons` 和它都新增了 `tests/native/settings_icons.m`，请分开导出。检查 1×、2× 及「隐私与安全性」时，直接使用本包 `tools/` 中覆盖 136 项的版本。
 
-本 ZIP 供源码审阅与构建。需要更新已安装的 Beta 12 或 R1，请使用[同版本预编译包](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-system.2)中的 Install.command，避免为图标问题重装整套驱动。
+本 ZIP 供源码审阅与构建。需要更新已安装的 Beta 12 或 R1，请使用[同版本预编译包](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-system.3)中的 Install.command，避免为图标问题重装整套驱动。
 
 ## 系统设置的两项工具
 
@@ -52,7 +67,7 @@ clang -fobjc-arc -framework Foundation -framework CoreGraphics tools/settings_ic
 要求 Python 3.9 或更高版本、Git 和包含指定基线的本地仓库。已有该提交可省去 clone。示例从本次发布标签及前两次提交取得源码，再导出 Dock 的独立目录。
 
 ```sh
-git clone --depth 3 --branch v0.12.0-system.2 https://github.com/GeekAudio/liberator.git liberator-src
+git clone --depth 3 --branch v0.12.0-system.3 https://github.com/GeekAudio/liberator.git liberator-src
 python3 prepare.py liberator-src
 python3 prepare.py liberator-src dock dock-src
 ```
