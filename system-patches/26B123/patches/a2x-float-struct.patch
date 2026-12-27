@@ -1,0 +1,291 @@
+diff --git a/source/interp/objc_bridge.c b/source/interp/objc_bridge.c
+index 9bfc429..b85b8cf 100644
+--- a/source/interp/objc_bridge.c
++++ b/source/interp/objc_bridge.c
+@@ -2075,7 +2075,7 @@ static void imp_handler(ffi_cif *cif, void *ret, void **args, void *ud) {
+ #define A2X_BV_ARGS 12
+ enum { A2X_BV_INT, A2X_BV_D, A2X_BV_F, A2X_BV_HFAMEM, A2X_BV_HFAREG, A2X_BV_IND, A2X_BV_GPW };
+ struct a2x_bv_arg { unsigned char k, n, isd; unsigned short size; };
+-struct a2x_bv_e { unsigned long imp; unsigned char n; struct a2x_bv_arg a[A2X_BV_ARGS]; };
++struct a2x_bv_e { unsigned long imp; unsigned char n, stack_int; struct a2x_bv_arg a[A2X_BV_ARGS]; };
+ static struct a2x_bv_e a2x_bv_tab[A2X_BV_N];
+ static unsigned a2x_bv_n;
+ /* leaves of a struct's text: *nd doubles, *nf floats, *nw 8-byte integer or pointer words. 0 = something else is in it. */
+@@ -2102,7 +2102,7 @@ static void a2x_bv_put(unsigned long imp, const char *ty) {
+     const char *t = skip_type(ty);
+     if (!t) return;
+     struct a2x_bv_e e; memset(&e, 0, sizeof e); e.imp = imp;
+-    int idx = 0, gi = 2, fi = 0, mem = 0;
++    int idx = 0, gi = 2, fi = 0, mem = 0, packed = 0, words = 0;
+     for (;;) {
+         while (*t >= '0' && *t <= '9') t++;
+         if (*t == '-') { t++; while (*t >= '0' && *t <= '9') t++; }
+@@ -2127,16 +2127,28 @@ static void a2x_bv_put(unsigned long imp, const char *ty) {
+                 mem = 1;
+                 if (fp >= 1 && fp <= 4) { a->k = A2X_BV_HFAMEM; fi += fp; }
+                 else { a->k = A2X_BV_IND; gi++; }
+-            } else if (fp) { a->k = A2X_BV_HFAREG; fi += fp; }
+-            else { a->k = A2X_BV_GPW; a->n = (unsigned char)nw; gi += nw; }
++            } else if (fp) { a->k = A2X_BV_HFAREG; fi += fp; if (nf > 1) packed = 1; }
++            else { a->k = A2X_BV_GPW; a->n = (unsigned char)nw; gi += nw; words = 1; }
+         } else if (c == 'd') { a->k = A2X_BV_D; fi++; }
+         else if (c == 'f') { a->k = A2X_BV_F; fi++; }
+-        else if (strchr("cislqCISLQB@#:*^", c)) { a->k = A2X_BV_INT; gi++; }
++        else if (strchr("cislqCISLQB@#:*^", c)) {
++            /* Darwin arm64 packs narrow stack arguments, unlike x86-64's
++               eight-byte slots. The stack copy below handles whole words only. */
++            if (gi >= 8 && !strchr("qQ@#:*^", c)) return;
++            a->k = A2X_BV_INT; gi++;
++        }
+         else return;
+-        if (gi > 8 || fi > 8) return;
++        if (fi > 8) return;
+         t = nx;
+     }
+-    if (!mem) return;
++    /* TWO TO FOUR FLOATS IN 16 BYTES OR LESS need an entry too: x86-64 packs two floats into each xmm, arm64 gives each its
++       own s register. DockHelper's -popupWithMenu:direction:rect:... takes {FloatRect=ffff}; the guest read left, right, 0, 0
++       for left, top, right, bottom, and every Dock menu opened in the bottom left corner of the screen. */
++    if (!mem && !packed) return;
++    /* past x7 the caller of a2x_tramp_byval copies the x86 stack words from the third one on, which is only the arm64 stack
++       when nothing but single integer words is there */
++    if (gi > 8 && (mem || words)) return;
++    e.stack_int = gi > 8;
+     if (a2x_bv_n >= A2X_BV_N / 2) {
+         static int said; if (!said) { said = 1; fprintf(stderr, "objc_bridge: by-value table full (%u), later IMPs keep the old entry mapping\n", a2x_bv_n); }
+         return;
+@@ -2159,13 +2171,14 @@ int a2x_tramp_byval(unsigned long imp, int is_sret, const unsigned long *gpr, co
+         if (!v) return 0;
+         if (v == imp) { e = &a2x_bv_tab[h]; break; }
+     }
+-    if (!e) return 0;
++    /* The caller's stack copy assumes no hidden result pointer. */
++    if (!e || (is_sret && e->stack_int)) return 0;
+     int g = is_sret ? 1 : 0, xi = 0, fi = 0, ai = 0; const unsigned long *s = stack;
+     xs[ai++] = gpr[g++]; xs[ai++] = gpr[g++];
+     for (int i = 0; i < e->n; i++) {
+         const struct a2x_bv_arg *a = &e->a[i];
+         switch (a->k) {
+-        case A2X_BV_INT: xs[ai++] = g < 6 ? gpr[g++] : *s++; break;
++        case A2X_BV_INT: if (ai < 8) xs[ai++] = g < 6 ? gpr[g++] : *s++; break;
+         case A2X_BV_D: case A2X_BV_F: {
+             memset(vs + 16 * fi, 0, 16);
+             if (xi < 8) memcpy(vs + 16 * fi, xmm + 16 * xi++, 8); else memcpy(vs + 16 * fi, s++, 8);
+diff --git a/tests/native/float_struct_args/main.m b/tests/native/float_struct_args/main.m
+new file mode 100644
+index 0000000..7d97016
+--- /dev/null
++++ b/tests/native/float_struct_args/main.m
+@@ -0,0 +1,52 @@
++/* Regression cases from Raijin451, https://github.com/nullmoth/liberator/issues/93 */
++/* Structs of floats passed by value from native code to a guest method. x86-64 packs two floats into one xmm register,
++   arm64 gives every float its own. NSInvocation is the native caller. Build for arm64 in this folder:
++     swiftc -target arm64-apple-macosx26.0 -import-objc-header shapes.h -parse-as-library -O -c methods.swift -o methods.o
++     clang -arch arm64 -mmacosx-version-min=26.0 -fobjc-arc -c main.m -o main.o
++     swiftc -target arm64-apple-macosx26.0 methods.o main.o -o float_struct_args && codesign -s - float_struct_args
++   and run it on the interpreter. The exit status is the number of failed cases. */
++#import "shapes.h"
++
++@interface NSObject (FloatStructTarget)
++@property NSString *out;
++@end
++
++static int failed;
++
++static void check(const char *selector, int count, void **args, NSString *want) {
++    id target = [[NSClassFromString(@"FloatStructTarget") alloc] init];
++    SEL sel = sel_registerName(selector);
++    NSInvocation *call = [NSInvocation invocationWithMethodSignature:[target methodSignatureForSelector:sel]];
++    call.selector = sel;
++    call.target = target;
++    for (int i = 0; i < count; i++) [call setArgument:args[i] atIndex:2 + i];
++    [call invoke];
++    BOOL ok = [[target out] isEqualToString:want];
++    failed += !ok;
++    printf("%s %s got [%s] want [%s]\n", ok ? "ok  " : "FAIL", selector, [[target out] UTF8String], want.UTF8String);
++}
++
++int main(void) {
++    @autoreleasepool {
++        FourFloats four = {1, 2, 3, 4};
++        TwoFloats p = {1, 2}, q = {3, 4};
++        ThreeFloats three = {1, 2, 3};
++        TwoDoubles doubles = {5, 6};
++        NSRange range = {7, 8};
++        CGRect rect = {{1, 2}, {3, 4}};
++        id a = @"A", c = @"C", z = @"Z";
++        long nine = 9, two = 2, eleven = 11;
++        BOOL yes = 1, no = 0;
++        float x = 7;
++        double y = 8;
++        check("menu:direction:rect:flag:option:off:on:eighth:ninth:", 9,
++              (void *[]){&a, &nine, &four, &yes, &two, &no, &yes, &c, &z}, @"9 1.0,2.0,3.0,4.0 true 2 false true C Z");
++        check("pair:pair:float:double:", 4, (void *[]){&p, &q, &x, &y}, @"1.0,2.0 3.0,4.0 7.0 8.0");
++        check("three:int:", 2, (void *[]){&three, &eleven}, @"1.0,2.0,3.0 11");
++        check("doubles:four:range:", 3, (void *[]){&doubles, &four, &range}, @"5.0,6.0 1.0,2.0,3.0,4.0 7,8");
++        check("bigRect:pair:int:", 3, (void *[]){&rect, &p, &eleven}, @"1.0,2.0,3.0,4.0 1.0,2.0 11");
++        check("plain:float:", 2, (void *[]){&x, &x}, @"7.0 7.0");
++    }
++    printf("failed=%d\n", failed);
++    return failed;
++}
+diff --git a/tests/native/float_struct_args/methods.swift b/tests/native/float_struct_args/methods.swift
+new file mode 100644
+index 0000000..8d601e2
+--- /dev/null
++++ b/tests/native/float_struct_args/methods.swift
+@@ -0,0 +1,34 @@
++// Regression cases from Raijin451, https://github.com/nullmoth/liberator/issues/93
++/* Methods native code enters directly: a Swift class keeps its own implementations, with no bridge wrapper in front. */
++import CoreGraphics
++import Foundation
++
++@objc(FloatStructTarget) public class FloatStructTarget: NSObject {
++    @objc public var out = ""
++
++    /* The shape of DockHelper's -popupWithMenu:direction:rect:...: a struct of four floats among nine arguments. */
++    @objc public func menu(_ first: NSObject, direction: Int, rect r: FourFloats, flag: Bool, option: Int,
++                           off: Bool, on: Bool, eighth: NSObject, ninth: NSObject) {
++        out = "\(direction) \(r.left),\(r.top),\(r.right),\(r.bottom) \(flag) \(option) \(off) \(on) \(eighth) \(ninth)"
++    }
++
++    @objc public func pair(_ p: TwoFloats, pair q: TwoFloats, float x: Float, double y: Double) {
++        out = "\(p.a),\(p.b) \(q.a),\(q.b) \(x) \(y)"
++    }
++
++    @objc public func three(_ p: ThreeFloats, int n: Int) {
++        out = "\(p.a),\(p.b),\(p.c) \(n)"
++    }
++
++    @objc public func doubles(_ p: TwoDoubles, four q: FourFloats, range s: NSRange) {
++        out = "\(p.a),\(p.b) \(q.left),\(q.top),\(q.right),\(q.bottom) \(s.location),\(s.length)"
++    }
++
++    @objc public func bigRect(_ g: CGRect, pair p: TwoFloats, int n: Int) {
++        out = "\(g.origin.x),\(g.origin.y),\(g.size.width),\(g.size.height) \(p.a),\(p.b) \(n)"
++    }
++
++    @objc public func plain(_ x: Float, float y: Float) {
++        out = "\(x) \(y)"
++    }
++}
+diff --git a/tests/native/float_struct_args/run.py b/tests/native/float_struct_args/run.py
+new file mode 100644
+index 0000000..b551612
+--- /dev/null
++++ b/tests/native/float_struct_args/run.py
+@@ -0,0 +1,43 @@
++#!/usr/bin/env python3
++"""Build the ARM64 regression guest and run it with an isolated A2X host."""
++import argparse
++import os
++from pathlib import Path
++import subprocess
++import tempfile
++
++
++def xcrun(*args):
++    return subprocess.check_output(["xcrun", *args], text=True).strip()
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("host", type=Path, help="isolated a2xhost-mac executable")
++    args = parser.parse_args()
++    host = args.host.resolve(strict=True)
++    here = Path(__file__).resolve().parent
++    sdk = os.environ.get("HOST_SDK") or xcrun("--sdk", "macosx", "--show-sdk-path")
++    swift = os.environ.get("SWIFTC") or xcrun("--find", "swiftc")
++    clang = os.environ.get("CLANG") or xcrun("--find", "clang")
++    # Swift's driver uses a Unix-domain socket. Keep its temporary path short.
++    with tempfile.TemporaryDirectory(prefix="fs.", dir="/tmp") as tmp:
++        out = Path(tmp)
++        env = dict(os.environ, TMPDIR=tmp, SDKROOT=sdk)
++        target = "arm64-apple-macosx27.2"
++        def run(*cmd):
++            subprocess.run(cmd, env=env, check=True)
++        run(swift, "-sdk", sdk, "-target", target, "-module-cache-path", str(out/"cache"),
++            "-import-objc-header", str(here/"shapes.h"), "-parse-as-library", "-O",
++            "-c", str(here/"methods.swift"), "-o", str(out/"methods.o"))
++        run(clang, "-target", target, "-isysroot", sdk, "-fobjc-arc",
++            "-c", str(here/"main.m"), "-o", str(out/"main.o"))
++        guest = out/"float_struct_args"
++        run(swift, "-sdk", sdk, "-target", target, str(out/"methods.o"), str(out/"main.o"), "-o", str(guest))
++        run("/usr/bin/codesign", "-fs", "-", str(guest))
++        env["A2X_GUEST"] = str(guest)
++        return subprocess.run([str(host)], env=env).returncode
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/tests/native/float_struct_args/shapes.h b/tests/native/float_struct_args/shapes.h
+new file mode 100644
+index 0000000..5266ddd
+--- /dev/null
++++ b/tests/native/float_struct_args/shapes.h
+@@ -0,0 +1,6 @@
++#import <Foundation/Foundation.h>
++
++typedef struct { float left, top, right, bottom; } FourFloats;
++typedef struct { float a, b; } TwoFloats;
++typedef struct { float a, b, c; } ThreeFloats;
++typedef struct { double a, b; } TwoDoubles;
+diff --git a/tests/native/float_struct_args/test_stack_guard.py b/tests/native/float_struct_args/test_stack_guard.py
+new file mode 100644
+index 0000000..45b4a13
+--- /dev/null
++++ b/tests/native/float_struct_args/test_stack_guard.py
+@@ -0,0 +1,53 @@
++"""Exercise the by-value bridge's stack eligibility rules without a guest."""
++import os
++from pathlib import Path
++import subprocess
++import tempfile
++import unittest
++
++
++class StackGuard(unittest.TestCase):
++    def test_stack_arguments(self):
++        root = Path(__file__).resolve().parents[3]
++        src = (root / "source/interp/objc_bridge.c").read_text()
++        skipq = src[src.index("static const char *skipq("):].splitlines()[0]
++        enc = src[src.index("static const char *enc_end("):src.index("/* A POINTEE")]
++        skip = src[src.index("static const char *skip_block_sig("):src.index("/* A VECTOR TYPE")]
++        bridge = src[src.index("#define A2X_BV_N"):src.index("#define A2X_SRET_N")]
++        test = r"""
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++#define A2X_DBGENV(name) 0
++""" + skipq + "\n" + enc + skip + bridge + r"""
++int main(void) {
++    /* self and selector occupy x0/x1. Six words fill x2..x7. */
++    a2x_bv_put(4, "v@:{Rect=ffff}qqqqqqq");
++    assert(a2x_bv_n == 1);
++    a2x_bv_put(8, "v@:{Rect=ffff}qqqqqqc");
++    a2x_bv_put(12, "v@:{Rect=ffff}qqqqqqs");
++    a2x_bv_put(16, "v@:{Rect=ffff}qqqqqqi");
++    a2x_bv_put(20, "v@:{Rect=ffff}qqqqqqB");
++    assert(a2x_bv_n == 1);
++    unsigned long gp[6] = {0,1,2,3,4,5}, stack[4] = {6,7,8,9}, xs[32] = {0};
++    unsigned char xmm[128] = {0}, vs[512] = {0};
++    float f[4] = {1,2,3,4}, got;
++    memcpy(xmm, f, 8); memcpy(xmm + 16, f + 2, 8);
++    assert(!a2x_tramp_byval(4, 1, gp, stack, xmm, xs, vs));
++    assert(a2x_tramp_byval(4, 0, gp, stack, xmm, xs, vs));
++    for (int i = 0; i < 8; ++i) assert(xs[i] == (unsigned long)i);
++    for (int i = 0; i < 4; ++i) {
++        memcpy(&got, vs + 16*i, 4); assert(got == f[i]);
++    }
++    return 0;
++}
++"""
++        with tempfile.TemporaryDirectory() as tmp:
++            p = Path(tmp)
++            (p / "guard.c").write_text(test)
++            subprocess.run([os.environ.get("CC", "cc"), str(p / "guard.c"), "-o", str(p / "guard")], check=True)
++            subprocess.run([str(p / "guard")], check=True)
++
++
++if __name__ == "__main__":
++    unittest.main()

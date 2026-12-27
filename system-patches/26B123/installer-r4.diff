@@ -1,0 +1,318 @@
+--- a/install.sh
++++ b/install.sh
+@@ -10,7 +10,9 @@
+ N="$ROOT/Library/NullMoth"
+ G="$ROOT/Library/GPUBundles/NVMTLDriver.bundle"
+ R31="$N/GeekAudio-System-26B123-r3.1"
+-S="$R31"
++R4="$N/GeekAudio-System-26B123-r4"
++S="$R4"
++UA="$N/libexec/a2x-userapps.sh"
+ # All releases share a lock, but keep independent restore points.
+ L="$N/.GeekAudio-System-26B123-r1.lock"
+ R1="$N/GeekAudio-System-26B123-r1"
+@@ -33,7 +35,7 @@
+ CACHE_SH=d909dac34ef8e1e7e54b927afb1f253c49d65a1169fed74d5fa9a8264b2ab5cc
+ h_CodeResources=a4bea5a977734f340005cda0e0c1c42ed5e8fbb49b54e2a27bd9f66a6a2bdbb5
+ h_MenuBarAgent=1895425dbd6c12bd80aa8559a1ce84c98bdf41d1664a1ce6b7676ac584586909
+-h_archive_template=289752e50d36a61ffbaacabcb8343f424e2d053c33c964c3e5a034af9a837283
++h_archive_template=e55522c5e8d45ed5787a34fd2e84e67b27f2c8f73776faddd1773da8e0bd96bd
+ h_ControlCenter=e22413b96ae59c4a88128318e4ea62c1ee72e45778fb2d94aec4b16cf27a3f3c
+ h_WindowManager=e17b8aee10927f6c34df039adb510a8c97d9c2db328d62845e063be69a8f3b66
+ h_a2xlaunch=510b83d5d7c17f1c78caed3906bf9dc2abdf9fe7735790e86c46ad14f282435c
+@@ -51,8 +53,12 @@
+ CAT=df38cc4d7b05b69aef94cf28c4ade0cb244d55d60f49a7e1ffc2c1bb1d0240cc
+ CAT_BASE=e516fe2ff902c0dd69f25b9977aeed525c5d5f8600c26dda2bd2ae2faf3aa731
+ CAT_PRE=c5a641e20c6b319ce262f35501e4a33ad371518f3538954234494cdccf245193
+-h_catalyst=0574139c1303d20f424faae87383c426fc22f5e7d0a3bb0dfb54612eb13391c8
+-h_generic=37934c7dd2c4adc031c5eb3f02e07a85a93fa90ef4fe53c4fd6bdf386fb09315
++h_catalyst=dfbb300c4cb21db8813403e074ea6ac4bd3e36dea369e1a308d7056b856cde7a
++R3_MAC=49c2b16ed8fc8928e3e45034f3442689c9d1a1de23b1fcaf8533f5bf85f12038
++R31_CAT=687b3eb6e61d1b10b1c371040f99fcb4d9eb91763503d1439023cfbb87a5d90b
++UA_BASE=4597d0561df87ee2954cb5a9b652338a171455e2dbfe47e7830fb0b0c94f20ad
++h_a2x_userapps_sh=f375c0e72d923af059c6a368176fb4de35365ab2e8ce3aa7849706489dc7fa6b
++h_generic=611d78318345800e4bae1bf28af5693ffbe977f3d8789a48afbadc748bfbf20e
+ 
+ die() { echo "停止 | $*" >&2; exit 1; }
+ sha() { shasum -a 256 < "$1" | cut -d ' ' -f1; }
+@@ -81,6 +87,7 @@
+ match() { [[ "$(digest "$1")" == "$2" ]] || die "与预期版本不一致 $1"; }
+ path_for() {
+     case "$1" in
++        a2x-userapps.sh) echo "$UA" ;;
+         settings-metal) echo "$RULES" ;;
+         nvmtl) echo "$G" ;;
+         a2xhost-mac|a2xhost-cat|a2xlaunch|cacheset.list) echo "$A/$1" ;;
+@@ -100,12 +107,14 @@
+     missing "$R1" || folder "$R1"
+     missing "$R2" || folder "$R2"
+     missing "$R3" || folder "$R3"
++    missing "$R31" || folder "$R31"
+     missing "$S" || folder "$S"
+ }
+ verify_file() {
+     local f="$1" key="$2"
+     case "$key" in
+         settings-metal) [[ -f "$f" && $(digest "$f") == "$METAL_RULES" ]] || return 1 ;;
++        a2x-userapps.sh) [[ -f "$f" && -x "$f" ]] && /bin/bash -n "$f" || return 1 ;;
+         cacheset.list) [[ -f "$f" ]] || return 1 ;;
+         nvmtl) codesign --verify --strict "$f/Contents/MacOS/libnvmtl_translate.dylib" && codesign --verify --strict "$f" || return 1 ;;
+         *) [[ -x "$f" ]] && codesign --verify --strict "$f" || return 1 ;;
+@@ -113,7 +122,8 @@
+ }
+ protect() {
+     local key="$1"
+-    if [[ "$key" == nvmtl || "$key" == settings-metal ]]; then folder "${G%/*}"
++    if [[ "$key" == a2x-userapps.sh ]]; then folder "$N/libexec"
++    elif [[ "$key" == nvmtl || "$key" == settings-metal ]]; then folder "${G%/*}"
+     elif [[ "$key" != a2xhost-mac && "$key" != a2xhost-cat && "$key" != a2xlaunch && "$key" != cacheset.list ]]; then
+         missing "$A/hosts" || folder "$A/hosts"
+         missing "$A/hosts/$key" || folder "$A/hosts/$key"
+@@ -136,6 +146,12 @@
+         S="$R3"
+         match_format 26B123-r3
+         echo '核对 R3 原有组件和备份。'
++        audit
++    fi
++    if ! missing "$R31"; then
++        S="$R31"
++        match_format 26B123-r3.1
++        echo '核对 R3.1 原有组件和备份。'
+         audit
+     fi
+ )
+@@ -150,11 +166,13 @@
+         protect "$key"
+         f=$(path_for "$key")
+         # The first later release that replaced this key holds this layer's file.
+-        if [[ "$S" != "$R31" ]]; then
+-            if [[ "$S" != "$R3" && -f "$R3/complete" && -e "$R3/original/$key" ]]; then
++        if [[ "$S" != "$R4" ]]; then
++            if [[ ( "$S" == "$R1" || "$S" == "$R2" ) && -f "$R3/complete" && -e "$R3/original/$key" ]]; then
+                 f="$R3/original/$key"
+-            elif [[ -f "$R31/complete" && -e "$R31/original/$key" ]]; then
++            elif [[ "$S" != "$R31" && -f "$R31/complete" && -e "$R31/original/$key" ]]; then
+                 f="$R31/original/$key"
++            elif [[ -f "$R4/complete" && -e "$R4/original/$key" ]]; then
++                f="$R4/original/$key"
+             fi
+         fi
+         match "$f" "$new"
+@@ -220,14 +238,15 @@
+     local current
+     current=$(digest "$A/a2xhost-mac")
+     case "$current" in
+-        "$GENERIC"|"$GENERIC_KIT")
++        "$GENERIC"|"$GENERIC_KIT"|"$R3_MAC")
+             verify_file "$A/a2xhost-mac" a2xhost-mac || die '通用宿主签名无效'
+             queue a2xhost-mac 'WindowServer 等共用的 A2X 宿主' "$current" ;;
+-        *) echo '保留 | 通用宿主已更新或不匹配已知 Beta 12 签名版' ;;
+-    esac
+-    if [[ $(digest "$A/a2xhost-cat") == "$CAT" ]] && cat_inputs; then
++        *) echo '保留 | 通用宿主已更新或不匹配已知 Beta 12、R3、R3.1 文件' ;;
++    esac
++    current=$(digest "$A/a2xhost-cat")
++    if [[ "$current" == "$CAT" || "$current" == "$R31_CAT" ]] && cat_inputs; then
+         verify_file "$A/a2xhost-cat" a2xhost-cat || die 'Catalyst 宿主签名无效'
+-        queue a2xhost-cat 'Mac Catalyst 的 A2X 宿主' "$CAT"
++        queue a2xhost-cat 'Mac Catalyst 的 A2X 宿主' "$current"
+     else
+         echo '保留 | Catalyst 宿主已更新，或宿主、模板、a2xpre.dylib 与 Beta 12 不匹配'
+     fi
+@@ -235,8 +254,14 @@
+ plan() {
+     local key pr sum guest f cur group=yes launch
+     plan_hosts
+-    if ! missing "$R3"; then
+-        echo "已检测到 R3，仅补齐匹配的通用和 Catalyst 宿主。本次适用 $n 项。"
++    if [[ -d "$N/libexec" ]] && safe "$N/libexec" && [[ $(digest "$UA") == "$UA_BASE" ]]; then
++        verify_file "$UA" a2x-userapps.sh || die '原版应用转译脚本权限或语法异常'
++        queue a2x-userapps.sh '保护自带 Intel 主程序的应用及内嵌助手' "$UA_BASE"
++    else
++        echo '保留 | A2X 用户应用脚本缺失、已定制或权限不匹配'
++    fi
++    if ! missing "$R3" || ! missing "$R31"; then
++        echo "检测到 R3 或 R3.1，仅升级匹配的宿主与转译脚本。本次适用 $n 项。"
+         return 0
+     fi
+     [[ "$(sha "$profiles")" == "$h_profiles" ]] || die '专用宿主清单损坏'
+@@ -354,6 +379,7 @@
+             codesign -d --entitlements - --xml "$t" > "$S/checked.plist"
+             cmp "$S/common.plist" "$S/checked.plist"
+             rm "$S/common.plist" "$S/checked.plist" ;;
++        a2x-userapps.sh) take payload/a2x-userapps.sh "$t" 755 ;;
+         a2xlaunch) take payload/a2xlaunch "$t" 755 ;;
+         cacheset.list) take payload/cacheset.list "$t" 644 ;;
+         *) host "$key" "$t" ;;
+@@ -433,29 +459,29 @@
+ baseline
+ case "${1:-}" in
+     check)
+-        if missing "$S"; then plan; else echo '发现 R3.1 记录，请用 Verify.command 核对。'; fi
++        if missing "$S"; then plan; else echo '发现 R4 记录，请用 Verify.command 核对。'; fi
+         if mount | grep -F ' on / (' | grep -q 'read-only'; then echo '注意：系统卷只读时无法写入 A2X，安装器不会重新挂载。'; fi
+         exit 0 ;;
+     install|uninstall|verify) [[ "$EUID" == "$OWNER" ]] || die '请使用对应的 .command 入口。' ;;
+     *) die '请使用 Install.command、Verify.command 或 Uninstall.command' ;;
+ esac
+-if [[ "$1" == verify ]]; then audit_previous; match_format 26B123-r3.1; audit; exit 0; fi
++if [[ "$1" == verify ]]; then audit_previous; match_format 26B123-r4; audit; exit 0; fi
+ mkdir -m 700 "$L" || die "安装锁已存在或目录不可写 $L"
+ trap cleanup EXIT
+ trap 'exit 1' INT TERM HUP
+ if [[ "$1" == uninstall ]]; then
+     if missing "$S"; then echo '没有本包的安装记录。'; exit 0; fi
+-    [[ -f "$S/format" && "$(cat "$S/format")" == 26B123-r3.1 ]] || die '未知的备份格式，保留原文件'
++    [[ -f "$S/format" && "$(cat "$S/format")" == 26B123-r4 ]] || die '未知的备份格式，保留原文件'
+     restore || die "回退中止，备份仍在 $S"
+     rm -rf "$S"
+     echo '已回退本包管理的转译组件。请自行重启。'
+     exit 0
+ fi
+ audit_previous
+-if ! missing "$S"; then match_format 26B123-r3.1; audit; echo '已安装，未重写备份。'; exit 0; fi
++if ! missing "$S"; then match_format 26B123-r4; audit; echo '已安装，未重写备份。'; exit 0; fi
+ mkdir -m 700 "$S"
+ started=yes
+-echo 26B123-r3.1 > "$S/format"
++echo 26B123-r4 > "$S/format"
+ mkdir "$S/original" "$S/new"
+ touch "$S/dirs" "$S/plan"
+ take bin/swap "$S/swap" 755
+--- a/Install.command
++++ b/Install.command
+@@ -3,7 +3,7 @@
+ export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
+ cd -P "$(dirname "$0")"
+ here=$PWD
+-echo 'Liberator Beta 12  ·  26B123  ·  GeekAudio R3.1'
++echo 'Liberator Beta 12  ·  26B123  ·  GeekAudio R4'
+ [[ $EUID != 0 ]] || { echo '请在当前桌面账户中双击运行，不要用 sudo 打开 .command。' >&2; exit 2; }
+ shasum -a 256 --strict -c SHA256SUMS --quiet
+ echo '安装包 SHA-256 校验通过。'
+@@ -14,12 +14,12 @@
+ fi
+ 
+ 
+-record=/Library/NullMoth/GeekAudio-System-26B123-r3.1
++record=/Library/NullMoth/GeekAudio-System-26B123-r4
+ admin() {
+     /usr/bin/sudo /usr/bin/env -i HOME=/var/root PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C /bin/bash -c '
+         set -euo pipefail
+         code=$(cat "$1/install.sh")
+-        [[ "$(printf "%s\n" "$code" | shasum -a 256 | cut -d " " -f1)" == "4be9a754c21513519322e16a335fcbbb0faa3c47d47dc1a425fc5fbede15ee5f" ]] || { echo "安装脚本校验失败" >&2; exit 1; }
++        [[ "$(printf "%s\n" "$code" | shasum -a 256 | cut -d " " -f1)" == "a1c716271eb029e3df4e8ecdb6cb2a35ff66d022d4748b5b939761af7abb1794" ]] || { echo "安装脚本校验失败" >&2; exit 1; }
+         exec /bin/bash -c "$code" "$1/install.sh" "$2"
+     ' installer "$here" "$1"
+ }
+@@ -52,8 +52,8 @@
+     exit 0
+ fi
+ [[ $# == 0 ]] || { echo '用法：./Install.command [--check]' >&2; exit 2; }
+-if [[ -d /Library/NullMoth/GeekAudio-System-26B123-r3 ]]; then
+-    echo 'R3 升级仅补齐匹配的 A2X 通用和 Catalyst 宿主，原备份不变。'
++if [[ -d /Library/NullMoth/GeekAudio-System-26B123-r3 || -d /Library/NullMoth/GeekAudio-System-26B123-r3.1 ]]; then
++    echo '从 R3 或 R3.1 升级时只更新匹配的通用宿主、Catalyst 宿主和用户应用转译脚本，原备份不变。'
+     summary=$(/bin/bash install.sh check)
+     echo "$summary"
+     if [[ "$summary" == *"本次适用 0 项。"* ]]; then exit 0; fi
+--- a/Verify.command
++++ b/Verify.command
+@@ -3,7 +3,7 @@
+ export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
+ cd -P "$(dirname "$0")"
+ here=$PWD
+-echo 'Liberator Beta 12  ·  26B123  ·  GeekAudio R3.1'
++echo 'Liberator Beta 12  ·  26B123  ·  GeekAudio R4'
+ [[ $EUID != 0 ]] || { echo '请在当前桌面账户中双击运行，不要用 sudo 打开 .command。' >&2; exit 2; }
+ shasum -a 256 --strict -c SHA256SUMS --quiet
+ echo '安装包 SHA-256 校验通过。'
+@@ -14,12 +14,12 @@
+ fi
+ 
+ 
+-record=/Library/NullMoth/GeekAudio-System-26B123-r3.1
++record=/Library/NullMoth/GeekAudio-System-26B123-r4
+ admin() {
+     /usr/bin/sudo /usr/bin/env -i HOME=/var/root PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C /bin/bash -c '
+         set -euo pipefail
+         code=$(cat "$1/install.sh")
+-        [[ "$(printf "%s\n" "$code" | shasum -a 256 | cut -d " " -f1)" == "4be9a754c21513519322e16a335fcbbb0faa3c47d47dc1a425fc5fbede15ee5f" ]] || { echo "安装脚本校验失败" >&2; exit 1; }
++        [[ "$(printf "%s\n" "$code" | shasum -a 256 | cut -d " " -f1)" == "a1c716271eb029e3df4e8ecdb6cb2a35ff66d022d4748b5b939761af7abb1794" ]] || { echo "安装脚本校验失败" >&2; exit 1; }
+         exec /bin/bash -c "$code" "$1/install.sh" "$2"
+     ' installer "$here" "$1"
+ }
+@@ -56,5 +56,5 @@
+     /bin/bash install.sh check || exit 1
+     rc=1
+ fi
+-if [[ ! -d /Library/NullMoth/GeekAudio-System-26B123-r3 ]]; then settings verify || rc=1; fi
++if [[ ! -d /Library/NullMoth/GeekAudio-System-26B123-r3 && ! -d /Library/NullMoth/GeekAudio-System-26B123-r3.1 ]]; then settings verify || rc=1; fi
+ exit "$rc"
+--- a/Uninstall.command
++++ b/Uninstall.command
+@@ -3,7 +3,7 @@
+ export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
+ cd -P "$(dirname "$0")"
+ here=$PWD
+-echo 'Liberator Beta 12  ·  26B123  ·  GeekAudio R3.1'
++echo 'Liberator Beta 12  ·  26B123  ·  GeekAudio R4'
+ [[ $EUID != 0 ]] || { echo '请在当前桌面账户中双击运行，不要用 sudo 打开 .command。' >&2; exit 2; }
+ shasum -a 256 --strict -c SHA256SUMS --quiet
+ echo '安装包 SHA-256 校验通过。'
+@@ -14,12 +14,12 @@
+ fi
+ 
+ 
+-record=/Library/NullMoth/GeekAudio-System-26B123-r3.1
++record=/Library/NullMoth/GeekAudio-System-26B123-r4
+ admin() {
+     /usr/bin/sudo /usr/bin/env -i HOME=/var/root PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C /bin/bash -c '
+         set -euo pipefail
+         code=$(cat "$1/install.sh")
+-        [[ "$(printf "%s\n" "$code" | shasum -a 256 | cut -d " " -f1)" == "4be9a754c21513519322e16a335fcbbb0faa3c47d47dc1a425fc5fbede15ee5f" ]] || { echo "安装脚本校验失败" >&2; exit 1; }
++        [[ "$(printf "%s\n" "$code" | shasum -a 256 | cut -d " " -f1)" == "a1c716271eb029e3df4e8ecdb6cb2a35ff66d022d4748b5b939761af7abb1794" ]] || { echo "安装脚本校验失败" >&2; exit 1; }
+         exec /bin/bash -c "$code" "$1/install.sh" "$2"
+     ' installer "$here" "$1"
+ }
+@@ -27,5 +27,5 @@
+ 
+ [[ $# == 0 ]] || exit 2
+ if [[ ! -d "$record" ]]; then echo '没有本包的安装记录，未更改任何文件。'; exit 0; fi
+-echo '将回退 R3.1 写入的转译文件。若升级前已安装 R1、R2 或 R3，其文件和备份会保留。不会撤销桌面账户的注册刷新、图标重绘或另行部署的 EFI 条目。'
++echo '将回退 R4 写入的转译文件。若升级前已安装 R1、R2、R3 或 R3.1，其文件和备份会保留。不会撤销桌面账户的注册刷新、图标重绘或另行部署的 EFI 条目。'
+ admin uninstall
+--- a/QuickLook.command
++++ b/QuickLook.command
+@@ -3,7 +3,7 @@
+ export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
+ cd -P "$(dirname "$0")"
+ here=$PWD
+-echo 'Liberator Beta 12  ·  26B123  ·  GeekAudio R3.1'
++echo 'Liberator Beta 12  ·  26B123  ·  GeekAudio R4'
+ [[ $EUID != 0 ]] || { echo '请在当前桌面账户中双击运行，不要用 sudo 打开 .command。' >&2; exit 2; }
+ shasum -a 256 --strict -c SHA256SUMS --quiet
+ echo '安装包 SHA-256 校验通过。'
+--- a/Sharingd.command
++++ b/Sharingd.command
+@@ -10,6 +10,6 @@
+ exec /usr/bin/sudo /usr/bin/env -i HOME=/var/root PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C /bin/bash -c '
+   set -euo pipefail
+   code=$(cat "$1/bin/sharingd-update.sh")
+-  [[ $(printf "%s\n" "$code" | shasum -a 256 | cut -d " " -f1) == "fe659025e6c85eeac8d2dbf777ae33077102146679ca155f1b0c60e6ee858864" ]] || { echo "引擎校验失败"; exit 1; }
++  [[ $(printf "%s\n" "$code" | shasum -a 256 | cut -d " " -f1) == "0c1152126596c8b68e41abeee26cee41e799cb2bf299f915f1b407a4113bbd33" ]] || { echo "引擎校验失败"; exit 1; }
+   exec /bin/bash -c "$code" updater "$1" "$2" "$3"
+ ' updater "$PWD" "$action" "$EUID"
+--- a/bin/sharingd-update.sh
++++ b/bin/sharingd-update.sh
+@@ -36,8 +36,8 @@
+ trap cleanup EXIT
+ if [[ $action == install ]];then
+   [[ "$state" == "$OLD" ]] || die '不匹配旧文件'
+-  for f in "$pkg/payload/generic" "$pkg/bin/sharingd-fat.pl";do valid "$f" || die '包文件异常'; done
+-  install -m 600 "$pkg/payload/generic" "$work/generic"
++  for f in "$pkg/payload/sharingd-generic" "$pkg/bin/sharingd-fat.pl";do valid "$f" || die '包文件异常'; done
++  install -m 600 "$pkg/payload/sharingd-generic" "$work/generic"
+   install -m 600 "$pkg/bin/sharingd-fat.pl" "$work/fat.pl"
+   [[ $(digest "$work/generic") == "$GEN" && $(digest "$work/fat.pl") == "$PL" ]] || die '包校验失败'
+   install -m 600 "$T" "$work/original"

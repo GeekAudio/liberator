@@ -1,16 +1,26 @@
 **适用范围**　Intel x86_64 · macOS 27.2（26B123）· [Liberator Beta 12](https://github.com/nullmoth/liberator/releases/tag/v3.0.0-beta.12)。图形相关实测来自 RTX 3080、NVMTL 和 NVK 环境。
 
-## R3.1 修正了两个宿主的更新范围
+## R4 的三项更新
+
+感谢 Raijin451 在上游提供问题、示例和测试材料。本次实测使用 Intel 26B123 上的隔离宿主及签名应用副本。实现与测试使用 Codex。对应上游 [PR #109](https://github.com/nullmoth/liberator/pull/109)、[PR #107](https://github.com/nullmoth/liberator/pull/107) 和 [PR #108](https://github.com/nullmoth/liberator/pull/108)。
+
+- [#93 浮点结构体](https://github.com/nullmoth/liberator/issues/93)　原生 x86_64 将多个 float 成对放入 XMM 寄存器。A2X 现在按 ARM64 约定把小型同类结构体的成员分开放入浮点寄存器。Swift 调用从 2/6 提升到 6/6，模拟 DockHelper 方法的矩形测试从 0/3 提升到 3/3。R4 更新通用和 Catalyst 宿主，保留已有的 Dock 专用实现。未重启桌面验证菜单。
+- [#94 国际象棋](https://github.com/nullmoth/liberator/issues/94)　scanf 读取浮点数时需要目标地址。修复参数分类后，系统自带的 sjeng 引擎由退出 139 变为收到 e2e4 后正常应棋并退出 0。两种宿主各通过 12 项格式测试。未验收整套图形界面。
+- [#95 通用应用签名](https://github.com/nullmoth/liberator/issues/95)　a2x-userapps.sh 扫描时保留自带原生 Intel 主程序的应用及其嵌套助手。用 Beta 12 工具在签名测试应用上验证，改写的助手从 1 个降到 0 个，外层签名严格校验通过。纯 ARM 应用仍按原流程转译。此项只预防后续误改，已受损的应用需从可信原始副本恢复。
+
+从 R3 或 R3.1 升级只处理以上两个匹配的宿主及原版应用转译脚本，最多三项。保留各版备份，跳过定制文件。可选的 Sharingd.command 使用独立保留的旧版模板，输出与原工具一致。归档实用工具模板已移除无效的旧签名，仍在本机完成组装和签名。安装、升级和回退问题请到 [GeekAudio/liberator #3](https://github.com/GeekAudio/liberator/issues/3) 反馈。
+
+## R3.1 的历史变更
 
 R3 曾跳过部分 Beta 12 原版通用宿主，也未更新 Mac Catalyst 宿主。请把 R3 系列安装、升级和回退问题发到 [GeekAudio/liberator #3](https://github.com/GeekAudio/liberator/issues/3)，上游 PR #104 只讨论共享栈参数缓存。
 
 - 通用宿主除了已知的签名版 `a892d671…`，还接受实机安装版 `43903097…`。两者的代码和权限一致，签名区的长度与填充不同。安装器检查完整 SHA-256、原始模板和签名。只有 `.unsigned` 相同不会触发覆盖。
 - `a2xhost-cat` 单独按 Mac Catalyst 27.2 构建，保留原版的首项依赖 `a2xpre.dylib`。安装器只接受匹配的原版签名文件、未签名模板及依赖。两个宿主分别沿用原标识与权限。保留其他宿主、分派入口 `a2xhost`、未签名模板和已生成的应用副本。
-- 已安装 R3 时，安装器只补齐两个宿主中匹配的缺项，保留原版记录，不再执行桌面刷新。已安装 R1 或 R2，或直接从 Beta 12 开始时，R3.1 提供累积更新。实际项目数取决于机器和已有定制。
+- 从 R3 升级时，R3.1 安装器只补齐两个宿主中匹配的缺项，保留原版记录，不再执行桌面刷新。已安装 R1 或 R2，或直接从 Beta 12 开始时，R3.1 提供累积更新。实际项目数取决于机器和已有定制。
 - 隔离测试中，旧版两个宿主在最后 10 万次冲突调用中各增加 12,800,000 字节，更新后各增加 0 字节。测试衡量该缓存的增长，未验证日常系统中的 PID 1 宿主映射、长时间内存曲线或 Finder 手势崩溃。
 
 
-源码包 `Liberator-Beta12-System-Patches-26B123-r3.zip`，按症状选用其中的 **16 份独立源码补丁**。包内附中文说明、源码校验工具和系统设置专项工具。构建或集成后才能改变相应组件的行为。需要中文版安装应用的用户请下载 [Liberator ZH 0.12.0](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-zh.1)。
+源码包 `Liberator-Beta12-System-Patches-26B123-r4.zip`，按症状选用其中的 **20 份源码补丁（含组合版本）**。包内附中文说明、源码校验工具和系统设置专项工具。构建或集成后才能改变相应组件的行为。需要中文版安装应用的用户请下载 [Liberator ZH 0.12.0](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-zh.1)。
 
 ## 功能修复
 
@@ -64,7 +74,7 @@ R3 曾跳过部分 Beta 12 原版通用宿主，也未更新 Mac Catalyst 宿主
 安装包中的 `Sharingd.command` 独立于 Install.command：
 
 - `./Sharingd.command --check`（默认）：只读检查当前账户 launchd 路径、26B123 和旧宿主哈希；缺失、其他版本、已修复或未知宿主不写入。
-- `./Sharingd.command --install`：仅在已知旧宿主完整 SHA-256 匹配、签名和文件身份检查成功时，在本机用包内通用宿主重建 x86_64 切片，保留旧 Info.plist、两份 ARM 切片和原有 x86 权限，不分发本机 Apple 二进制或权限文件。备份独立保存在 `/Library/NullMoth/GeekAudio-System-26B123-r3-sharingd`。
+- `./Sharingd.command --install`：仅在已知旧宿主完整 SHA-256 匹配、签名和文件身份检查成功时，在本机用独立保留的 R3 通用宿主模板重建 x86_64 切片，保留旧 Info.plist、两份 ARM 切片和原有 x86 权限，不分发本机 Apple 二进制或权限文件。备份独立保存在 `/Library/NullMoth/GeekAudio-System-26B123-r3-sharingd`。
 - `./Sharingd.command --rollback`：仅回退本工具生成且未被修改的版本，原备份不被覆盖。常规 Uninstall.command 不管理这个独立工具。不会主动结束服务、重启系统或修改 EFI/安全设置。等待 launchd 自然加载后确认服务稳定；如果稳定的旧进程尚未退出，文件校验不等于进程已加载。
 
 源码包 `sharingd-swift-regression` 是独立测试补丁，导出后运行 `python3 -m unittest tests.test_swift_door_stack_pop`；如有独立候选宿主，设置 `A2X_TEST_HOST` 与可选的 `A2X_TEST_OLD_HOST` 可覆盖完整 guest。`tools/sharingd/` 保存定向工具对应源码，实际使用请用安装包，不要把测试宿主当作系统宿主。

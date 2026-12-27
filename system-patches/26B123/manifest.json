@@ -80,6 +80,26 @@
       "sha256": "77511dccfe3a558c96853435fac883e7b93bb4aaf8a00aa71e57e67321c92c82",
       "tree": "09f945f7f953e08dbe84022bb5a447da9b48ae02",
       "from": "d0f9587b316c37ef1ae9bb0f368678f89103d357"
+    },
+    "a2x-float-struct": {
+      "sha256": "49a0ad0979a3c70854d0c0b554d5994fca8b6532d7946d85870ffca77110223a",
+      "tree": "9a4032ba426fadb4646d3c48c96d6cb5717c1821",
+      "from": "aee369291489914da688844b8dc232afe0143643 / nullmoth/liberator#93 (Raijin451)"
+    },
+    "a2x-scanf": {
+      "sha256": "9d4b6c5714c915e445f31c3014383083c07b053aab035afa5ac3bdc542882d5a",
+      "tree": "4cb2a6ae886c2358a7e7b86cefbbbdb8e2b1b0e0",
+      "from": "0ba45965e29e95819e10e5fd7ec8055e48d6dce9 / nullmoth/liberator#94 (Raijin451)"
+    },
+    "userapps": {
+      "sha256": "d6ff1b4e16214d6d6a8ee7e49676b105911cde380fc7366b71dcf68c59b74eb1",
+      "tree": "cdf23d6eabf5726bf4c35a34c75e34cad97c8c60",
+      "from": "40eaecad034d37027a48fc00e95908c3563e24e9 / nullmoth/liberator#95 (Raijin451)"
+    },
+    "a2x-r4": {
+      "sha256": "791ff5f291ff3fb4eaf927d1305a2714c14f4e7ebb32f5701a2641b25c7b56e7",
+      "tree": "2842c700d00f7b1e0db47e6766676d4984a1a490",
+      "from": "a2x-stack-cache + a2x-scanf + objc_bridge.c from a2x-float-struct"
     }
   }
 }

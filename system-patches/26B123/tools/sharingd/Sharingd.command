@@ -10,6 +10,6 @@ if [[ $action == check ]];then exec /bin/bash bin/sharingd-update.sh "$PWD" chec
 exec /usr/bin/sudo /usr/bin/env -i HOME=/var/root PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C /bin/bash -c '
   set -euo pipefail
   code=$(cat "$1/bin/sharingd-update.sh")
-  [[ $(printf "%s\n" "$code" | shasum -a 256 | cut -d " " -f1) == "fe659025e6c85eeac8d2dbf777ae33077102146679ca155f1b0c60e6ee858864" ]] || { echo "引擎校验失败"; exit 1; }
+  [[ $(printf "%s\n" "$code" | shasum -a 256 | cut -d " " -f1) == "0c1152126596c8b68e41abeee26cee41e799cb2bf299f915f1b407a4113bbd33" ]] || { echo "引擎校验失败"; exit 1; }
   exec /bin/bash -c "$code" updater "$1" "$2" "$3"
 ' updater "$PWD" "$action" "$EUID"

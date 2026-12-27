@@ -1,24 +1,28 @@
-# Liberator Beta 12 系统修复补丁 · 26B123 R3.1
+# Liberator Beta 12 系统修复补丁 · 26B123 R4
 
 目标为 Intel x86_64 上运行的 macOS 27.2（26B123）。[修复清单与实测边界](CHANGES.md)列出了适用症状、对应组件和原始 PR。下文命令从解压目录运行。
 
-## R3.1 构建 Catalyst 宿主
+## R4 构建通用与 Catalyst 宿主
 
-从 Beta 12 导出同一份 `a2x-stack-cache` 源码。Mac Catalyst 的宿主使用独立的构建入口。需要匹配的 Beta 12 `a2xpre.dylib`，其他工具链变量与下文相同。
+从 Beta 12 导出同一份 `a2x-r4` 组合源码。它包含栈参数缓存、scanf 和浮点结构体的实现。Mac Catalyst 的宿主使用独立的构建入口。需要匹配的 Beta 12 `a2xpre.dylib`，其他工具链变量与下文相同。
 
 ```sh
-python3 prepare.py /path/to/liberator a2x-stack-cache ./stack-tree
+python3 prepare.py /path/to/liberator a2x-r4 ./stack-tree
 bash build-catalyst.sh ./stack-tree ./cat-out
-bash build-host.sh a2x-stack-cache ./stack-tree ./mac-out
+bash build-host.sh a2x-r4 ./stack-tree ./mac-out
 bash tools/stack-traffic/traffic.sh "$PWD/cat-out/a2xhost-cat" "$PWD/mac-out/a2xhost-mac"
 ```
 
-只对自己构建的独立测试宿主运行最后一条命令。它在临时目录构建 ARM64 测试程序和本地采样库，打印每 10 万次调用的存活分配量。构建输出没有系统权限配置。安装器相对 R3 重发版的文本差异见 `installer-r3.1.diff`，只供核查，不属于上游源码补丁。用配套安装包做完整性检查和安装。R3 系列反馈请使用 [GeekAudio/liberator #3](https://github.com/GeekAudio/liberator/issues/3)。
+只对自己构建的独立测试宿主运行最后一条命令。它在临时目录构建 ARM64 测试程序和本地采样库，打印每 10 万次调用的存活分配量。构建输出没有系统权限配置。安装器相对 R3.1 的文本差异见 `installer-r4.diff`，只供核查，不属于上游源码补丁。用配套安装包做完整性检查和安装。安装包反馈请使用 [GeekAudio/liberator #3](https://github.com/GeekAudio/liberator/issues/3)。
 
 ## 先选组件
 
 | 用途 | 补丁名 | 需要处理的组件 |
 | --- | --- | --- |
+| R4 通用和 Catalyst 宿主 | `a2x-r4` | 含栈参数缓存及下面两项宿主修复。独立 Swift 测试在 a2x-float-struct 中 |
+| 小型浮点结构体丢失坐标 | `a2x-float-struct` | ObjC 桥接与 Swift 测试 |
+| 国际象棋引擎启动崩溃 | `a2x-scanf` | scanf 目标指针及格式测试 |
+| 原生 Intel 应用签名被破坏 | `userapps` | 应用扫描脚本和签名测试 |
 | WindowServer 等进程的 128 B 堆增长 | `a2x-stack-cache` | 通用 A2X 宿主及碰撞回归 |
 | 驱动内存、图像和视图记录持续增长 | `nvmtl-history` | NVMTL 插件及保留策略测试 |
 | 访达搜索、Spotlight 回调 | `finder-spotlight` | Finder 与索引服务的 A2X 宿主 |
@@ -35,9 +39,23 @@ bash tools/stack-traffic/traffic.sh "$PWD/cat-out/a2xhost-cat" "$PWD/mac-out/a2x
 
 **一个输出目录只放一个组件。** 每份补丁均从同一干净基线生成。不同宿主修改的文件有重叠，不能把它们当成按编号连续安装的更新。不要用测试宿主替换通用宿主。包中没有系统安装器。
 
-## R3 构建与测试
+## R4 独立回归测试
 
-16 个入口都以 Beta 12 为基线。`finder-spotlight`、`archive`、`dock` 已合入栈布局修复，别重复叠加。通用宿主使用 `a2x-stack-cache`，导出后在源码目录运行 `python3 -m unittest tests.test_stack_layout_cache`。构建时给 `build-host.sh` 的首个参数传 `a2x-stack-cache`。独立测试构建不含本机系统宿主的权限配置。
+感谢 Raijin451 提供 #93、#94、#95 的问题和示例。分别导出 a2x-float-struct、a2x-scanf、userapps 后，在各自的源码根目录运行对应命令。HOST 指向上面构建的通用宿主绝对路径。测试只使用临时文件。
+
+```sh
+# a2x-float-struct
+python3 tests/native/float_struct_args/run.py "$HOST"
+python3 tests/native/float_struct_args/test_stack_guard.py
+# a2x-scanf
+bash tools/check/check_scanf_float.sh "$HOST"
+# userapps
+python3 -m unittest tests.test_userapps_native
+```
+
+## 既有组件构建与测试
+
+20 个入口都以 Beta 12 为基线。`finder-spotlight`、`archive`、`dock` 已合入栈布局修复，别重复叠加。单独复测旧版缓存时使用 `a2x-stack-cache`，导出后在源码目录运行 `python3 -m unittest tests.test_stack_layout_cache`。构建时给 `build-host.sh` 的首个参数传所选补丁名。独立测试构建不含本机系统宿主的权限配置。
 
 单独导出 `nvmtl-history` 后，在 `source/nvidia` 分别执行以下测试。实卡对照和限制见 [CHANGES.md](CHANGES.md)。
 
@@ -54,7 +72,7 @@ R2 新增 [#92](https://github.com/nullmoth/liberator/pull/92) 对应的 `settin
 
 用下方的 `prepare.py` 导出 `settings-metal` 后，可在导出目录运行 `python3 -m unittest tests.test_settings_icons tests.test_legacy_nvidia_27`。这份补丁自带 32 项 2× 检查。`settings-icons` 和它都新增了 `tests/native/settings_icons.m`，请分开导出。检查 1×、2× 及「隐私与安全性」时，直接使用本包 `tools/` 中覆盖 136 项的版本。
 
-本 ZIP 供源码审阅与构建。需要更新已安装的 Beta 12 或 R1，请使用[同版本预编译包](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-system.3)中的 Install.command，避免为图标问题重装整套驱动。
+本 ZIP 供源码审阅与构建。需要更新已安装的 Beta 12 或 R1，请使用[同版本预编译包](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-system.4)中的 Install.command，避免为图标问题重装整套驱动。
 
 ## 系统设置的两项工具
 
@@ -77,10 +95,10 @@ clang -fobjc-arc -framework Foundation -framework CoreGraphics tools/settings_ic
 
 ## 校验并导出一份源码
 
-要求 Python 3.9 或更高版本、Git 和包含指定基线的本地仓库。已有该提交可省去 clone。示例从本次发布标签及前两次提交取得源码，再导出 Dock 的独立目录。
+要求 Python 3.9 或更高版本、Git 和包含指定基线的本地仓库。已有该提交可省去 clone。示例从本次发布标签追溯到 Beta 12 基线取得源码，再导出 Dock 的独立目录。
 
 ```sh
-git clone --depth 3 --branch v0.12.0-system.3 https://github.com/GeekAudio/liberator.git liberator-src
+git clone --depth 7 --branch v0.12.0-system.4 https://github.com/GeekAudio/liberator.git liberator-src
 python3 prepare.py liberator-src
 python3 prepare.py liberator-src dock dock-src
 ```
@@ -125,7 +143,7 @@ Required Notice: Copyright (c) 2026 NullMoth Systems (https://nullmothsystems.co
 安装包中的 `Sharingd.command` 独立于 Install.command：
 
 - `./Sharingd.command --check`（默认）：只读检查当前账户 launchd 路径、26B123 和旧宿主哈希；缺失、其他版本、已修复或未知宿主不写入。
-- `./Sharingd.command --install`：仅在已知旧宿主完整 SHA-256 匹配、签名和文件身份检查成功时，在本机用包内通用宿主重建 x86_64 切片，保留旧 Info.plist、两份 ARM 切片和原有 x86 权限，不分发本机 Apple 二进制或权限文件。备份独立保存在 `/Library/NullMoth/GeekAudio-System-26B123-r3-sharingd`。
+- `./Sharingd.command --install`：仅在已知旧宿主完整 SHA-256 匹配、签名和文件身份检查成功时，在本机用独立保留的 R3 通用宿主模板重建 x86_64 切片，保留旧 Info.plist、两份 ARM 切片和原有 x86 权限，不分发本机 Apple 二进制或权限文件。备份独立保存在 `/Library/NullMoth/GeekAudio-System-26B123-r3-sharingd`。
 - `./Sharingd.command --rollback`：仅回退本工具生成且未被修改的版本，原备份不被覆盖。常规 Uninstall.command 不管理这个独立工具。不会主动结束服务、重启系统或修改 EFI/安全设置。等待 launchd 自然加载后确认服务稳定；如果稳定的旧进程尚未退出，文件校验不等于进程已加载。
 
 源码包 `sharingd-swift-regression` 是独立测试补丁，导出后运行 `python3 -m unittest tests.test_swift_door_stack_pop`；如有独立候选宿主，设置 `A2X_TEST_HOST` 与可选的 `A2X_TEST_OLD_HOST` 可覆盖完整 guest。`tools/sharingd/` 保存定向工具对应源码，实际使用请用安装包，不要把测试宿主当作系统宿主。

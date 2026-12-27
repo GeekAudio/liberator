@@ -36,8 +36,8 @@ cleanup(){ [[ -z "$temp" ]] || rm -f -- "$temp"; rm -rf -- "$work"; }
 trap cleanup EXIT
 if [[ $action == install ]];then
   [[ "$state" == "$OLD" ]] || die '不匹配旧文件'
-  for f in "$pkg/payload/generic" "$pkg/bin/sharingd-fat.pl";do valid "$f" || die '包文件异常'; done
-  install -m 600 "$pkg/payload/generic" "$work/generic"
+  for f in "$pkg/payload/sharingd-generic" "$pkg/bin/sharingd-fat.pl";do valid "$f" || die '包文件异常'; done
+  install -m 600 "$pkg/payload/sharingd-generic" "$work/generic"
   install -m 600 "$pkg/bin/sharingd-fat.pl" "$work/fat.pl"
   [[ $(digest "$work/generic") == "$GEN" && $(digest "$work/fat.pl") == "$PL" ]] || die '包校验失败'
   install -m 600 "$T" "$work/original"
