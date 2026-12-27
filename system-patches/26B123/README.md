@@ -1,6 +1,19 @@
-# Liberator Beta 12 系统修复补丁 · 26B123 R3
+# Liberator Beta 12 系统修复补丁 · 26B123 R3.1
 
 目标为 Intel x86_64 上运行的 macOS 27.2（26B123）。[修复清单与实测边界](CHANGES.md)列出了适用症状、对应组件和原始 PR。下文命令从解压目录运行。
+
+## R3.1 构建 Catalyst 宿主
+
+从 Beta 12 导出同一份 `a2x-stack-cache` 源码。Mac Catalyst 的宿主使用独立的构建入口。需要匹配的 Beta 12 `a2xpre.dylib`，其他工具链变量与下文相同。
+
+```sh
+python3 prepare.py /path/to/liberator a2x-stack-cache ./stack-tree
+bash build-catalyst.sh ./stack-tree ./cat-out
+bash build-host.sh a2x-stack-cache ./stack-tree ./mac-out
+bash tools/stack-traffic/traffic.sh "$PWD/cat-out/a2xhost-cat" "$PWD/mac-out/a2xhost-mac"
+```
+
+只对自己构建的独立测试宿主运行最后一条命令。它在临时目录构建 ARM64 测试程序和本地采样库，打印每 10 万次调用的存活分配量。构建输出没有系统权限配置。安装器相对 R3 重发版的文本差异见 `installer-r3.1.diff`，只供核查，不属于上游源码补丁。用配套安装包做完整性检查和安装。R3 系列反馈请使用 [GeekAudio/liberator #3](https://github.com/GeekAudio/liberator/issues/3)。
 
 ## 先选组件
 

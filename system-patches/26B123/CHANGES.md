@@ -1,5 +1,15 @@
 **适用范围**　Intel x86_64 · macOS 27.2（26B123）· [Liberator Beta 12](https://github.com/nullmoth/liberator/releases/tag/v3.0.0-beta.12)。图形相关实测来自 RTX 3080、NVMTL 和 NVK 环境。
 
+## R3.1 修正了两个宿主的更新范围
+
+R3 曾跳过部分 Beta 12 原版通用宿主，也未更新 Mac Catalyst 宿主。请把 R3 系列安装、升级和回退问题发到 [GeekAudio/liberator #3](https://github.com/GeekAudio/liberator/issues/3)，上游 PR #104 只讨论共享栈参数缓存。
+
+- 通用宿主除了已知的签名版 `a892d671…`，还接受实机安装版 `43903097…`。两者的代码和权限一致，签名区的长度与填充不同。安装器检查完整 SHA-256、原始模板和签名。只有 `.unsigned` 相同不会触发覆盖。
+- `a2xhost-cat` 单独按 Mac Catalyst 27.2 构建，保留原版的首项依赖 `a2xpre.dylib`。安装器只接受匹配的原版签名文件、未签名模板及依赖。两个宿主分别沿用原标识与权限。保留其他宿主、分派入口 `a2xhost`、未签名模板和已生成的应用副本。
+- 已安装 R3 时，安装器只补齐两个宿主中匹配的缺项，保留原版记录，不再执行桌面刷新。已安装 R1 或 R2，或直接从 Beta 12 开始时，R3.1 提供累积更新。实际项目数取决于机器和已有定制。
+- 隔离测试中，旧版两个宿主在最后 10 万次冲突调用中各增加 12,800,000 字节，更新后各增加 0 字节。测试衡量该缓存的增长，未验证日常系统中的 PID 1 宿主映射、长时间内存曲线或 Finder 手势崩溃。
+
+
 源码包 `Liberator-Beta12-System-Patches-26B123-r3.zip`，按症状选用其中的 **16 份独立源码补丁**。包内附中文说明、源码校验工具和系统设置专项工具。构建或集成后才能改变相应组件的行为。需要中文版安装应用的用户请下载 [Liberator ZH 0.12.0](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-zh.1)。
 
 ## 功能修复
