@@ -9,9 +9,9 @@ OWNER=0
 A="$ROOT/usr/libexec/a2x"
 N="$ROOT/Library/NullMoth"
 G="$ROOT/Library/GPUBundles/NVMTLDriver.bundle"
-S="$N/GeekAudio-System-26B123-r4.1"
+S="$N/GeekAudio-System-26B123-r5"
 UA="$N/libexec/a2x-userapps.sh"
-L="$N/.GeekAudio-System-26B123-r4.1.lock"
+L="$N/.GeekAudio-System-26B123-r5.lock"
 RULES="${G%/*}/nvmtl-allow.txt"
 NVK="${G%/*}/nvmtl/libvulkan_nouveau.dylib"
 STOCK_RULES=247a8cf9398715a4cd973e0dd2293451181d01f3f34cce4ffff8b19f967b0628
@@ -76,9 +76,145 @@ digest() {
     else echo unsafe; fi
 }
 match() { [[ "$(digest "$1")" == "$2" ]] || die "与预期版本不一致 $1"; }
+# The two files are a versioned pair. Never rebuild or replace a custom collection.
+fb0=ad1b97b8f0034dca32b103b5b37814621ea92e9fcf0459206d6e403be124df17
+kc0=cedaa1d2cf09d3aee68b4b07763b036172412fe57822faf5abfdee55a2fe4d09
+fb1=7b317bcbc7bd0f7c8bf1465e6c489bd548fe4d45f44304f1c0022ce9f729b13f
+kc1=6e3ac5d4ebb617dd0f3863801bd1d33f85859e4abbe3fa622cc921df9db3cf62
+oldid=4DB5B787-BB16-88FA-557E-D82DBFAA44C5
+newid=C9009390-D2FB-5CB8-D669-5DA47F985D4B
+oldfb=6E99E266-FFC8-3EAF-A360-6F9EACA91F23
+newfb=26F9D01F-ACE5-32FE-BB8C-00466B4ED8C3
+dp_paths() {
+    lib="$ROOT/Library"
+    ext="$lib/Extensions/NVRMFB.kext"
+    fb="$ext/Contents/MacOS/NVRMFB"
+    kc="$lib/KernelCollections/AuxiliaryKernelExtensions.kc"
+}
+dp_paths
+dp_safe() {
+    local p
+    for p in "$lib" "$N" "$lib/Extensions" "$ext" "$ext/Contents" "$ext/Contents/MacOS" "$lib/KernelCollections"; do
+        [[ -d "$p" ]] && safe "$p" || return 1
+    done
+    [[ -f "$fb" && -f "$kc" && ! -L "$fb" && ! -L "$kc" &&
+       "$(stat -f %d "$fb")" == "$(stat -f %d "$N")" && "$(stat -f %d "$kc")" == "$(stat -f %d "$N")" &&
+       "$(stat -f '%u:%g:%OLp:%Sf:%l' "$fb")" == '0:0:755:-:1' &&
+       "$(stat -f '%u:%g:%OLp:%Sf:%l' "$kc")" == '0:0:744:restricted:1' ]]
+}
+dp_meta() { stat -f '%u:%g:%OLp:%f:%l' "$1"; }
+collection() {
+    [[ "$(sysctl -n kern.auxiliaryfilesetuuid)" == "$1" ]] || return 1
+    local loaded k
+    loaded=$(kmutil showloaded --list-only 2>/dev/null) || return 1
+    for k in NMXAudio NVAccel NVRMAGDC NVRMFB RTW89Bridge RTW89Wifi; do
+        [[ "$loaded" == *"com.nullmoth.$k "* ]] || return 1
+    done
+    grep -F 'com.nullmoth.NVRMFB ' <<<"$loaded" | grep -F "$2" >/dev/null
+}
+stock_inputs() {
+    [[ -x "$lib/NullMoth/bringup/auxkcload" && ! -L "$lib/NullMoth/bringup/auxkcload" ]] || return 1
+    [[ "$(sysctl -n kern.kernelcacheuuid)" == 5CEE5ECF-B3A4-8213-3CF6-FA40BD3384EB &&
+       "$(sysctl -n kern.systemfilesetuuid)" == 91FE3F70-886B-7404-5A8C-A3D893F512E4 ]] || return 1
+    local base=/System/Library/KernelCollections
+    [[ "$(sha "$base/BootKernelExtensions.kc")" == 46ec762055a482d6d3c8414a06e861deb1600211893576a8e09b8d69b2b11c3f &&
+       "$(sha "$base/SystemKernelExtensions.kc")" == 262c64047e9058e923a2a62e9d2361667a310ad3d7ca220595ad76269ad76434 ]] || return 1
+    ( cd "$lib/Extensions" && shasum -a 256 --strict -c - --quiet <<'FILES'
+e4da3f1b6fcdec4db22748998fdf60293e79f834b83bd1226ee93c09dae65f9e  NMXAudio.kext/Contents/Info.plist
+bc0a5ab6303e1ac0dd2b3f613fba6bd6223cdf087eab5e5cf0a1b0465dc53df2  NVAccel.kext/Contents/Info.plist
+0d594b633d27b589c79ad8a80d8d12cc417d39844096efd9d80827a09fab639e  NVRMAGDC.kext/Contents/Info.plist
+e0122033ad1ce7a5364db1ac321ed7ac6db246ef398ece3240a96d00d89dc936  NVRMFB.kext/Contents/Info.plist
+c20300c8110ba00c180c123e45b225193b4479b1b1863c92e5404da949f63a01  RTW89Bridge.kext/Contents/Info.plist
+1682fea5e13127fc57850a1327604166bf9b03b8d00306929fb5b0d8b67e55eb  RTW89Wifi.kext/Contents/Info.plist
+58a323cd09ddc81bd5bdfd6d9862f815a527021796d535553405c6e3c25ce9f0  NMXAudio.kext/Contents/MacOS/NMXAudio
+372cdfdbe8692fca3a1554627f97f538a2f11c5e86ea64825fc3926b30d24bf8  NVAccel.kext/Contents/MacOS/NVAccel
+ebec3475b61da120977a6c4bc816d855787b947e60e09ca60456935c2d6a2571  NVRMAGDC.kext/Contents/MacOS/NVRMAGDC
+5cf8c07f206170fb531c2324b60a12e460def5b30e49c93d075d8e208838388b  RTW89Bridge.kext/Contents/MacOS/RTW89Bridge
+4c2b3fa2ee74b48dd99043f385b9be1dd5a3be4102d073ccd03378e8ec45bf18  RTW89Wifi.kext/Contents/MacOS/RTW89Wifi
+FILES
+    )
+}
+plan_dp() {
+    if ! dp_safe; then
+        echo '跳过 DP | 没有受支持的 NVRMFB 和辅助集合，或文件权限、标志不匹配'
+        return 0
+    fi
+    local b k
+    b=$(sha "$fb"); k=$(sha "$kc")
+    if [[ "$b" == "$fb1" && "$k" == "$kc1" ]]; then
+        echo '保留 DP | 已是 R5 版本'
+    elif [[ "$b" != "$fb0" || "$k" != "$kc0" ]]; then
+        echo '跳过 DP | 保留定制驱动或非原版辅助集合'
+    elif ! stock_inputs || ! collection "$oldid" "$oldfb"; then
+        echo '跳过 DP | 原版六扩展、内核、依赖或实载状态不匹配'
+    else
+        [[ "$(sha payload/NVRMFB)" == "$fb1" && "$(sha payload/AuxiliaryKernelExtensions.kc)" == "$kc1" ]] ||
+            die 'DP 安装文件损坏'
+        queue dp-fb 'NVRMFB · DP 换孔复用显示管线' "$fb0"
+        queue dp-kc 'NullMoth 六扩展辅助集合 · 与 NVRMFB 成对更新' "$kc0"
+    fi
+}
+dp_volume() { diskutil info -plist "$1" | plutil -extract VolumeUUID raw -; }
+dp_plan() {
+    grep -Fxq "dp-fb|$fb0|$fb1" "$S/plan" && grep -Fxq "dp-kc|$kc0|$kc1" "$S/plan"
+}
+dp_check_boot() {
+    if ! grep -q '^dp-' "$S/plan"; then echo '本次安装未写入 DP 驱动。'; return 0; fi
+    dp_plan && dp_safe && stock_inputs || die 'DP 记录或系统依赖已变化'
+    if collection "$newid" "$newfb"; then
+        echo 'R5 NVRMFB 已实载，六项扩展在运行。请实测换孔和画面。'
+    else
+        die '磁盘已更新，尚未确认 R5 驱动实载。请手动重启，若已重启请检查 auxkcload 日志。'
+    fi
+}
+# Keep the existing metadata, including SF_RESTRICTED, until the atomic rename.
+dp_put() {
+    local key="$1" src="$2" expected="$3" wanted="$4" target
+    target=$(path_for "$key") || return 1
+    dp_safe && [[ "$(sha "$target")" == "$expected" ]] || return 1
+    tmp=$(mktemp -d "$S/dp.XXXXXXXX") || return 1
+    cp -p "$src" "$tmp/file" || return 1
+    [[ "$(dp_meta "$tmp/file")" == "$(dp_meta "$target")" && "$(sha "$tmp/file")" == "$wanted" ]] || return 1
+    mv -f "$tmp/file" "$target" || return 1
+    dp_safe && [[ "$(sha "$target")" == "$wanted" ]] || return 1
+    clear_tmp
+}
+# Recovery only. A separate boot can restore the driver pair from this data volume's own R5 journal.
+recover_dp() {
+    [[ "$EUID" == "$OWNER" && "$1" == /Volumes/* && -d "$1" && ! -L "$1" ]] || die '需要指定离线的 27.2 数据卷根目录'
+    ROOT=$(cd -P "$1" && pwd)
+    [[ "$ROOT" == /Volumes/* && "$ROOT" != /Volumes/*/* &&
+       "$(stat -f %d "$ROOT")" != "$(stat -f %d /System/Volumes/Data)" &&
+       "$(diskutil info -plist "$ROOT" | plutil -extract MountPoint raw -)" == "$ROOT" &&
+       "$(diskutil info -plist "$ROOT" | plutil -extract GlobalPermissionsEnabled raw -)" == true ]] ||
+        die '请指定已启用所有权的离线 27.2 数据卷'
+    N="$ROOT/Library/NullMoth"
+    S="$N/GeekAudio-System-26B123-r5"
+    dp_paths
+    dp_safe || die '离线驱动路径或文件属性不匹配'
+    folder "$S"; folder "$S/original"; match_format 26B123-r5
+    match "$S/plan" "$(cat "$S/ready")"
+    dp_plan && [[ "$(dp_volume "$ROOT")" == "$(cat "$S/data-uuid")" ]] || die '备份不属于此卷或未安装 R5 驱动'
+    match "$S/original/dp-fb" "$fb0"; match "$S/original/dp-kc" "$kc0"
+    local b k
+    b=$(sha "$fb"); k=$(sha "$kc")
+    [[ ( "$b" == "$fb0" || "$b" == "$fb1" ) && ( "$k" == "$kc0" || "$k" == "$kc1" ) ]] ||
+        die '驱动已被其他版本修改，停止回退'
+    if [[ "$k" == "$kc1" ]]; then dp_put dp-kc "$S/original/dp-kc" "$kc1" "$kc0" || die '集合恢复失败'; fi
+    if [[ "$b" == "$fb1" ]]; then dp_put dp-fb "$S/original/dp-fb" "$fb1" "$fb0" || die 'NVRMFB 恢复失败'; fi
+    sync
+    match "$fb" "$fb0"; match "$kc" "$kc0"
+    if [[ -d "$N/.GeekAudio-System-26B123-r5.lock" && ! -L "$N/.GeekAudio-System-26B123-r5.lock" ]]; then
+        rmdir "$N/.GeekAudio-System-26B123-r5.lock" || die '原版驱动已恢复，安装锁目录非空，请检查'
+    fi
+    echo '已恢复原版驱动。请手动进入 27.2，再运行 Uninstall.command 完成整包回退。'
+}
+
 path_for() {
     case "$1" in
         a2x-userapps.sh) echo "$UA" ;;
+        dp-fb) echo "$fb" ;;
+        dp-kc) echo "$kc" ;;
         settings-metal) echo "$RULES" ;;
         nvmtl) echo "$G" ;;
         a2xhost-mac|a2xhost-cat|a2xlaunch|cacheset.list) echo "$A/$1" ;;
@@ -100,6 +236,8 @@ baseline() {
 verify_file() {
     local f="$1" key="$2"
     case "$key" in
+        dp-fb) [[ -f "$f" && "$(sha "$f")" == "$fb1" && "$(dp_meta "$f")" == "$(dp_meta "$fb")" ]] || return 1 ;;
+        dp-kc) [[ -f "$f" && "$(sha "$f")" == "$kc1" && "$(dp_meta "$f")" == "$(dp_meta "$kc")" ]] || return 1 ;;
         settings-metal) [[ -f "$f" && $(digest "$f") == "$METAL_RULES" ]] || return 1 ;;
         a2x-userapps.sh) [[ -f "$f" && -x "$f" ]] && /bin/bash -n "$f" || return 1 ;;
         cacheset.list) [[ -f "$f" ]] || return 1 ;;
@@ -109,7 +247,8 @@ verify_file() {
 }
 protect() {
     local key="$1"
-    if [[ "$key" == a2x-userapps.sh ]]; then folder "$N/libexec"
+    if [[ "$key" == dp-fb || "$key" == dp-kc ]]; then dp_safe || die '驱动路径或文件属性异常'
+    elif [[ "$key" == a2x-userapps.sh ]]; then folder "$N/libexec"
     elif [[ "$key" == nvmtl || "$key" == settings-metal ]]; then folder "${G%/*}"
     elif [[ "$key" != a2xhost-mac && "$key" != a2xhost-cat && "$key" != a2xlaunch && "$key" != cacheset.list ]]; then
         missing "$A/hosts" || folder "$A/hosts"
@@ -136,7 +275,7 @@ audit() {
         echo "通过 | $key"
         count=$((count+1))
     done < "$S/plan"
-    echo "已核对 $count 项及原始备份。当前进程是否已加载须在重启后另行确认。"
+    echo "已核对 $count 项及原始备份。运行中的组件须在手动重启后另行确认。"
 }
 queue() {
     echo "可安装 | $1  $2"
@@ -233,7 +372,9 @@ plan() {
         queue nvmtl 'NVMTL 合并版 · 含 QQ 识码相关的 GPU 归约修复' "$GPU0"
         plan_icons "$GPU0"
     else echo '跳过 | 仅安装到原版 Beta 12 NVMTL，保留现有驱动和图标规则'; fi
-    echo "本次适用 $n 项。仅更新匹配的 Liberator 转译组件。"
+    plan_dp
+    echo "本次适用 $n 项。完整安装所有匹配的 Beta 12 组件。"
+
 }
 # Copy and authenticate each input in the private backup directory before use.
 take() {
@@ -271,10 +412,28 @@ stage() {
     f=$(path_for "$key"); t="$S/new/$key"
     match "$f" "$old"
     if [[ "$old" != absent ]]; then
-        cp -R "$f" "$S/original/$key"
+        if [[ "$key" == dp-fb || "$key" == dp-kc ]]; then
+            cp -p "$f" "$S/original/$key"
+            [[ "$(dp_meta "$S/original/$key")" == "$(dp_meta "$f")" ]] || die '驱动备份标志未保留'
+        else
+            cp -R "$f" "$S/original/$key"
+        fi
         match "$S/original/$key" "$old"
     fi
     case "$key" in
+        dp-fb|dp-kc)
+            local payload filehash
+            if [[ "$key" == dp-fb ]]; then
+                payload=payload/NVRMFB; filehash="$fb1"
+                dp_volume /System/Volumes/Data >"$S/data-uuid"
+                grep -Eq '^[0-9A-F-]{36}$' "$S/data-uuid" || die '无法核实当前数据卷'
+            else
+                payload=payload/AuxiliaryKernelExtensions.kc; filehash="$kc1"
+            fi
+            [[ -f "$payload" && ! -L "$payload" ]] || die '缺少 DP 组件'
+            cp -p "$f" "$t"
+            cat "$payload" >"$t"
+            match "$t" "$filehash" ;;
         nvmtl)
             t="$S/new/NVMTLDriver.bundle"
             cp -R "$S/original/$key" "$t"
@@ -318,6 +477,10 @@ put() {
     f=$(path_for "$key") || return 1
     parent=${f%/*}
     protect "$key"
+    if [[ "$key" == dp-fb || "$key" == dp-kc ]]; then
+        dp_put "$key" "$src" "$expected" "$wanted" || return 1
+        return 0
+    fi
     if [[ "$expected" == absent ]]; then
         op=move
         for dir in "$A/hosts" "$parent"; do
@@ -344,6 +507,11 @@ clear_tmp() { if [[ -n "$tmp" ]]; then rm -rf "$tmp" || return 1; tmp=''; fi; }
 restore() {
     local key old new f cur dir
     [[ -e "$S/ready" ]] || return 0
+    if grep -q '^dp-' "$S/plan"; then
+        dp_plan && dp_safe && [[ "$(dp_volume /System/Volumes/Data)" == "$(cat "$S/data-uuid")" ]] || return 1
+        [[ "$(dp_meta "$S/original/dp-fb")" == "$(dp_meta "$fb")" &&
+           "$(dp_meta "$S/original/dp-kc")" == "$(dp_meta "$kc")" ]] || return 1
+    fi
     [[ $(sha "$S/plan") == "$(cat "$S/ready")" && $(sha "$S/swap") == "$h_swap" ]] || return 1
     while IFS='|' read -r key old new; do
         protect "$key"
@@ -358,6 +526,7 @@ restore() {
         put "$key" "$S/original/$key" "$new" "$old" || return 1
         echo "已回退 | $key"
     done < "$S/plan"
+    if dp_plan; then sync; fi
     while IFS= read -r dir; do
         [[ "$dir" == "$A/hosts/"* && "${dir##*/}" =~ ^[A-Za-z0-9-]+$ ]] || continue
         rmdir "$dir" 2>/dev/null || :
@@ -380,31 +549,37 @@ cleanup() {
     exit "$rc"
 }
 n=0; tmp=''; started=no; profiles=payload/profiles
+if [[ "${1:-}" == recover ]]; then
+    [[ $# == 2 ]] || exit 2
+    trap clear_tmp EXIT
+    recover_dp "$2"
+    exit 0
+fi
 baseline
 case "${1:-}" in
     check)
-        if missing "$S"; then plan; else echo '发现 R4.1 记录，请用 Verify.command 核对。'; fi
+        if missing "$S"; then plan; else echo '发现 R5 记录，请用 Verify.command 核对。'; fi
         if mount | grep -F ' on / (' | grep -q 'read-only'; then echo '注意：系统卷只读时无法写入 A2X，安装器不会重新挂载。'; fi
         exit 0 ;;
     install|uninstall|verify) [[ "$EUID" == "$OWNER" ]] || die '请使用对应的 .command 入口。' ;;
     *) die '请使用 Install.command、Verify.command 或 Uninstall.command' ;;
 esac
-if [[ "$1" == verify ]]; then match_format 26B123-r4.1; audit; exit 0; fi
+if [[ "$1" == verify ]]; then match_format 26B123-r5; audit; dp_check_boot; exit 0; fi
 mkdir -m 700 "$L" || die "安装锁已存在或目录不可写 $L"
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 if [[ "$1" == uninstall ]]; then
     if missing "$S"; then echo '没有本包的安装记录。'; exit 0; fi
-    [[ -f "$S/format" && "$(cat "$S/format")" == 26B123-r4.1 ]] || die '未知的备份格式，保留原文件'
+    [[ -f "$S/format" && "$(cat "$S/format")" == 26B123-r5 ]] || die '未知的备份格式，保留原文件'
     restore || die "回退中止，备份仍在 $S"
     rm -rf "$S"
-    echo '已回退本包管理的转译组件。请自行重启。'
+    echo '已回退本包管理的组件。请自行重启。'
     exit 0
 fi
-if ! missing "$S"; then match_format 26B123-r4.1; echo '已有 R4.1 记录。未改动，请用 Verify.command 检查。'; exit 0; fi
+if ! missing "$S"; then match_format 26B123-r5; echo '已有 R5 记录。未改动，请用 Verify.command 检查。'; exit 0; fi
 mkdir -m 700 "$S"
 started=yes
-echo 26B123-r4.1 > "$S/format"
+echo 26B123-r5 > "$S/format"
 mkdir "$S/original" "$S/new"
 touch "$S/dirs" "$S/plan"
 take bin/swap "$S/swap" 755
@@ -413,11 +588,16 @@ take payload/profiles "$S/profiles" 644
 profiles="$S/profiles"
 plan
 if (( n == 0 )); then
-    started=no; rm -rf "$S"; echo '没有可自动覆盖的匹配项，未安装转译组件。'; exit 0
+    started=no; rm -rf "$S"; echo '没有可自动覆盖的匹配项，未写入组件。'; exit 0
 fi
 for ((i=0;i<n;i++)); do stage "${items[i]}" "${before[i]}"; done
+if grep -q '^dp-' "$S/plan"; then
+    dp_plan && dp_safe && stock_inputs && collection "$oldid" "$oldfb" || die '准备期间 DP 集合或加载状态发生变化'
+    match "$fb" "$fb0"; match "$kc" "$kc0"
+fi
 sha "$S/plan" > "$S/ready.tmp"
 mv "$S/ready.tmp" "$S/ready"
+if dp_plan; then sync; fi
 while IFS='|' read -r key old new; do
     t="$S/new/$key"; if [[ "$key" == nvmtl ]]; then t="$S/new/NVMTLDriver.bundle"; fi
     if [[ "$key" == settings-metal ]]; then
@@ -426,6 +606,7 @@ while IFS='|' read -r key old new; do
     put "$key" "$t" "$old" "$new" || die "无法写入 $key，请检查目标卷是否允许写入。"
     echo "已写入 | $key"
 done < "$S/plan"
+if dp_plan; then sync; fi
 cp "$S/ready" "$S/complete"
 audit
 started=no

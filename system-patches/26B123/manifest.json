@@ -110,6 +110,11 @@
       "sha256": "b62382619fa6200482b664d114320c6ffdaf35aecc601a5259a5aaf13334c9f8",
       "tree": "87b0b101f583f5517d877caf4bc610cd534525ae",
       "from": "source/nvidia only: dock + capture + webkit-gpu + nvmtl-history + nvmtl-array-ref"
+    },
+    "nvrmfb-dp-move": {
+      "sha256": "d470ae1b54900c673c5c7725801f105e9ea689b72c6d2e8ed5016b87cff8b312",
+      "tree": "02fd7c9644d39bdb8b5d81d11938015fb5d5219b",
+      "from": "c09f16c9884309bdf982160197fe2c192d1feb39 / nullmoth/liberator#111"
     }
   }
 }

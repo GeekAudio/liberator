@@ -1,5 +1,30 @@
 **适用范围**　Intel x86_64 · macOS 27.2（26B123）· [Liberator Beta 12](https://github.com/nullmoth/liberator/releases/tag/v3.0.0-beta.12)。图形相关实测来自 RTX 3080、NVMTL 和 NVK 环境。
 
+## R5 修复 DisplayPort 换孔后显示器不被识别
+
+双屏工作时，把同一台显示器的 DP 线从显卡的一个接口换到另一个接口，NVKMS 已看到显示器，macOS 却没有为新增的帧缓冲区接通显示管线。[上游 PR #111](https://github.com/nullmoth/liberator/pull/111) 修正了 NVRMFB 的热插拔处理。
+
+新版本先确认原输出已断开，再核对新接口的完整 EDID、显示模式和显示引擎。条件满足时沿用开机时已有的帧缓冲区、显示引擎和画面缓冲区。NVKMS 接受新输出后才更新绑定并通知 macOS。仅处理可唯一识别的外接单流 DP 显示器。MST、相同 EDID 无法区分的多屏、内屏等继续走原有流程。
+
+**实机验证** 在 Intel 26B123、RTX 3080 双屏环境下，将 4K 屏从接口 `0x2` 移至 `0x6`，保留 `fb0 / head 0`。4K 60 Hz 恢复显示，另一台 1080p 60 Hz 屏幕仍在桌面中。该修复面向同一台屏幕换孔，未覆盖开机后新增第三台屏幕。其他显卡及扩展坞尚未实测。
+
+**只提供完整安装。** 在已装原版 Liberator Beta 12 的系统上，运行一次 `Install.command` 即可安装全部匹配的组件。无需先装 R1–R4.1。R5 不提供差分包、分项安装或旧版备份迁移。定制组件和不匹配的文件保留原样，跳过的组件不会获得对应修复。
+
+安装器只在原版 NVRMFB、辅助内核集合（AuxKC）、六个扩展、启动内核集合与实载状态匹配时，成对更新 NVRMFB 和 NullMoth 的 AuxKC。请在 `pkgroot` 目录先运行 `./Install.command --check`，确认同时列出 `dp-fb` 和 `dp-kc`。如显示“跳过 DP”，请保留当前配置并核对版本。
+
+### 驱动和安装包验证
+
+- 原版在换孔后新增了 `fb2`，已发布、已注册、有显示管线的位掩码分别为 `7 / 3 / 3`。修复后为 `3 / 3 / 3`，WindowServer 继续使用原来的两个帧缓冲区。
+- 实机内核记录为 `hot-plug: DP move 0x200 -> 0x2000 connector 0x6 kept fb0 head 0`，六个扩展均已加载。单项回归覆盖同孔重连、新旧端口枚举顺序、遗漏旧句柄、无效 EDID、模式拒绝和提交失败。使用模拟 NVKMS 的本地测试另做了 100 次换孔。
+- 已在隔离目录验证 17 项安装、签名与哈希检查、重复安装、整包回退和两项驱动写入之间的中断回退。另在临时 APFS 卷验证离线恢复。发布包的 NVRMFB 与实机验证版逐字节一致。为移除本机构建路径，发布版 AuxKC 重新生成，已核对六个扩展及链接内容。发布版 AuxKC 和完整安装流程尚未在另一轮实机启动中验收。
+
+| 发布文件 | UUID | SHA-256 |
+| --- | --- | --- |
+| `NVRMFB` | `26F9D01F-ACE5-32FE-BB8C-00466B4ED8C3` | `7b317bcbc7bd0f7c8bf1465e6c489bd548fe4d45f44304f1c0022ce9f729b13f` |
+| `AuxiliaryKernelExtensions.kc` | `C9009390-D2FB-5CB8-D669-5DA47F985D4B` | `6e3ac5d4ebb617dd0f3863801bd1d33f85859e4abbe3fa622cc921df9db3cf62` |
+
+辅助集合只有 NullMoth 的 NMXAudio、NVAccel、NVRMAGDC、NVRMFB、RTW89Bridge 和 RTW89Wifi。沿用五项原版组件，只有 NVRMFB 的代码发生变化。启动和系统内核集合仅用于校验，不随包分发。
+
 ## R4.1 · QQ 识码相关的 GPU 修复
 
 **仅供全新安装。** 适用于 Intel x86_64 上已安装原版 Liberator Beta 12 的 macOS 27.2（26B123 / Darwin 27.2.0）。无需依次安装早期补丁。安装器只使用本次的备份记录，不迁移旧版本。已有定制或无法匹配的组件会保留。
@@ -25,7 +50,7 @@ R3 曾跳过部分 Beta 12 原版通用宿主，也未更新 Mac Catalyst 宿主
 - 隔离测试中，旧版两个宿主在最后 10 万次冲突调用中各增加 12,800,000 字节，更新后各增加 0 字节。测试衡量该缓存的增长，未验证日常系统中的 PID 1 宿主映射、长时间内存曲线或 Finder 手势崩溃。
 
 
-源码包 `Liberator-Beta12-System-Patches-26B123-r4.1.zip`，按症状选用其中的 **22 份源码补丁（含组合版本）**。包内附中文说明、源码校验工具和系统设置专项工具。构建或集成后才能改变相应组件的行为。需要中文版安装应用的用户请下载 [Liberator ZH 0.12.0](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-zh.1)。
+源码包 `Liberator-Beta12-System-Patches-26B123-r5.zip`，按症状选用其中的 **23 份源码补丁（含组合版本）**。包内附中文说明、源码校验工具和系统设置专项工具。构建或集成后才能改变相应组件的行为。需要中文版安装应用的用户请下载 [Liberator ZH 0.12.0](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-zh.1)。
 
 ## 功能修复
 
@@ -39,7 +64,7 @@ R3 曾跳过部分 Beta 12 原版通用宿主，也未更新 Mac Catalyst 宿主
 
 - 在 Intel 26B123 的 WindowServer 上，使用保留本机定制功能的通用宿主实测同一 A2X 改动。桌面约 192 秒，128 B 存活块净增由 56,020 降至 61。播放 4K 片源的小窗测试中，首末堆采样相隔约 131 秒，净增由 65,592 变为净减 7。该统计涵盖整个进程。[原报告 #3](https://github.com/GeekAudio/liberator/issues/3) 提到的 Finder 手势 SIGSEGV 仍待单独定位。
 - 同机 RTX 3080 由独立测试进程直接加载 R2、R3 驱动。每轮新建并释放纹理、视图与堆，共 32,768 轮。R2 三表最终容量 27,000,832 字节，R3 为 1,212,416 字节，从第 1,024 轮起的 32 个采样点保持不变。R3 三次 Metal 绘制的 12,288 个像素值全部吻合。
-- **本机 WindowServer 尚未加载 R3 驱动。** 未做 30–60 分钟播放或全套安装重启验收。独立进程测得的是三张表的容量，无法据此推算 WindowServer 总内存节省。XPC 等其他存活对象的长期趋势仍待验证。
+- **R3 测试时本机 WindowServer 尚未加载该版驱动。** 未做 30–60 分钟播放或全套安装重启验收。独立进程测得的是三张表的容量，无法据此推算 WindowServer 总内存节省。XPC 等其他存活对象的长期趋势仍待验证。
 
 ### 既有组件
 
@@ -67,19 +92,9 @@ R3 曾跳过部分 Beta 12 原版通用宿主，也未更新 Mac Catalyst 宿主
 ## 使用前请看
 
 - 基线为 `3c1fa1e`。每次从干净基线选择一份补丁，**不要依次应用全部文件**。多个专用宿主修改同一份转译层源码。
-- 发布前逐份验证了 SHA-256、应用后的 Git 源码树和反向还原。实机结果来自各组件单独验证或注明的等效实现，整套组合未做统一安装和重启验收。
-- 安装包、Apple 二进制、EFI、内核扩展成品和个人日志均未随附。校验值见 `SHA256SUMS.txt`。PR 链接供核对来源，版本以包内清单为准。
+- 发布前逐份验证了 SHA-256、应用后的 Git 源码树和反向还原。实机结果来自各组件单独验证或注明的等效实现，整包只在隔离目录中验证过安装与回退。
+- 开发者源码包不含安装载荷、Apple 二进制、EFI、内核扩展成品或个人日志。其校验值见 `SHA256SUMS.txt`。PR 链接供核对来源，版本以包内清单为准。
 
-## sharingd 旧宿主定向更新（R3 重发新增）
+## sharingd 历史回归
 
-在 Intel 26B123 上发现一个独立的 `/usr/local/libexec/sharingd` 旧转译宿主导致 Swift 异步栈回收错误，持续退出 139 和 stderr 增长。上游 Beta 12 已包含栈修复；[PR #106](https://github.com/nullmoth/liberator/pull/106) 为独立回归验证，不重复更改生产实现。
-
-本机刷新定制宿主后，同一服务 PID 连续观察 5 分钟，launchd 启动次数未变，stderr 增量为 0。另验证 R3 通用模板重建的候选：旧宿主跨架构回归 exit 106、新候选 exit 0，9 个原生栈检查、故障变体与实际 guest 测试通过；同一测试工作树 2,736 项快速测试（43 跳过，零失败）。最终 R3 工具在工作区副本验证安装、重复安装、回退、未知或已修复宿主保留、符号链接和篡改拒绝。**实际服务使用的是本机定制修复，R3 工具生成的通用模板版本尚未在实际 sharingd 服务加载；未验证 AirDrop/Handoff 实际传输。**
-
-安装包中的 `Sharingd.command` 独立于 Install.command：
-
-- `./Sharingd.command --check`（默认）：只读检查当前账户 launchd 路径、26B123 和旧宿主哈希；缺失、其他版本、已修复或未知宿主不写入。
-- `./Sharingd.command --install`：仅在已知旧宿主完整 SHA-256 匹配、签名和文件身份检查成功时，在本机用独立保留的 R3 通用宿主模板重建 x86_64 切片，保留旧 Info.plist、两份 ARM 切片和原有 x86 权限，不分发本机 Apple 二进制或权限文件。备份独立保存在 `/Library/NullMoth/GeekAudio-System-26B123-r3-sharingd`。
-- `./Sharingd.command --rollback`：仅回退本工具生成且未被修改的版本，原备份不被覆盖。常规 Uninstall.command 不管理这个独立工具。不会主动结束服务、重启系统或修改 EFI/安全设置。等待 launchd 自然加载后确认服务稳定；如果稳定的旧进程尚未退出，文件校验不等于进程已加载。
-
-源码包 `sharingd-swift-regression` 是独立测试补丁，导出后运行 `python3 -m unittest tests.test_swift_door_stack_pop`；如有独立候选宿主，设置 `A2X_TEST_HOST` 与可选的 `A2X_TEST_OLD_HOST` 可覆盖完整 guest。`tools/sharingd/` 保存定向工具对应源码，实际使用请用安装包，不要把测试宿主当作系统宿主。
+原版 Beta 12 已修复 Swift 异步栈回收问题。R5 仅保留 [#106](https://github.com/nullmoth/liberator/pull/106) 对应的 `sharingd-swift-regression` 源码测试。导出后在源码根目录执行 `python3 -m unittest tests.test_swift_door_stack_pop`。旧宿主的独立更新工具已从完整安装包移除。

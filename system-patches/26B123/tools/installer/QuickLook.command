@@ -3,7 +3,7 @@ set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
 cd -P "$(dirname "$0")"
 here=$PWD
-echo 'Liberator Beta 12  ·  26B123  ·  GeekAudio R4.1'
+echo 'Liberator Beta 12  ·  26B123  ·  GeekAudio R5'
 [[ $EUID != 0 ]] || { echo '请在当前桌面账户中双击运行，不要用 sudo 打开 .command。' >&2; exit 2; }
 shasum -a 256 --strict -c SHA256SUMS --quiet
 echo '安装包 SHA-256 校验通过。'
@@ -12,7 +12,6 @@ if [[ $(sw_vers -buildVersion) != 26B123 || $(sysctl -n hw.cputype) != 7 ||
     echo '仅适用于 Intel x86_64 macOS 27.2 (26B123)，已停止。' >&2
     exit 1
 fi
-
 
 [[ $# -le 1 ]] || exit 2
 if [[ $# == 1 ]]; then
