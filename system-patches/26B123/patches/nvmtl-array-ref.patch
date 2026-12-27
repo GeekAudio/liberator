@@ -1,0 +1,113 @@
+diff --git a/source/nvidia/translator/translator/src/native/ir/raw_buffer.rs b/source/nvidia/translator/translator/src/native/ir/raw_buffer.rs
+index 8b9cf4c..dc15d09 100644
+--- a/source/nvidia/translator/translator/src/native/ir/raw_buffer.rs
++++ b/source/nvidia/translator/translator/src/native/ir/raw_buffer.rs
+@@ -578,7 +578,7 @@ impl LlModule {
+     }
+ 
+     pub(in crate::native) fn propagate_data_buffer_params(&mut self) {
+-        let call_edges = self.param_call_edges();
++        let call_edges = self.param_call_edges_with_casts(true);
+         Self::propagate_param_fact(&call_edges, &mut self.metadata_data_buffer_params);
+     }
+ 
+@@ -660,11 +660,28 @@ impl LlModule {
+     }
+ 
+     pub(in crate::native) fn param_call_edges(&self) -> Vec<ParamCallEdge> {
++        self.param_call_edges_with_casts(false)
++    }
++
++    fn param_call_edges_with_casts(&self, follow_generic_casts: bool) -> Vec<ParamCallEdge> {
+         let funcs: HashMap<String, &LlFunction> =
+             self.functions.iter().map(|f| (f.name.clone(), f)).collect();
+         let mut seen = HashSet::default();
+         let mut edges = Vec::new();
+         for f in &self.functions {
++            // MSL 4.1 array_ref tables pass through a generic cast before a helper call.
++            // After address-space normalization both ends are ptr. The helper still
++            // needs the table's device address, even when its parameter is inlined.
++            let mut aliases = HashMap::default();
++            if follow_generic_casts && f.params.iter().any(|(_, ty)| *ty == LlType::Ptr(0)) {
++                for inst in f.carrier_insts() {
++                    if let (Some(result), Some((src, "ptr"))) = (&inst.result, inst.bitcast()) {
++                        if let (LlType::Ptr(0), LlValue::Local(base)) = (src.ty, src.value) {
++                            aliases.insert(result.as_str(), base);
++                        }
++                    }
++                }
++            }
+             let caller_params = f
+                 .params
+                 .iter()
+@@ -681,6 +698,13 @@ impl LlModule {
+                     let LlValue::Local(caller_param) = &arg.value else {
+                         continue;
+                     };
++                    let mut caller_param = caller_param;
++                    for _ in 0..aliases.len() {
++                        let Some(base) = aliases.get(caller_param.as_str()) else {
++                            break;
++                        };
++                        caller_param = base;
++                    }
+                     if !caller_params.contains(caller_param.as_str()) {
+                         continue;
+                     }
+diff --git a/source/nvidia/translator/translator/src/native/tests/buffers.rs b/source/nvidia/translator/translator/src/native/tests/buffers.rs
+index 29fcd21..38ba8a5 100644
+--- a/source/nvidia/translator/translator/src/native/tests/buffers.rs
++++ b/source/nvidia/translator/translator/src/native/tests/buffers.rs
+@@ -503,6 +503,52 @@ entry:
+ !2 = !{!3}
+ !3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, ptr addrspace(2) @next_buffer, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_name", !"array_ref<void>", !"air.arg_name", !"buffers"}
+ "#;
++    check_helper_table_store(ll);
++}
++
++#[test]
++fn native_generic_buffer_array_cast_preserves_the_table_in_a_helper() {
++    // The wrapper normalizes MSL 4.1 generic pointers to plain ptr before translation.
++    let ll = r#"
++target triple = "spirv-unknown-vulkan1.2"
++%ArrayRef = type { ptr, i64 }
++%State = type { %ArrayRef }
++@next_buffer = internal addrspace(2) global i32 5
++
++define void @k(ptr %buffers) {
++entry:
++  %t = addrspacecast ptr %buffers to ptr
++  call void @tmpl(ptr %t)
++  ret void
++}
++
++define internal void @tmpl(ptr %tab) {
++entry:
++  %state = alloca %State, align 8
++  %f = getelementptr inbounds %State, ptr %state, i64 0, i32 0, i32 0
++  store ptr %tab, ptr %f, align 8
++  %loaded = load ptr, ptr %f, align 8
++  %slot = getelementptr inbounds ptr addrspace(1), ptr %loaded, i64 4
++  %dst = load ptr addrspace(1), ptr %slot, align 8
++  store float 1.0, ptr addrspace(1) %dst, align 4
++  ret void
++}
++
++!air.kernel = !{!0}
++!0 = !{ptr @k, !1, !2}
++!1 = !{}
++!2 = !{!3}
++!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, ptr addrspace(2) @next_buffer, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_name", !"array_ref<void>", !"air.arg_name", !"buffers"}
++"#;
++    check_helper_table_store(ll);
++    check_helper_table_store(&ll.replace("addrspacecast", "bitcast"));
++    check_helper_table_store(&ll.replace(
++        "  call void @tmpl(ptr %t)",
++        "  %u = bitcast ptr %t to ptr\n  call void @tmpl(ptr %u)",
++    ));
++}
++
++fn check_helper_table_store(ll: &str) {
+     let spv = crate::translate_native_no_retry_constructed_with_options(
+         ll,
+         Stage::Kernel,

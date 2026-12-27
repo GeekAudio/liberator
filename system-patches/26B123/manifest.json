@@ -100,6 +100,16 @@
       "sha256": "791ff5f291ff3fb4eaf927d1305a2714c14f4e7ebb32f5701a2641b25c7b56e7",
       "tree": "2842c700d00f7b1e0db47e6766676d4984a1a490",
       "from": "a2x-stack-cache + a2x-scanf + objc_bridge.c from a2x-float-struct"
+    },
+    "nvmtl-array-ref": {
+      "sha256": "a1143bf1aad723e772da719b4783e40bc72d3da73cc77919c87dd6e92059b9fc",
+      "tree": "b9bc8809207b99d19c9e7abef18659f8a659e0e7",
+      "from": "d065ad676700f96665bdabbe1e94f088decc752a / nullmoth/liberator#110"
+    },
+    "nvmtl-r41": {
+      "sha256": "b62382619fa6200482b664d114320c6ffdaf35aecc601a5259a5aaf13334c9f8",
+      "tree": "87b0b101f583f5517d877caf4bc610cd534525ae",
+      "from": "source/nvidia only: dock + capture + webkit-gpu + nvmtl-history + nvmtl-array-ref"
     }
   }
 }

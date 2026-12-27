@@ -1,8 +1,21 @@
-# Liberator Beta 12 系统修复补丁 · 26B123 R4
+# Liberator Beta 12 系统修复补丁 · 26B123 R4.1
 
 目标为 Intel x86_64 上运行的 macOS 27.2（26B123）。[修复清单与实测边界](CHANGES.md)列出了适用症状、对应组件和原始 PR。下文命令从解压目录运行。
 
-## R4 构建通用与 Catalyst 宿主
+## R4.1 图形转译器
+
+安装包仅面向全新安装。QQ 识码相关修复来自 [#110](https://github.com/nullmoth/liberator/pull/110)。选 `nvmtl-array-ref` 查看单项改动，或导出 `nvmtl-r41` 获取本版图形组件的完整源码改动。两者均以原始 Beta 12 为基线。
+
+```sh
+python3 prepare.py /path/to/liberator nvmtl-r41 ./gpu-src
+cd gpu-src/source/nvidia/translator
+cargo build --release --locked --manifest-path wrapper/Cargo.toml
+cargo test --lib --manifest-path translator/Cargo.toml
+```
+
+需要 x86_64 Rust 工具链、macOS SDK、链接器和可用的 SPIRV-Tools。测试使用独立的 translator 清单，可能更新测试目录内的 Cargo.lock。正式动态库使用 wrapper 的锁文件构建。发布前清除调试路径，设置安装名 `@rpath/libnvmtl_translate.dylib` 并签名。安装包的 src/translator.tar.gz 包含相应源码和测试所需的公开样例。tools/installer 中是本次安装器的脚本副本，独立运行请用 Installer 包。
+
+## 构建通用与 Catalyst 宿主
 
 从 Beta 12 导出同一份 `a2x-r4` 组合源码。它包含栈参数缓存、scanf 和浮点结构体的实现。Mac Catalyst 的宿主使用独立的构建入口。需要匹配的 Beta 12 `a2xpre.dylib`，其他工具链变量与下文相同。
 
@@ -13,12 +26,14 @@ bash build-host.sh a2x-r4 ./stack-tree ./mac-out
 bash tools/stack-traffic/traffic.sh "$PWD/cat-out/a2xhost-cat" "$PWD/mac-out/a2xhost-mac"
 ```
 
-只对自己构建的独立测试宿主运行最后一条命令。它在临时目录构建 ARM64 测试程序和本地采样库，打印每 10 万次调用的存活分配量。构建输出没有系统权限配置。安装器相对 R3.1 的文本差异见 `installer-r4.diff`，只供核查，不属于上游源码补丁。用配套安装包做完整性检查和安装。安装包反馈请使用 [GeekAudio/liberator #3](https://github.com/GeekAudio/liberator/issues/3)。
+只对自己构建的独立测试宿主运行最后一条命令。它在临时目录构建 ARM64 测试程序和本地采样库，打印每 10 万次调用的存活分配量。构建输出没有系统权限配置。用配套安装包做完整性检查和安装。安装包反馈请使用 [GeekAudio/liberator #3](https://github.com/GeekAudio/liberator/issues/3)。
 
 ## 先选组件
 
 | 用途 | 补丁名 | 需要处理的组件 |
 | --- | --- | --- |
+| QQ 识码相关 GPU 设备丢失 | `nvmtl-array-ref` | 转译器指针传播及回归测试 |
+| 本版 NVMTL 合并源码 | `nvmtl-r41` | 图形插件、转译器及相关测试，含上项 |
 | R4 通用和 Catalyst 宿主 | `a2x-r4` | 含栈参数缓存及下面两项宿主修复。独立 Swift 测试在 a2x-float-struct 中 |
 | 小型浮点结构体丢失坐标 | `a2x-float-struct` | ObjC 桥接与 Swift 测试 |
 | 国际象棋引擎启动崩溃 | `a2x-scanf` | scanf 目标指针及格式测试 |
@@ -55,7 +70,7 @@ python3 -m unittest tests.test_userapps_native
 
 ## 既有组件构建与测试
 
-20 个入口都以 Beta 12 为基线。`finder-spotlight`、`archive`、`dock` 已合入栈布局修复，别重复叠加。单独复测旧版缓存时使用 `a2x-stack-cache`，导出后在源码目录运行 `python3 -m unittest tests.test_stack_layout_cache`。构建时给 `build-host.sh` 的首个参数传所选补丁名。独立测试构建不含本机系统宿主的权限配置。
+22 个入口都以 Beta 12 为基线。`finder-spotlight`、`archive`、`dock` 已合入栈布局修复，别重复叠加。单独复测旧版缓存时使用 `a2x-stack-cache`，导出后在源码目录运行 `python3 -m unittest tests.test_stack_layout_cache`。构建时给 `build-host.sh` 的首个参数传所选补丁名。独立测试构建不含本机系统宿主的权限配置。
 
 单独导出 `nvmtl-history` 后，在 `source/nvidia` 分别执行以下测试。实卡对照和限制见 [CHANGES.md](CHANGES.md)。
 
@@ -64,7 +79,7 @@ cc -O2 -Iplugin tools/test_slots.c -o test_slots && ./test_slots
 cc -O2 -Iplugin tools/test_history.c -o test_history && ./test_history
 ```
 
-复现安装包的驱动源码时，在导出的 `dock` 树中依次应用 `capture.patch`、`webkit-gpu.patch`、`nvmtl-history.patch`，日历已包含。该组合和上游独立驱动补丁的范围不同。
+图形合并版使用 nvmtl-r41，已包含 Dock、日历、窗口采集、WebKit、资源历史和 QQ 相关改动。不要重复叠加单项补丁。
 
 ## 继承 R2 的设置图标修复
 
@@ -72,7 +87,7 @@ R2 新增 [#92](https://github.com/nullmoth/liberator/pull/92) 对应的 `settin
 
 用下方的 `prepare.py` 导出 `settings-metal` 后，可在导出目录运行 `python3 -m unittest tests.test_settings_icons tests.test_legacy_nvidia_27`。这份补丁自带 32 项 2× 检查。`settings-icons` 和它都新增了 `tests/native/settings_icons.m`，请分开导出。检查 1×、2× 及「隐私与安全性」时，直接使用本包 `tools/` 中覆盖 136 项的版本。
 
-本 ZIP 供源码审阅与构建。需要更新已安装的 Beta 12 或 R1，请使用[同版本预编译包](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-system.4)中的 Install.command，避免为图标问题重装整套驱动。
+预编译包见 [R4.1 全新安装版](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-system.4.1)。
 
 ## 系统设置的两项工具
 
@@ -98,7 +113,7 @@ clang -fobjc-arc -framework Foundation -framework CoreGraphics tools/settings_ic
 要求 Python 3.9 或更高版本、Git 和包含指定基线的本地仓库。已有该提交可省去 clone。示例从本次发布标签追溯到 Beta 12 基线取得源码，再导出 Dock 的独立目录。
 
 ```sh
-git clone --depth 7 --branch v0.12.0-system.4 https://github.com/GeekAudio/liberator.git liberator-src
+git clone --depth 8 --branch v0.12.0-system.4.1 https://github.com/GeekAudio/liberator.git liberator-src
 python3 prepare.py liberator-src
 python3 prepare.py liberator-src dock dock-src
 ```

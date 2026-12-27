@@ -1,5 +1,13 @@
 **适用范围**　Intel x86_64 · macOS 27.2（26B123）· [Liberator Beta 12](https://github.com/nullmoth/liberator/releases/tag/v3.0.0-beta.12)。图形相关实测来自 RTX 3080、NVMTL 和 NVK 环境。
 
+## R4.1 · QQ 识码相关的 GPU 修复
+
+**仅供全新安装。** 适用于 Intel x86_64 上已安装原版 Liberator Beta 12 的 macOS 27.2（26B123 / Darwin 27.2.0）。无需依次安装早期补丁。安装器只使用本次的备份记录，不迁移旧版本。已有定制或无法匹配的组件会保留。
+
+[上游 PR #110](https://github.com/nullmoth/liberator/pull/110) 修复 NVMTL 着色器转译器处理通用指针转换时丢失缓冲区地址的问题。QQ 识别二维码时出现过 GPU 设备丢失，随后 MPSImage 因输入为空而退出。独立 Vision 测试复现了设备丢失，出错着色器与 QQ 缓存中的版本逐字节一致。R4.1 保留原有 RenderBox 优化，只追踪不改变地址和地址空间的指针转换。
+
+在 Intel 26B123、RTX 3080、NVMTL/NVK 上，合并版重放产生的 SPIR-V 与正确对照逐字节相同。Rust 转译器 2,316 项测试通过，2 项忽略。实测边界见发布说明。未修改 QQ，未在 QQ 本体中验证识码，也未验证其他显卡。非 NVMTL 机器和使用定制驱动的机器不会自动获得这项修复。
+
 ## R4 的三项更新
 
 感谢 Raijin451 在上游提供问题、示例和测试材料。本次实测使用 Intel 26B123 上的隔离宿主及签名应用副本。实现与测试使用 Codex。对应上游 [PR #109](https://github.com/nullmoth/liberator/pull/109)、[PR #107](https://github.com/nullmoth/liberator/pull/107) 和 [PR #108](https://github.com/nullmoth/liberator/pull/108)。
@@ -8,19 +16,16 @@
 - [#94 国际象棋](https://github.com/nullmoth/liberator/issues/94)　scanf 读取浮点数时需要目标地址。修复参数分类后，系统自带的 sjeng 引擎由退出 139 变为收到 e2e4 后正常应棋并退出 0。两种宿主各通过 12 项格式测试。未验收整套图形界面。
 - [#95 通用应用签名](https://github.com/nullmoth/liberator/issues/95)　a2x-userapps.sh 扫描时保留自带原生 Intel 主程序的应用及其嵌套助手。用 Beta 12 工具在签名测试应用上验证，改写的助手从 1 个降到 0 个，外层签名严格校验通过。纯 ARM 应用仍按原流程转译。此项只预防后续误改，已受损的应用需从可信原始副本恢复。
 
-从 R3 或 R3.1 升级只处理以上两个匹配的宿主及原版应用转译脚本，最多三项。保留各版备份，跳过定制文件。可选的 Sharingd.command 使用独立保留的旧版模板，输出与原工具一致。归档实用工具模板已移除无效的旧签名，仍在本机完成组装和签名。安装、升级和回退问题请到 [GeekAudio/liberator #3](https://github.com/GeekAudio/liberator/issues/3) 反馈。
-
 ## R3.1 的历史变更
 
 R3 曾跳过部分 Beta 12 原版通用宿主，也未更新 Mac Catalyst 宿主。请把 R3 系列安装、升级和回退问题发到 [GeekAudio/liberator #3](https://github.com/GeekAudio/liberator/issues/3)，上游 PR #104 只讨论共享栈参数缓存。
 
 - 通用宿主除了已知的签名版 `a892d671…`，还接受实机安装版 `43903097…`。两者的代码和权限一致，签名区的长度与填充不同。安装器检查完整 SHA-256、原始模板和签名。只有 `.unsigned` 相同不会触发覆盖。
 - `a2xhost-cat` 单独按 Mac Catalyst 27.2 构建，保留原版的首项依赖 `a2xpre.dylib`。安装器只接受匹配的原版签名文件、未签名模板及依赖。两个宿主分别沿用原标识与权限。保留其他宿主、分派入口 `a2xhost`、未签名模板和已生成的应用副本。
-- 从 R3 升级时，R3.1 安装器只补齐两个宿主中匹配的缺项，保留原版记录，不再执行桌面刷新。已安装 R1 或 R2，或直接从 Beta 12 开始时，R3.1 提供累积更新。实际项目数取决于机器和已有定制。
 - 隔离测试中，旧版两个宿主在最后 10 万次冲突调用中各增加 12,800,000 字节，更新后各增加 0 字节。测试衡量该缓存的增长，未验证日常系统中的 PID 1 宿主映射、长时间内存曲线或 Finder 手势崩溃。
 
 
-源码包 `Liberator-Beta12-System-Patches-26B123-r4.zip`，按症状选用其中的 **20 份源码补丁（含组合版本）**。包内附中文说明、源码校验工具和系统设置专项工具。构建或集成后才能改变相应组件的行为。需要中文版安装应用的用户请下载 [Liberator ZH 0.12.0](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-zh.1)。
+源码包 `Liberator-Beta12-System-Patches-26B123-r4.1.zip`，按症状选用其中的 **22 份源码补丁（含组合版本）**。包内附中文说明、源码校验工具和系统设置专项工具。构建或集成后才能改变相应组件的行为。需要中文版安装应用的用户请下载 [Liberator ZH 0.12.0](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-zh.1)。
 
 ## 功能修复
 
