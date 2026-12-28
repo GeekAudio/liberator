@@ -1,10 +1,22 @@
-# Liberator Beta 12 系统修复补丁 · 26B123 R5
+# Liberator Beta 12 系统修复补丁 · 26B123 R5.1
 
 目标为 Intel x86_64 上运行的 macOS 27.2（26B123）。[修复清单与实测边界](CHANGES.md)列出了适用症状、对应组件和原始 PR。下文命令从解压目录运行。
 
+## R5.1 · loginwindow 异常登出
+
+在 26B123 上，LaunchServices 判断窗口是否可见时会调用 `CGRegionGetBoundingBox`。Beta 12 和 R5 将区域指针放在 x86_64 的返回缓冲区位置，导致原生 CoreGraphics 在 `shape_bounds+2` 读取错误的形状指针。R5.1 使用正确的函数签名传递指针，并将矩形写回 ARM64 的 d0–d3。相邻的 `CA_CGRectApplyTransform` 也已修正，按 x86_64 调用约定传递完整的矩形和 128 字节变换矩阵。
+
+本版替换两个通用宿主模板。它们的 A2X 构建标识分别为 `r27 GeekAudio-R5.1-26B123-mac` 和 `r27 GeekAudio-R5.1-26B123-cat`。旧版在缩放加平移测试中返回 `(1, 0, 5, 7)`，两个新宿主均返回原生结果 `(11, -2, 10, 21)`。报告设备的实际登录会话仍待验收。[异常登出跟踪 #4](https://github.com/GeekAudio/liberator/issues/4)
+
+导出 `a2x-r51` 并按下文构建两个宿主后，用原生 x86_64 和同一程序的 arm64e 版本检查矩形、空区域和变换结果。编译器需要支持两种架构。
+
+```sh
+bash tools/region-abi/run.sh --iterations 32 --threads 4 "$PWD/mac-out/a2xhost-mac" "$PWD/cat-out/a2xhost-cat"
+```
+
 ## R5 · NVRMFB 换孔修复
 
-[上游 PR #111](https://github.com/nullmoth/liberator/pull/111)。此压缩包面向开发者。预编译的 [R5 完整安装包](https://github.com/GeekAudio/liberator/releases/download/v0.12.0-system.5/Liberator-Beta12-System-Installer-26B123-r5.tar.gz) 只有一个安装入口。`tools/installer` 中的脚本用于源码审阅，缺少安装载荷，不能独立安装。
+[上游 PR #111](https://github.com/nullmoth/liberator/pull/111)。此压缩包面向开发者。预编译的 [R5.1 完整安装包](https://github.com/GeekAudio/liberator/releases/download/v0.12.0-system.5.1/Liberator-Beta12-System-Installer-26B123-r5.1.tar.gz) 只有一个安装入口。`tools/installer` 中的脚本用于源码审阅，缺少安装载荷，不能独立安装。
 
 ```sh
 python3 prepare.py /path/to/liberator nvrmfb-dp-move ./fb-src
@@ -29,16 +41,16 @@ cargo test --lib --manifest-path translator/Cargo.toml
 
 ## 构建通用与 Catalyst 宿主
 
-从 Beta 12 导出同一份 `a2x-r4` 组合源码。它包含栈参数缓存、scanf 和浮点结构体的实现。Mac Catalyst 的宿主使用独立的构建入口。需要匹配的 Beta 12 `a2xpre.dylib`，其他工具链变量与下文相同。
+从 Beta 12 导出 `a2x-r51` 组合源码，包含两个矩形桥接、栈参数缓存、scanf 和浮点结构体修复。Mac Catalyst 的宿主使用独立的构建入口。需要匹配的 Beta 12 `a2xpre.dylib`，其他工具链变量与下文相同。
 
 ```sh
-python3 prepare.py /path/to/liberator a2x-r4 ./stack-tree
+python3 prepare.py /path/to/liberator a2x-r51 ./stack-tree
 bash build-catalyst.sh ./stack-tree ./cat-out
-bash build-host.sh a2x-r4 ./stack-tree ./mac-out
+bash build-host.sh a2x-r51 ./stack-tree ./mac-out
 bash tools/stack-traffic/traffic.sh "$PWD/cat-out/a2xhost-cat" "$PWD/mac-out/a2xhost-mac"
 ```
 
-只对自己构建的独立测试宿主运行最后一条命令。它在临时目录构建 ARM64 测试程序和本地采样库，打印每 10 万次调用的存活分配量。构建输出没有系统权限配置。用配套安装包做完整性检查和安装。R5 安装包反馈请使用 [GeekAudio/liberator Issues](https://github.com/GeekAudio/liberator/issues)。
+只对自己构建的独立测试宿主运行最后一条命令。它在临时目录构建 ARM64 测试程序和本地采样库，打印每 10 万次调用的存活分配量。构建输出没有系统权限配置。用配套安装包做完整性检查和安装。R5.1 安装包反馈请使用 [GeekAudio/liberator Issues](https://github.com/GeekAudio/liberator/issues)。
 
 ## 按组件导出源码
 
@@ -47,6 +59,8 @@ bash tools/stack-traffic/traffic.sh "$PWD/cat-out/a2xhost-cat" "$PWD/mac-out/a2x
 | 同屏 DP 换孔后不识别 | `nvrmfb-dp-move` | NVRMFB 热插拔与回归测试 |
 | QQ 识码相关 GPU 设备丢失 | `nvmtl-array-ref` | 转译器指针传播及回归测试 |
 | 本版 NVMTL 合并源码 | `nvmtl-r41` | 图形插件、转译器及相关测试，含上项 |
+| 矩形边界及三维变换 | `a2x-region` | 通用 macOS 和 Catalyst 宿主中的两个 C 接口 |
+| R5.1 合并宿主 | `a2x-r51` | 上述接口和 R4 的全部宿主修复 |
 | R4 通用和 Catalyst 宿主 | `a2x-r4` | 含栈参数缓存及下面两项宿主修复。独立 Swift 测试在 a2x-float-struct 中 |
 | 小型浮点结构体丢失坐标 | `a2x-float-struct` | ObjC 桥接与 Swift 测试 |
 | 国际象棋引擎启动崩溃 | `a2x-scanf` | scanf 目标指针及格式测试 |
@@ -83,7 +97,7 @@ python3 -m unittest tests.test_userapps_native
 
 ## 既有组件构建与测试
 
-23 个入口都以 Beta 12 为基线。`finder-spotlight`、`archive`、`dock` 已合入栈布局修复，别重复叠加。单独复测旧版缓存时使用 `a2x-stack-cache`，导出后在源码目录运行 `python3 -m unittest tests.test_stack_layout_cache`。构建时给 `build-host.sh` 的首个参数传所选补丁名。独立测试构建不含本机系统宿主的权限配置。
+25 个入口都以 Beta 12 为基线。`finder-spotlight`、`archive`、`dock` 已合入栈布局修复，别重复叠加。单独复测旧版缓存时使用 `a2x-stack-cache`，导出后在源码目录运行 `python3 -m unittest tests.test_stack_layout_cache`。构建时给 `build-host.sh` 的首个参数传所选补丁名。独立测试构建不含本机系统宿主的权限配置。
 
 单独导出 `nvmtl-history` 后，在 `source/nvidia` 分别执行以下测试。实卡对照和限制见 [CHANGES.md](CHANGES.md)。
 
@@ -100,7 +114,7 @@ R2 新增 [#92](https://github.com/nullmoth/liberator/pull/92) 对应的 `settin
 
 用下方的 `prepare.py` 导出 `settings-metal` 后，可在导出目录运行 `python3 -m unittest tests.test_settings_icons tests.test_legacy_nvidia_27`。这份补丁自带 32 项 2× 检查。`settings-icons` 和它都新增了 `tests/native/settings_icons.m`，请分开导出。检查 1×、2× 及「隐私与安全性」时，直接使用本包 `tools/` 中覆盖 136 项的版本。
 
-预编译包见 [R5 完整安装版](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-system.5)。
+预编译包见 [R5.1 完整安装版](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-system.5.1)。
 
 ## 系统设置的两项工具
 

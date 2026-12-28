@@ -1,0 +1,519 @@
+diff --git a/source/interp/abi_spi.c b/source/interp/abi_spi.c
+index 120243d..a621817 100644
+--- a/source/interp/abi_spi.c
++++ b/source/interp/abi_spi.c
+@@ -20,6 +20,26 @@ void __arm2x86_abi_spi_CGRegionCreateWithRect(void) {
+     static void *(*f)(CGRect); if (!f) f = a2x_need("CGRegionCreateWithRect");
+     A2X_RX(0) = (unsigned long)f((CGRect){ A2X_VD(0), A2X_VD(1), A2X_VD(2), A2X_VD(3) });
+ }
++/* LaunchServicesSupport checks window visibility with these two SPI.
++   Both return a CGRect in d0-d3 on arm64 and via hidden storage on x86_64.
++   Keep the resolver thread-local just like the guest register file. */
++void __arm2x86_abi_spi_CGRegionGetBoundingBox(void) {
++    static __thread CGRect (*bounds)(const void *);
++    if (!bounds) bounds = a2x_need("CGRegionGetBoundingBox");
++    CGRect r = bounds((const void *)A2X_RX(0));
++    A2X_PUT_RECT(r);
++}
++void __arm2x86_abi_spi_CA_CGRectApplyTransform(void) {
++    static __thread CGRect (*transform)(CGRect, CATransform3D);
++    if (!transform) transform = a2x_need("CA_CGRectApplyTransform");
++    /* The arm64 caller supplies a pointer to its private matrix copy in x0.
++       The typed call passes both aggregates by value on the x86_64 stack. */
++    CATransform3D matrix;
++    memcpy(&matrix, (const void *)A2X_RX(0), sizeof matrix);
++    CGRect input = { A2X_VD(0), A2X_VD(1), A2X_VD(2), A2X_VD(3) };
++    CGRect r = transform(input, matrix);
++    A2X_PUT_RECT(r);
++}
+ void __arm2x86_abi_spi_BSStringFromCGRect(void) {
+     static void *(*f)(CGRect); if (!f) f = a2x_need("BSStringFromCGRect");
+     A2X_RX(0) = (unsigned long)f((CGRect){ A2X_VD(0), A2X_VD(1), A2X_VD(2), A2X_VD(3) });
+diff --git a/source/interp/host.c b/source/interp/host.c
+index dcddeb6..f42577d 100644
+--- a/source/interp/host.c
++++ b/source/interp/host.c
+@@ -150,18 +150,23 @@ __thread unsigned long a2x_native_lr;
+    tail on. plain = 1 means the caller's layout already is one 8-byte place per argument. */
+ /* 32 = the width of the hand-over's stack window (native_door.ll); chosen by us, one call met so far has 22 */
+ #define A2X_STK_ARGS 32
+-struct a2x_stk_layout { unsigned long lr; int plain, n; unsigned short offs[A2X_STK_ARGS]; unsigned char sizes[A2X_STK_ARGS]; unsigned tail; };
+-#define A2X_STK_SITES 1024
+-static struct a2x_stk_layout *a2x_stk_site[A2X_STK_SITES];
++struct a2x_stk_layout { int plain, n; unsigned short offs[A2X_STK_ARGS]; unsigned char sizes[A2X_STK_ARGS]; unsigned tail; };
++#define A2X_STK_BITS 13
++#define A2X_STK_SITES (1u << A2X_STK_BITS)
++struct a2x_stk_entry {
++    unsigned long lr;  /* 0 = unused, 1 = being filled, otherwise an aligned return address */
++    unsigned generation;
++    struct a2x_stk_layout layout;
++};
++static struct a2x_stk_entry a2x_stk_site[A2X_STK_SITES];
++extern unsigned a64_code_gen;
+ 
+ /* Reads the stores to the stack that precede the call at lr - 4 and works out how the caller laid its stack
+    arguments out. Walks back at most 128 instructions and stops at an earlier call, a return, a jump, or a change
+    of the stack pointer, since offsets before any of those mean something else. */
+-static struct a2x_stk_layout *a2x_stk_scan(unsigned long lr) {
+-    struct a2x_stk_layout *L = calloc(1, sizeof *L);
+-    if (!L) return 0;
+-    L->lr = lr; L->plain = 1;
+-    if (lr < 8 || (lr & 3) || lr - 4 < __arm_text_base || lr - __arm_text_base > __arm_text_size) return L;
++static struct a2x_stk_layout *a2x_stk_scan(unsigned long lr, struct a2x_stk_layout *L) {
++    memset(L, 0, sizeof *L);
++    L->plain = 1;
+     uint32_t call; memcpy(&call, a2x_code_view(lr - 4), 4);
+     if ((call & 0xfc000000u) != 0x94000000u && (call & 0xfffff000u) != 0xd63f0000u) return L;   /* not a call: leave as is */
+     struct { int off, size; } st[64]; int ns = 0;
+@@ -209,6 +214,27 @@ static struct a2x_stk_layout *a2x_stk_scan(unsigned long lr) {
+     return L;
+ }
+ 
++/* Both doors borrow immutable records. Never replace a published entry: other
++   threads and nested callbacks may still be reading it. Bound both storage and
++   probing. A busy or full cluster must not block re-entry or lose a packed ABI. */
++static const struct a2x_stk_layout *a2x_stk_lookup(unsigned long lr, struct a2x_stk_layout *scratch) {
++    if (lr < 8 || (lr & 3) || lr - 4 < __arm_text_base || lr - __arm_text_base > __arm_text_size) return 0;
++    unsigned gen = __atomic_load_n(&a64_code_gen, __ATOMIC_ACQUIRE);
++    unsigned h = (unsigned)(((lr >> 2) * 0x9E3779B97F4A7C15UL) >> (64 - A2X_STK_BITS));
++    for (unsigned i = 0; i < 8; i++) {
++        struct a2x_stk_entry *e = &a2x_stk_site[(h + i) & (A2X_STK_SITES - 1)];
++        unsigned long key = __atomic_load_n(&e->lr, __ATOMIC_ACQUIRE);
++        if (!key && __atomic_compare_exchange_n(&e->lr, &key, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++            e->generation = gen;
++            a2x_stk_scan(lr, &e->layout);
++            __atomic_store_n(&e->lr, lr, __ATOMIC_RELEASE);
++            return &e->layout;
++        }
++        if (key == lr && e->generation == gen) return &e->layout;
++    }
++    return a2x_stk_scan(lr, scratch);
++}
++
+ /* the callee's stack arguments: AAPCS64 puts the 9th argument onward on the arm stack, and SysV expects
+       them on ours, so the door copies a bounded window across. 16 words covers every signature we have met;
+       a function wanting more would read our frame, which is why the count is fixed and documented. */
+@@ -216,12 +242,8 @@ void __arm2x86_stack_args_n(unsigned long asp, unsigned long *out, int W) {
+     if (!asp) { memset(out, 0, (size_t)W * sizeof *out); return; }
+     unsigned long lr = a2x_native_lr;
+     if (lr) {
+-        unsigned h = (unsigned)((lr >> 2) * 0x9E3779B97F4A7C15UL >> 54) & (A2X_STK_SITES - 1);
+-        struct a2x_stk_layout *L = __atomic_load_n(&a2x_stk_site[h], __ATOMIC_ACQUIRE);
+-        if (!L || L->lr != lr) {
+-            L = a2x_stk_scan(lr);                      /* an earlier record for another call site in this slot is left to leak: it may be in use */
+-            if (L) __atomic_store_n(&a2x_stk_site[h], L, __ATOMIC_RELEASE);
+-        }
++        struct a2x_stk_layout scratch;
++        const struct a2x_stk_layout *L = a2x_stk_lookup(lr, &scratch);
+         if (L && !L->plain) {
+             int n = 0;
+             for (; n < L->n && n < W; n++) {
+@@ -241,12 +263,8 @@ void __arm2x86_stack_args(unsigned long asp, unsigned long *out) { __arm2x86_sta
+    0 (out untouched) when its layout already is one 8-byte place per argument or is not known. */
+ int a2x_stk_relay(unsigned long lr, unsigned long asp, unsigned long *out, int W) {
+     if (!asp || !lr) return 0;
+-    unsigned h = (unsigned)((lr >> 2) * 0x9E3779B97F4A7C15UL >> 54) & (A2X_STK_SITES - 1);
+-    struct a2x_stk_layout *L = __atomic_load_n(&a2x_stk_site[h], __ATOMIC_ACQUIRE);
+-    if (!L || L->lr != lr) {
+-        L = a2x_stk_scan(lr);
+-        if (L) __atomic_store_n(&a2x_stk_site[h], L, __ATOMIC_RELEASE);
+-    }
++    struct a2x_stk_layout scratch;
++    const struct a2x_stk_layout *L = a2x_stk_lookup(lr, &scratch);
+     if (!L || L->plain) return 0;
+     int n = 0;
+     for (; n < L->n && n < W; n++) {
+diff --git a/source/interp/objc_bridge.c b/source/interp/objc_bridge.c
+index 9bfc429..b85b8cf 100644
+--- a/source/interp/objc_bridge.c
++++ b/source/interp/objc_bridge.c
+@@ -2075,7 +2075,7 @@ static void imp_handler(ffi_cif *cif, void *ret, void **args, void *ud) {
+ #define A2X_BV_ARGS 12
+ enum { A2X_BV_INT, A2X_BV_D, A2X_BV_F, A2X_BV_HFAMEM, A2X_BV_HFAREG, A2X_BV_IND, A2X_BV_GPW };
+ struct a2x_bv_arg { unsigned char k, n, isd; unsigned short size; };
+-struct a2x_bv_e { unsigned long imp; unsigned char n; struct a2x_bv_arg a[A2X_BV_ARGS]; };
++struct a2x_bv_e { unsigned long imp; unsigned char n, stack_int; struct a2x_bv_arg a[A2X_BV_ARGS]; };
+ static struct a2x_bv_e a2x_bv_tab[A2X_BV_N];
+ static unsigned a2x_bv_n;
+ /* leaves of a struct's text: *nd doubles, *nf floats, *nw 8-byte integer or pointer words. 0 = something else is in it. */
+@@ -2102,7 +2102,7 @@ static void a2x_bv_put(unsigned long imp, const char *ty) {
+     const char *t = skip_type(ty);
+     if (!t) return;
+     struct a2x_bv_e e; memset(&e, 0, sizeof e); e.imp = imp;
+-    int idx = 0, gi = 2, fi = 0, mem = 0;
++    int idx = 0, gi = 2, fi = 0, mem = 0, packed = 0, words = 0;
+     for (;;) {
+         while (*t >= '0' && *t <= '9') t++;
+         if (*t == '-') { t++; while (*t >= '0' && *t <= '9') t++; }
+@@ -2127,16 +2127,28 @@ static void a2x_bv_put(unsigned long imp, const char *ty) {
+                 mem = 1;
+                 if (fp >= 1 && fp <= 4) { a->k = A2X_BV_HFAMEM; fi += fp; }
+                 else { a->k = A2X_BV_IND; gi++; }
+-            } else if (fp) { a->k = A2X_BV_HFAREG; fi += fp; }
+-            else { a->k = A2X_BV_GPW; a->n = (unsigned char)nw; gi += nw; }
++            } else if (fp) { a->k = A2X_BV_HFAREG; fi += fp; if (nf > 1) packed = 1; }
++            else { a->k = A2X_BV_GPW; a->n = (unsigned char)nw; gi += nw; words = 1; }
+         } else if (c == 'd') { a->k = A2X_BV_D; fi++; }
+         else if (c == 'f') { a->k = A2X_BV_F; fi++; }
+-        else if (strchr("cislqCISLQB@#:*^", c)) { a->k = A2X_BV_INT; gi++; }
++        else if (strchr("cislqCISLQB@#:*^", c)) {
++            /* Darwin arm64 packs narrow stack arguments, unlike x86-64's
++               eight-byte slots. The stack copy below handles whole words only. */
++            if (gi >= 8 && !strchr("qQ@#:*^", c)) return;
++            a->k = A2X_BV_INT; gi++;
++        }
+         else return;
+-        if (gi > 8 || fi > 8) return;
++        if (fi > 8) return;
+         t = nx;
+     }
+-    if (!mem) return;
++    /* TWO TO FOUR FLOATS IN 16 BYTES OR LESS need an entry too: x86-64 packs two floats into each xmm, arm64 gives each its
++       own s register. DockHelper's -popupWithMenu:direction:rect:... takes {FloatRect=ffff}; the guest read left, right, 0, 0
++       for left, top, right, bottom, and every Dock menu opened in the bottom left corner of the screen. */
++    if (!mem && !packed) return;
++    /* past x7 the caller of a2x_tramp_byval copies the x86 stack words from the third one on, which is only the arm64 stack
++       when nothing but single integer words is there */
++    if (gi > 8 && (mem || words)) return;
++    e.stack_int = gi > 8;
+     if (a2x_bv_n >= A2X_BV_N / 2) {
+         static int said; if (!said) { said = 1; fprintf(stderr, "objc_bridge: by-value table full (%u), later IMPs keep the old entry mapping\n", a2x_bv_n); }
+         return;
+@@ -2159,13 +2171,14 @@ int a2x_tramp_byval(unsigned long imp, int is_sret, const unsigned long *gpr, co
+         if (!v) return 0;
+         if (v == imp) { e = &a2x_bv_tab[h]; break; }
+     }
+-    if (!e) return 0;
++    /* The caller's stack copy assumes no hidden result pointer. */
++    if (!e || (is_sret && e->stack_int)) return 0;
+     int g = is_sret ? 1 : 0, xi = 0, fi = 0, ai = 0; const unsigned long *s = stack;
+     xs[ai++] = gpr[g++]; xs[ai++] = gpr[g++];
+     for (int i = 0; i < e->n; i++) {
+         const struct a2x_bv_arg *a = &e->a[i];
+         switch (a->k) {
+-        case A2X_BV_INT: xs[ai++] = g < 6 ? gpr[g++] : *s++; break;
++        case A2X_BV_INT: if (ai < 8) xs[ai++] = g < 6 ? gpr[g++] : *s++; break;
+         case A2X_BV_D: case A2X_BV_F: {
+             memset(vs + 16 * fi, 0, 16);
+             if (xi < 8) memcpy(vs + 16 * fi, xmm + 16 * xi++, 8); else memcpy(vs + 16 * fi, s++, 8);
+diff --git a/source/interp/rf_table.h b/source/interp/rf_table.h
+index 560d9e1..fe80cb8 100644
+--- a/source/interp/rf_table.h
++++ b/source/interp/rf_table.h
+@@ -32,6 +32,7 @@ extern void __arm2x86_abi_gen_CATransform3DRotate(void);
+ extern void __arm2x86_abi_gen_CATransform3DScale(void);
+ extern void __arm2x86_abi_gen_CATransform3DTranslate(void);
+ extern void __arm2x86_abi_spi_CA_CGPointApplyTransform(void);
++extern void __arm2x86_abi_spi_CA_CGRectApplyTransform(void);
+ extern void __arm2x86_abi_cf_CFAbsoluteTimeAddGregorianUnits(void);
+ extern void __arm2x86_abi_cf_CFAbsoluteTimeGetGregorianDate(void);
+ extern void __arm2x86_abi_gen_CFArrayAppendArray(void);
+@@ -218,6 +219,7 @@ extern void __arm2x86_abi_CGRectOffset(void);
+ extern void __arm2x86_abi_gen_CGRectStandardize(void);
+ extern void __arm2x86_abi_CGRectUnion(void);
+ extern void __arm2x86_abi_spi_CGRegionCreateWithRect(void);
++extern void __arm2x86_abi_spi_CGRegionGetBoundingBox(void);
+ extern void __arm2x86_abi_gen_CGShadingCreateAxial(void);
+ extern void __arm2x86_abi_gen_CGShadingCreateAxialWithContentHeadroom(void);
+ extern void __arm2x86_abi_gen_CGShadingCreateRadial(void);
+@@ -729,6 +731,7 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
+     { "_CATransform3DScale", __arm2x86_abi_gen_CATransform3DScale },
+     { "_CATransform3DTranslate", __arm2x86_abi_gen_CATransform3DTranslate },
+     { "_CA_CGPointApplyTransform", __arm2x86_abi_spi_CA_CGPointApplyTransform },
++    { "_CA_CGRectApplyTransform", __arm2x86_abi_spi_CA_CGRectApplyTransform },
+     { "_CFAbsoluteTimeAddGregorianUnits", __arm2x86_abi_cf_CFAbsoluteTimeAddGregorianUnits },
+     { "_CFAbsoluteTimeGetGregorianDate", __arm2x86_abi_cf_CFAbsoluteTimeGetGregorianDate },
+     { "_CFArrayAppendArray", __arm2x86_abi_gen_CFArrayAppendArray },
+@@ -915,6 +918,7 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
+     { "_CGRectStandardize", __arm2x86_abi_gen_CGRectStandardize },
+     { "_CGRectUnion", __arm2x86_abi_CGRectUnion },
+     { "_CGRegionCreateWithRect", __arm2x86_abi_spi_CGRegionCreateWithRect },
++    { "_CGRegionGetBoundingBox", __arm2x86_abi_spi_CGRegionGetBoundingBox },
+     { "_CGShadingCreateAxial", __arm2x86_abi_gen_CGShadingCreateAxial },
+     { "_CGShadingCreateAxialWithContentHeadroom", __arm2x86_abi_gen_CGShadingCreateAxialWithContentHeadroom },
+     { "_CGShadingCreateRadial", __arm2x86_abi_gen_CGShadingCreateRadial },
+@@ -1397,5 +1401,5 @@ static const struct { const char *sym; void (*fn)(void); } A64_RF_TABLE[] = {
+     { "_tcc_credential_create_for_process_with_audit_token", __arm2x86_abi_at_tcc_credential_create_for_process_with_audit_token },
+     { "_vproc_swap_integer", __arm2x86_abi_vproc_vproc_swap_integer },
+ };
+-#define A64_RF_TABLE_N 695
++#define A64_RF_TABLE_N 697
+ 
+diff --git a/source/interp/vararg.c b/source/interp/vararg.c
+index 58730bd..2a7d5ad 100644
+--- a/source/interp/vararg.c
++++ b/source/interp/vararg.c
+@@ -133,6 +133,46 @@ static int classify(const char *f, unsigned char *cls, int max, int cu) {
+     return n;
+ }
+ 
++/* scanf conversions take destination pointers, including %f. Suppressed conversions and %% take no argument.
++   Reported by Raijin451 in #94 after Chess's engine overwrote its FILE while reading sjeng.rc. */
++static int classify_scan(const char *f, unsigned char *cls, int max) {
++    int n = 0;
++    while (*f && n < max) {
++        if (*f++ != '%') continue;
++        if (*f == '%') { f++; continue; }
++        int pos = 0, suppressed = 0;
++        const char *digits = f;
++        while (*f >= '0' && *f <= '9') {
++            if (pos <= max) pos = pos * 10 + (*f - '0');
++            f++;
++        }
++        if (*f == '$' && f != digits) f++;
++        else { f = digits; pos = 0; }
++        if (*f == '*') { suppressed = 1; f++; }
++        while (*f && strchr("0123456789'hlLqjztm", *f)) f++;
++        if (*f == '[') {
++            f++;
++            if (*f == '^') f++;
++            if (*f == ']') f++;
++            while (*f && *f != ']') f++;
++        }
++        if (!*f) break;
++        f++;
++        if (!suppressed) {
++            int count = pos ? pos : n + 1;
++            if (count > max) count = max;
++            while (n < count) cls[n++] = 0;
++        }
++    }
++    return n;
++}
++
++static int vfmt_is_scan(const char *name) {
++    for (int k = 0; VFMTG[k].name; k++)
++        if (!strcmp(VFMTG[k].name, name)) return VFMTG[k].scan;
++    return 0;
++}
++
+ /* Returns 1 when the call was re-marshalled. xs/vs are the register arrays the native door will pass. */
+ /* WHICH OF THE FAMILY TAKE AN OBJECT AS THE FORMAT. Kept as a list rather than a flag column so
+       the table above stays readable as "name -> which argument is the format". */
+@@ -912,7 +952,7 @@ int a64_variadic_fixup(const char *name, const a64 *s, unsigned long *xs, unsign
+     }
+ 
+     unsigned char cls[32];
+-    int n = classify(fmt, cls, 32, vfmt_coreutils(name));
++    int n = vfmt_is_scan(name) ? classify_scan(fmt, cls, 32) : classify(fmt, cls, 32, vfmt_coreutils(name));
+     if (!n) return 1;                            /* a format with no conversions needs no arguments */
+ 
+     /* THE FIXED ARGUMENTS STAY WHERE THEY ARE and the variadic ones come off the arm stack in order.
+diff --git a/source/translator/xlat2.py b/source/translator/xlat2.py
+index e0629e5..d260e52 100644
+--- a/source/translator/xlat2.py
++++ b/source/translator/xlat2.py
+@@ -1335,8 +1335,10 @@ def main(exe, out, jobs=None):
+            '_SLSTransactionSetSpaceTransform': '__arm2x86_abi_sls_SLSTransactionSetSpaceTransform',
+            '_SLSSetDockRectWithOrientation': '__arm2x86_abi_spi_SLSSetDockRectWithOrientation',
+            '_CGRegionCreateWithRect': '__arm2x86_abi_spi_CGRegionCreateWithRect',
++           '_CGRegionGetBoundingBox': '__arm2x86_abi_spi_CGRegionGetBoundingBox',
+            '_BSStringFromCGRect': '__arm2x86_abi_spi_BSStringFromCGRect',
+            '_CA_CGPointApplyTransform': '__arm2x86_abi_spi_CA_CGPointApplyTransform',
++           '_CA_CGRectApplyTransform': '__arm2x86_abi_spi_CA_CGRectApplyTransform',
+            '_CAColorMatrixConcat': '__arm2x86_abi_spi_CAColorMatrixConcat',
+            '_TCCAccessPreflightWithAuditToken': '__arm2x86_abi_spi_TCCAccessPreflightWithAuditToken',
+            '_sandbox_container_path_for_audit_token': '__arm2x86_abi_spi_sandbox_container_path_for_audit_token',
+diff --git a/tests/native/scanf_float.c b/tests/native/scanf_float.c
+new file mode 100644
+index 0000000..ab00da8
+--- /dev/null
++++ b/tests/native/scanf_float.c
+@@ -0,0 +1,41 @@
++/* Regression for Raijin451's #94 report. Build for arm64 and run through the A2X host.
++   scanf destinations are pointers even when the conversion reads a floating-point value. */
++#include <stdio.h>
++#include <string.h>
++
++static int failed;
++static void check(const char *name, int ok) {
++    printf("%s %s\n", ok ? "ok" : "FAIL", name);
++    failed += !ok;
++}
++
++int main(void) {
++    int a = 0, b = 0, count = 0;
++    float f = 0;
++    double d = 0;
++    char word[16] = "", line[64];
++    setvbuf(stdout, NULL, _IONBF, 0);
++    check("sscanf float", sscanf("1.5", "%f", &f) == 1 && f == 1.5f);
++    check("mixed destinations", sscanf("7 2.5 3.5", "%d %f %lf", &a, &f, &d) == 3
++          && a == 7 && f == 2.5f && d == 3.5);
++    check("suppression", sscanf("1 2.5 3", "%*d %f %d", &f, &a) == 2 && f == 2.5f && a == 3);
++    check("scanset", sscanf("ab] 9", "%[^]x]] %d", word, &a) == 2 && !strcmp(word, "ab") && a == 9);
++    check("percent and count", sscanf("%8", "%%%d%n", &a, &count) == 1 && a == 8 && count == 2);
++    check("suppressed only", sscanf("2.5", "%*f") == 0);
++    check("numbered destinations", sscanf("2.5 9", "%2$f %1$d", &a, &f) == 2 && a == 9 && f == 2.5f);
++    int v[10] = {0};
++    check("stack destinations", sscanf("1 2 3 4 5 6 7 8 9 10", "%d%d%d%d%d%d%d%d%d%d",
++          v, v+1, v+2, v+3, v+4, v+5, v+6, v+7, v+8, v+9) == 10 && v[0] == 1 && v[9] == 10);
++    FILE *t = tmpfile();
++    if (!t) { check("tmpfile", 0); return failed; }
++    fputs("7 2.5 abc\n1.25\n", t);
++    rewind(t);
++    check("fscanf", fscanf(t, "%d %f %15s", &a, &f, word) == 3 && a == 7 && f == 2.5f && !strcmp(word, "abc"));
++    check("file remains valid", fgets(line, sizeof line, t) && fgets(line, sizeof line, t) && !strcmp(line, "1.25\n"));
++    fclose(t);
++    check("scanf", scanf("%f", &f) == 1 && f == 4.5f);
++    snprintf(line, sizeof line, "%.2f %d %*d", 1.5, 3, 4, 7);
++    check("printf remains unchanged", !strcmp(line, "1.50 3    7"));
++    printf("failed=%d\n", failed);
++    return failed != 0;
++}
+diff --git a/tests/native/stack_layout_cache.c b/tests/native/stack_layout_cache.c
+new file mode 100644
+index 0000000..94ad661
+--- /dev/null
++++ b/tests/native/stack_layout_cache.c
+@@ -0,0 +1,99 @@
++// Test the actual host.c stack decoder and both entry points, isolated from loader dependencies.
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <pthread.h>
++#include <assert.h>
++#include <malloc/malloc.h>
++typedef unsigned long word;
++static uint32_t code[1<<20];
++static word sites[16], __arm_text_base, __arm_text_size, allocs, bytes, released;
++static __thread word a2x_native_lr;
++unsigned a64_code_gen;
++#define A2X_GUEST_BASE 0x100000000UL
++#define A2X_GUEST_LEN 0x260000000UL
++static const void *a2x_code_view(word a) {return (const void *)a;}
++static void *track(void *p) {
++    assert(p);
++    __atomic_add_fetch(&bytes, malloc_size(p), __ATOMIC_RELAXED);
++    __atomic_add_fetch(&allocs, 1, __ATOMIC_RELAXED);
++    return p;
++}
++#define malloc(n) track(malloc(n))
++#define calloc(n,s) track(calloc(n,s))
++#define free(p) do {__atomic_add_fetch(&released, 1, __ATOMIC_RELAXED); free(p);} while(0)
++#include "section.inc"
++#undef malloc
++#undef calloc
++#undef free
++
++static void test(word lr, int packed) {
++    word src[65], out[65];
++    for(int i=0;i<65;i++) src[i]=0x12345678abcdef01UL+i;
++    a2x_native_lr=lr;
++    for(int swift=0;swift<2;swift++) {
++        int width=swift?64:16;
++        memset(out,0xaa,sizeof out);
++        if(swift) assert(a2x_stk_relay(lr,(word)src,out,width)==packed);
++        else __arm2x86_stack_args((word)src,out);
++        assert(out[width]==0xaaaaaaaaaaaaaaaaUL);
++        if(!packed) {
++            for(int i=0;i<width;i++) assert(out[i]==(swift?0xaaaaaaaaaaaaaaaaUL:src[i]));
++        } else {
++            assert(out[0]==0xabcdef01 && out[1]==0x12345678);
++            for(int i=2;i<width;i++) assert(out[i]==src[i-1]);
++        }
++    }
++}
++static void *worker(void *arg) {
++    for(unsigned i=0;i<25000;i++) {
++        unsigned idx=(i+(word)arg)%16;
++        test(sites[idx],idx%2);
++    }
++    return 0;
++}
++int main(void) {
++    __arm_text_base=(word)code;
++    __arm_text_size=sizeof code;
++    int count=0;
++    // Force wrap-around: these addresses all hash to the last slot.
++    for(int i=4;i<(1<<20) && count<16;i++) {
++        word lr=(word)&code[i];
++        if((((lr>>2)*0x9E3779B97F4A7C15UL)>>(64-A2X_STK_BITS))!=A2X_STK_SITES-1) continue;
++        code[i-4]=0xd65f03c0; // ret
++        code[i-3]=(count%2)?0xb90003e0:0xd503201f; // str w0,[sp] or nop
++        code[i-2]=(count%2)?0xb90007e1:0xd503201f; // str w1,[sp,#4] or nop
++        code[i-1]=0x94000000; // bl
++        sites[count++]=lr;
++    }
++    assert(count==16);
++    for(unsigned i=0;i<100000;i++) test(sites[i%16],i%2);
++    printf("100000 C + 100000 Swift: allocations=%lu frees=%lu allocated_bytes=%lu\n",allocs,released,bytes);
++    assert(!allocs && !released);
++    test(0,0); test(0xdead5a2cbeefUL,0); test(sites[1]+2,0); test((word)code-4,0);
++    word out[16]; memset(out,0x55,sizeof out);
++    assert(!a2x_stk_relay(sites[1],0,out,16) && out[0]==0x5555555555555555UL);
++    __arm2x86_stack_args(0,out);
++    for(int i=0;i<16;i++) assert(out[i]==0);
++    assert(sizeof a2x_stk_site <= 1024*1024);
++    struct a2x_stk_layout scratch;
++    const struct a2x_stk_layout *old=a2x_stk_lookup(sites[1],&scratch);
++    assert(old!=&scratch && !old->plain);
++    assert(a2x_stk_lookup(sites[15],&scratch)==&scratch);
++    ((uint32_t*)sites[1])[-2]=((uint32_t*)sites[1])[-3]=0xd503201f;
++    ++a64_code_gen;
++    test(sites[1],0);
++    assert(!old->plain && old->n==2);
++    ((uint32_t*)sites[1])[-3]=0xb90003e0;
++    ((uint32_t*)sites[1])[-2]=0xb90007e1;
++    ++a64_code_gen;
++    memset(a2x_stk_site,0,sizeof a2x_stk_site);
++    a2x_stk_site[A2X_STK_SITES-1].lr=1; // Simulate an interrupted publisher.
++    pthread_t threads[8];
++    for(word i=0;i<8;i++) assert(!pthread_create(&threads[i],0,worker,(void*)i));
++    for(int i=0;i<8;i++) assert(!pthread_join(threads[i],0));
++    assert(!allocs && !released && a2x_stk_site[A2X_STK_SITES-1].lr==1);
++    printf("generation change, held reader, busy slot, wrap-around, 8 threads x 25000 pairs PASS; table=%zu bytes\n",sizeof a2x_stk_site);
++    puts("PASS");
++}
+diff --git a/tests/test_stack_layout_cache.py b/tests/test_stack_layout_cache.py
+new file mode 100644
+index 0000000..de47fc4
+--- /dev/null
++++ b/tests/test_stack_layout_cache.py
+@@ -0,0 +1,25 @@
++"""Exercise the host's actual stack argument decoder, without loading a guest."""
++from pathlib import Path
++import platform
++import subprocess
++import tempfile
++import unittest
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++@unittest.skipUnless(platform.system() == "Darwin", "macOS host")
++class StackLayoutCache(unittest.TestCase):
++    def test_collision_and_reentry(self):
++        host = (ROOT / "source/interp/host.c").read_text()
++        start = host.index("#define A2X_STK_ARGS ")
++        stop = host.index("/* WHICH ARGUMENTS ARE FUNCTION POINTERS", start)
++        with tempfile.TemporaryDirectory() as tmp:
++            path = Path(tmp)
++            (path / "section.inc").write_text(host[start:stop])
++            binary = path / "test"
++            subprocess.run(
++                ["cc", "-O2", "-I", tmp, str(ROOT / "tests/native/stack_layout_cache.c"), "-o", str(binary)],
++                check=True,
++            )
++            subprocess.run([str(binary)], check=True, timeout=30)
+diff --git a/tools/check/check_scanf_float.sh b/tools/check/check_scanf_float.sh
+new file mode 100755
+index 0000000..b75ca3a
+--- /dev/null
++++ b/tools/check/check_scanf_float.sh
+@@ -0,0 +1,14 @@
++#!/bin/bash
++# Run on an Intel Mac with a built A2X host as the first argument.
++set -euo pipefail
++root=$(cd "$(dirname "$0")/../.." && pwd)
++host=${1:?usage: check_scanf_float.sh /path/to/a2xhost-mac}
++host=$(cd "$(dirname "$host")" && pwd)/$(basename "$host")
++cc=${CC:-clang}
++sdk=${HOST_SDK:-$(xcrun --show-sdk-path)}
++tmp=$(mktemp -d "${TMPDIR:-/tmp}/a2x-scanf.XXXXXXXX")
++trap 'rm -rf "$tmp"' EXIT
++mkdir "$tmp/home"
++"$cc" -isysroot "$sdk" -arch arm64 -O1 "$root/tests/native/scanf_float.c" -o "$tmp/scanf_float"
++codesign -fs - --timestamp=none "$tmp/scanf_float"
++printf '4.5\n' | HOME="$tmp/home" CFFIXED_USER_HOME="$tmp/home" TMPDIR="$tmp/" A2X_GUEST="$tmp/scanf_float" "$host"

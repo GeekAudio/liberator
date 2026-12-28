@@ -1,5 +1,11 @@
 **适用范围**　Intel x86_64 · macOS 27.2（26B123）· [Liberator Beta 12](https://github.com/nullmoth/liberator/releases/tag/v3.0.0-beta.12)。图形相关实测来自 RTX 3080、NVMTL 和 NVK 环境。
 
+## R5.1 · loginwindow 异常登出
+
+在 26B123 上，LaunchServices 判断窗口是否可见时会调用 `CGRegionGetBoundingBox`。Beta 12 和 R5 将区域指针放在 x86_64 的返回缓冲区位置，导致原生 CoreGraphics 在 `shape_bounds+2` 读取错误的形状指针。R5.1 使用正确的函数签名传递指针，并将矩形写回 ARM64 的 d0–d3。相邻的 `CA_CGRectApplyTransform` 也已修正，按 x86_64 调用约定传递完整的矩形和 128 字节变换矩阵。
+
+本版替换两个通用宿主模板。它们的 A2X 构建标识分别为 `r27 GeekAudio-R5.1-26B123-mac` 和 `r27 GeekAudio-R5.1-26B123-cat`。旧版在缩放加平移测试中返回 `(1, 0, 5, 7)`，两个新宿主均返回原生结果 `(11, -2, 10, 21)`。报告设备的实际登录会话仍待验收。[异常登出跟踪 #4](https://github.com/GeekAudio/liberator/issues/4)
+
 ## R5 修复 DisplayPort 换孔后显示器不被识别
 
 双屏工作时，把同一台显示器的 DP 线从显卡的一个接口换到另一个接口，NVKMS 已看到显示器，macOS 却没有为新增的帧缓冲区接通显示管线。[上游 PR #111](https://github.com/nullmoth/liberator/pull/111) 修正了 NVRMFB 的热插拔处理。
@@ -8,7 +14,7 @@
 
 **实机验证** 在 Intel 26B123、RTX 3080 双屏环境下，将 4K 屏从接口 `0x2` 移至 `0x6`，保留 `fb0 / head 0`。4K 60 Hz 恢复显示，另一台 1080p 60 Hz 屏幕仍在桌面中。该修复面向同一台屏幕换孔，未覆盖开机后新增第三台屏幕。其他显卡及扩展坞尚未实测。
 
-**只提供完整安装。** 在已装原版 Liberator Beta 12 的系统上，运行一次 `Install.command` 即可安装全部匹配的组件。无需先装 R1–R4.1。R5 不提供差分包、分项安装或旧版备份迁移。定制组件和不匹配的文件保留原样，跳过的组件不会获得对应修复。
+**只提供完整安装。** 在已装原版 Liberator Beta 12 的系统上，运行一次 `Install.command` 即可安装全部匹配的组件。无需先装 R1–R5。R5.1 不提供差分包、分项安装或旧版备份迁移。定制组件和不匹配的文件保留原样，跳过的组件不会获得对应修复。
 
 安装器只在原版 NVRMFB、辅助内核集合（AuxKC）、六个扩展、启动内核集合与实载状态匹配时，成对更新 NVRMFB 和 NullMoth 的 AuxKC。请在 `pkgroot` 目录先运行 `./Install.command --check`，确认同时列出 `dp-fb` 和 `dp-kc`。如显示“跳过 DP”，请保留当前配置并核对版本。
 
@@ -50,7 +56,7 @@ R3 曾跳过部分 Beta 12 原版通用宿主，也未更新 Mac Catalyst 宿主
 - 隔离测试中，旧版两个宿主在最后 10 万次冲突调用中各增加 12,800,000 字节，更新后各增加 0 字节。测试衡量该缓存的增长，未验证日常系统中的 PID 1 宿主映射、长时间内存曲线或 Finder 手势崩溃。
 
 
-源码包 `Liberator-Beta12-System-Patches-26B123-r5.zip`，按症状选用其中的 **23 份源码补丁（含组合版本）**。包内附中文说明、源码校验工具和系统设置专项工具。构建或集成后才能改变相应组件的行为。需要中文版安装应用的用户请下载 [Liberator ZH 0.12.0](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-zh.1)。
+源码包 `Liberator-Beta12-System-Patches-26B123-r5.1.zip`，按症状选用其中的 **25 份源码补丁（含组合版本）**。包内附中文说明、源码校验工具和系统设置专项工具。构建或集成后才能改变相应组件的行为。需要中文版安装应用的用户请下载 [Liberator ZH 0.12.0](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-zh.1)。
 
 ## 功能修复
 

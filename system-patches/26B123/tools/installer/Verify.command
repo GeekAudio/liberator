@@ -3,7 +3,7 @@ set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
 cd -P "$(dirname "$0")"
 here=$PWD
-echo 'Liberator Beta 12  ·  26B123  ·  GeekAudio R5'
+echo 'Liberator Beta 12  ·  26B123  ·  GeekAudio R5.1'
 [[ $EUID != 0 ]] || { echo '请在当前桌面账户中双击运行，不要用 sudo 打开 .command。' >&2; exit 2; }
 shasum -a 256 --strict -c SHA256SUMS --quiet
 echo '安装包 SHA-256 校验通过。'
@@ -13,12 +13,12 @@ if [[ $(sw_vers -buildVersion) != 26B123 || $(sysctl -n hw.cputype) != 7 ||
     exit 1
 fi
 
-record=/Library/NullMoth/GeekAudio-System-26B123-r5
+record=/Library/NullMoth/GeekAudio-System-26B123-r5.1
 admin() {
     /usr/bin/sudo /usr/bin/env -i HOME=/var/root PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C /bin/bash -c '
         set -euo pipefail
         code=$(cat "$1/install.sh")
-        [[ "$(printf "%s\n" "$code" | shasum -a 256 | cut -d " " -f1)" == "ebd17425da696c9c5f3f7ef356526beb80a376506f3b79fa9c0ea7c66ed7fdf8" ]] || { echo "安装脚本校验失败" >&2; exit 1; }
+        [[ "$(printf "%s\n" "$code" | shasum -a 256 | cut -d " " -f1)" == "874b2ee8f5b088e44a5fcd8d9941cd424b40e909251b2cf3cd14ac2880af847f" ]] || { echo "安装脚本校验失败" >&2; exit 1; }
         exec /bin/bash -c "$code" "$1/install.sh" "$2"
     ' installer "$here" "$1"
 }

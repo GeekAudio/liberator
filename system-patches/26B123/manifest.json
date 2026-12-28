@@ -115,6 +115,16 @@
       "sha256": "d470ae1b54900c673c5c7725801f105e9ea689b72c6d2e8ed5016b87cff8b312",
       "tree": "02fd7c9644d39bdb8b5d81d11938015fb5d5219b",
       "from": "c09f16c9884309bdf982160197fe2c192d1feb39 / nullmoth/liberator#111"
+    },
+    "a2x-region": {
+      "tree": "7b0cf55db81fcc90213f13a64feabb27e79bdb49",
+      "sha256": "8a3d8aead9b81bbc80bb38669903a8a069a970411c5ec936f213785eaba1672b",
+      "from": "26B123 / GeekAudio/liberator#4"
+    },
+    "a2x-r51": {
+      "tree": "3eb251451578212983a7d81123ffa4aa7d2c4759",
+      "sha256": "4daa7c7e26d8f8c7b3ad05170c39e4707fdf2b30f6953145aad5592d42ebf183",
+      "from": "a2x-r4 + a2x-region"
     }
   }
 }

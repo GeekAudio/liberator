@@ -9,9 +9,9 @@ OWNER=0
 A="$ROOT/usr/libexec/a2x"
 N="$ROOT/Library/NullMoth"
 G="$ROOT/Library/GPUBundles/NVMTLDriver.bundle"
-S="$N/GeekAudio-System-26B123-r5"
+S="$N/GeekAudio-System-26B123-r5.1"
 UA="$N/libexec/a2x-userapps.sh"
-L="$N/.GeekAudio-System-26B123-r5.lock"
+L="$N/.GeekAudio-System-26B123-r5.1.lock"
 RULES="${G%/*}/nvmtl-allow.txt"
 NVK="${G%/*}/nvmtl/libvulkan_nouveau.dylib"
 STOCK_RULES=247a8cf9398715a4cd973e0dd2293451181d01f3f34cce4ffff8b19f967b0628
@@ -46,10 +46,10 @@ GENERIC_KIT=439030976244fff2194210adc068cef6708278c541f5f60aaf66261300f74e39
 CAT=df38cc4d7b05b69aef94cf28c4ade0cb244d55d60f49a7e1ffc2c1bb1d0240cc
 CAT_BASE=e516fe2ff902c0dd69f25b9977aeed525c5d5f8600c26dda2bd2ae2faf3aa731
 CAT_PRE=c5a641e20c6b319ce262f35501e4a33ad371518f3538954234494cdccf245193
-h_catalyst=dfbb300c4cb21db8813403e074ea6ac4bd3e36dea369e1a308d7056b856cde7a
+h_catalyst=83b4cf1ba832fe3f5072240a8bd6e3994b04818c89b0048fd864b86f6eea3e3a
 UA_BASE=4597d0561df87ee2954cb5a9b652338a171455e2dbfe47e7830fb0b0c94f20ad
 h_a2x_userapps_sh=f375c0e72d923af059c6a368176fb4de35365ab2e8ce3aa7849706489dc7fa6b
-h_generic=611d78318345800e4bae1bf28af5693ffbe977f3d8789a48afbadc748bfbf20e
+h_generic=df72dfa4f0b1531441424692a47282c092c4973e7e8fc5436ae1c2e5a2c23471
 
 die() { echo "停止 | $*" >&2; exit 1; }
 sha() { shasum -a 256 < "$1" | cut -d ' ' -f1; }
@@ -142,7 +142,7 @@ plan_dp() {
     local b k
     b=$(sha "$fb"); k=$(sha "$kc")
     if [[ "$b" == "$fb1" && "$k" == "$kc1" ]]; then
-        echo '保留 DP | 已是 R5 版本'
+        echo '保留 DP | 已是 R5.1 版本'
     elif [[ "$b" != "$fb0" || "$k" != "$kc0" ]]; then
         echo '跳过 DP | 保留定制驱动或非原版辅助集合'
     elif ! stock_inputs || ! collection "$oldid" "$oldfb"; then
@@ -162,9 +162,9 @@ dp_check_boot() {
     if ! grep -q '^dp-' "$S/plan"; then echo '本次安装未写入 DP 驱动。'; return 0; fi
     dp_plan && dp_safe && stock_inputs || die 'DP 记录或系统依赖已变化'
     if collection "$newid" "$newfb"; then
-        echo 'R5 NVRMFB 已实载，六项扩展在运行。请实测换孔和画面。'
+        echo 'R5.1 NVRMFB 已实载，六项扩展在运行。请实测换孔和画面。'
     else
-        die '磁盘已更新，尚未确认 R5 驱动实载。请手动重启，若已重启请检查 auxkcload 日志。'
+        die '磁盘已更新，尚未确认 R5.1 驱动实载。请手动重启，若已重启请检查 auxkcload 日志。'
     fi
 }
 # Keep the existing metadata, including SF_RESTRICTED, until the atomic rename.
@@ -179,7 +179,7 @@ dp_put() {
     dp_safe && [[ "$(sha "$target")" == "$wanted" ]] || return 1
     clear_tmp
 }
-# Recovery only. A separate boot can restore the driver pair from this data volume's own R5 journal.
+# Recovery only. A separate boot can restore the driver pair from this data volume's own R5.1 journal.
 recover_dp() {
     [[ "$EUID" == "$OWNER" && "$1" == /Volumes/* && -d "$1" && ! -L "$1" ]] || die '需要指定离线的 27.2 数据卷根目录'
     ROOT=$(cd -P "$1" && pwd)
@@ -189,12 +189,12 @@ recover_dp() {
        "$(diskutil info -plist "$ROOT" | plutil -extract GlobalPermissionsEnabled raw -)" == true ]] ||
         die '请指定已启用所有权的离线 27.2 数据卷'
     N="$ROOT/Library/NullMoth"
-    S="$N/GeekAudio-System-26B123-r5"
+    S="$N/GeekAudio-System-26B123-r5.1"
     dp_paths
     dp_safe || die '离线驱动路径或文件属性不匹配'
-    folder "$S"; folder "$S/original"; match_format 26B123-r5
+    folder "$S"; folder "$S/original"; match_format 26B123-r5.1
     match "$S/plan" "$(cat "$S/ready")"
-    dp_plan && [[ "$(dp_volume "$ROOT")" == "$(cat "$S/data-uuid")" ]] || die '备份不属于此卷或未安装 R5 驱动'
+    dp_plan && [[ "$(dp_volume "$ROOT")" == "$(cat "$S/data-uuid")" ]] || die '备份不属于此卷或未安装 R5.1 驱动'
     match "$S/original/dp-fb" "$fb0"; match "$S/original/dp-kc" "$kc0"
     local b k
     b=$(sha "$fb"); k=$(sha "$kc")
@@ -204,8 +204,8 @@ recover_dp() {
     if [[ "$b" == "$fb1" ]]; then dp_put dp-fb "$S/original/dp-fb" "$fb1" "$fb0" || die 'NVRMFB 恢复失败'; fi
     sync
     match "$fb" "$fb0"; match "$kc" "$kc0"
-    if [[ -d "$N/.GeekAudio-System-26B123-r5.lock" && ! -L "$N/.GeekAudio-System-26B123-r5.lock" ]]; then
-        rmdir "$N/.GeekAudio-System-26B123-r5.lock" || die '原版驱动已恢复，安装锁目录非空，请检查'
+    if [[ -d "$N/.GeekAudio-System-26B123-r5.1.lock" && ! -L "$N/.GeekAudio-System-26B123-r5.1.lock" ]]; then
+        rmdir "$N/.GeekAudio-System-26B123-r5.1.lock" || die '原版驱动已恢复，安装锁目录非空，请检查'
     fi
     echo '已恢复原版驱动。请手动进入 27.2，再运行 Uninstall.command 完成整包回退。'
 }
@@ -320,7 +320,7 @@ plan_hosts() {
     case "$current" in
         "$GENERIC"|"$GENERIC_KIT")
             verify_file "$A/a2xhost-mac" a2xhost-mac || die '通用宿主签名无效'
-            queue a2xhost-mac 'WindowServer 等共用的 A2X 宿主' "$current" ;;
+            queue a2xhost-mac 'loginwindow、WindowServer 等共用的 A2X 宿主' "$current" ;;
         *) echo '保留 | 通用宿主已更新或不匹配已知 Beta 12 文件' ;;
     esac
     current=$(digest "$A/a2xhost-cat")
@@ -558,28 +558,28 @@ fi
 baseline
 case "${1:-}" in
     check)
-        if missing "$S"; then plan; else echo '发现 R5 记录，请用 Verify.command 核对。'; fi
+        if missing "$S"; then plan; else echo '发现 R5.1 记录，请用 Verify.command 核对。'; fi
         if mount | grep -F ' on / (' | grep -q 'read-only'; then echo '注意：系统卷只读时无法写入 A2X，安装器不会重新挂载。'; fi
         exit 0 ;;
     install|uninstall|verify) [[ "$EUID" == "$OWNER" ]] || die '请使用对应的 .command 入口。' ;;
     *) die '请使用 Install.command、Verify.command 或 Uninstall.command' ;;
 esac
-if [[ "$1" == verify ]]; then match_format 26B123-r5; audit; dp_check_boot; exit 0; fi
+if [[ "$1" == verify ]]; then match_format 26B123-r5.1; audit; dp_check_boot; exit 0; fi
 mkdir -m 700 "$L" || die "安装锁已存在或目录不可写 $L"
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 if [[ "$1" == uninstall ]]; then
     if missing "$S"; then echo '没有本包的安装记录。'; exit 0; fi
-    [[ -f "$S/format" && "$(cat "$S/format")" == 26B123-r5 ]] || die '未知的备份格式，保留原文件'
+    [[ -f "$S/format" && "$(cat "$S/format")" == 26B123-r5.1 ]] || die '未知的备份格式，保留原文件'
     restore || die "回退中止，备份仍在 $S"
     rm -rf "$S"
     echo '已回退本包管理的组件。请自行重启。'
     exit 0
 fi
-if ! missing "$S"; then match_format 26B123-r5; echo '已有 R5 记录。未改动，请用 Verify.command 检查。'; exit 0; fi
+if ! missing "$S"; then match_format 26B123-r5.1; echo '已有 R5.1 记录。未改动，请用 Verify.command 检查。'; exit 0; fi
 mkdir -m 700 "$S"
 started=yes
-echo 26B123-r5 > "$S/format"
+echo 26B123-r5.1 > "$S/format"
 mkdir "$S/original" "$S/new"
 touch "$S/dirs" "$S/plan"
 take bin/swap "$S/swap" 755

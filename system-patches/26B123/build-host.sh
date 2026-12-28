@@ -13,6 +13,11 @@ root=$(cd "$2" && pwd -P)
 out=$3
 export A2X_APP_PROFILE=
 case "$1" in
+    a2x-r51)
+        probe=source/interp/abi_spi.c
+        grep -q __arm2x86_abi_spi_CGRegionGetBoundingBox "$root/$probe"
+        grep -q __arm2x86_abi_spi_CA_CGRectApplyTransform "$root/$probe"
+        export A2X_BUILD_ID="r27 GeekAudio-R5.1-26B123-mac" ;;
     a2x-r4|a2x-stack-cache) probe=tests/native/stack_layout_cache.c ;;
     finder-spotlight) probe=tests/native/run_spotlight.py ;;
     dock) probe=source/interp/dock_route.h ;;
@@ -36,7 +41,7 @@ trap 'rm -rf "$tmp"' EXIT
 cp -R "$root/source/interp" "$tmp/interp"
 cp "$ARM2X86_SRC"/xlat{,2}.py "$tmp/"
 bash "$tmp/interp/mkhost-mac3.sh" "$tmp/a2xhost-mac"
-codesign -f -s - "$tmp/a2xhost-mac"
+codesign -f -s - --timestamp=none -i .a2xhost-mac "$tmp/a2xhost-mac"
 codesign --verify --strict "$tmp/a2xhost-mac"
 mv "$tmp/a2xhost-mac" "$out/a2xhost-mac"
 echo "Test host only: $out/a2xhost-mac"

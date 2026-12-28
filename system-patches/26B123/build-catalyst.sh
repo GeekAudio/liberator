@@ -16,6 +16,9 @@ export HOST_LD_DIR="${HOST_LD_DIR:-$(dirname "$(xcrun --find ld)")}"
 export ARM2X86_LLVM="${ARM2X86_LLVM:-$(dirname "$(command -v clang)")}"
 export PYTHONDONTWRITEBYTECODE=1
 unset A2X_BUILD_ID A2X_APP_PROFILE
+if grep -q __arm2x86_abi_spi_CGRegionGetBoundingBox "$root/source/interp/abi_spi.c"; then
+    export A2X_BUILD_ID="r27 GeekAudio-R5.1-26B123-cat"
+fi
 for tool in clang llc; do [[ -x "$ARM2X86_LLVM/$tool" ]]; done
 mkdir "$2"
 out=$(cd "$2" && pwd -P)
