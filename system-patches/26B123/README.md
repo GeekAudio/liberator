@@ -1,6 +1,16 @@
-# Liberator Beta 12 系统修复补丁 · 26B123 R5.1
+# Liberator Beta 12 系统修复补丁 · 26B123 R5.2
 
 目标为 Intel x86_64 上运行的 macOS 27.2（26B123）。[修复清单与实测边界](CHANGES.md)列出了适用症状、对应组件和原始 PR。下文命令从解压目录运行。
+
+## R5.2 · Geekbench 7 Metal Face Tracking 异常退出
+
+Geekbench 7 的 Metal Face Tracking 任务会在 RTX 3080 上异常退出。该 AIR 程序用函数常量在共用同一 Metal buffer slot 的多个参数间选择实际缓冲区。R5.2 只在函数引用和常量值都能被精确解析、绑定且折叠时，先由 LLVM 生成已特化的链接程序，再交给 NVMTL 转译；不满足精确条件或特化转译失败时，仍走原有链接路径。这样不会把未选中的候选缓冲区参数当作有效地址带入实际着色器。
+
+译库缓存标识从实际装入的动态库映像取得，避免按请求路径标记到与 dyld 最终加载映像不同的库。完整改动见 [`nvmtl-r52.patch`](patches/nvmtl-r52.patch)，它包含 R4.1 NVMTL 修复及 R5.2 增量，可单独从 Beta 12 基线导出。 上游修复见 [PR #113](https://github.com/nullmoth/liberator/pull/113)。
+
+GUI 实测在 RTX 3080、26B123 上完成全部 11 项 Metal workloads，Face Tracking 与 Background Blur 都返回分项成绩；公开总分为 106,299。独立真实入口重放中，Face Tracking 的 15,400 B SPIR-V 与 GUI 进程的 GPU 缓存逐字节一致，Background Blur 的 19,560 B SPIR-V 也与其 GPU 缓存逐字节一致。预编译载荷与 R5.1 的 `libnvmtl_translate.dylib` 保持逐字节相同；此项结果验证着色器输出路径，不等于已在升级后的整套桌面中验收安装。
+
+R5.2 完整安装包只有一个入口：[`Liberator-Beta12-System-Installer-26B123-r5.2.tar.gz`](https://github.com/GeekAudio/liberator/releases/download/v0.12.0-system.5.2/Liberator-Beta12-System-Installer-26B123-r5.2.tar.gz)。
 
 ## R5.1 · loginwindow 异常登出
 
@@ -16,7 +26,7 @@ bash tools/region-abi/run.sh --iterations 32 --threads 4 "$PWD/mac-out/a2xhost-m
 
 ## R5 · NVRMFB 换孔修复
 
-[上游 PR #111](https://github.com/nullmoth/liberator/pull/111)。此压缩包面向开发者。预编译的 [R5.1 完整安装包](https://github.com/GeekAudio/liberator/releases/download/v0.12.0-system.5.1/Liberator-Beta12-System-Installer-26B123-r5.1.tar.gz) 只有一个安装入口。`tools/installer` 中的脚本用于源码审阅，缺少安装载荷，不能独立安装。
+[上游 PR #111](https://github.com/nullmoth/liberator/pull/111)。此压缩包面向开发者。预编译的 R5.2 完整安装包只有一个安装入口。`tools/installer` 中的脚本用于源码审阅，缺少安装载荷，不能独立安装。
 
 ```sh
 python3 prepare.py /path/to/liberator nvrmfb-dp-move ./fb-src
@@ -28,7 +38,7 @@ OGKM=/path/to/open-gpu-kernel-modules-620.70.06 bash build-nvrmfb.sh ./fb-src ./
 
 ## R4.1 图形转译器
 
-安装包仅面向全新安装。QQ 识码相关修复来自 [#110](https://github.com/nullmoth/liberator/pull/110)。选 `nvmtl-array-ref` 查看单项改动，或导出 `nvmtl-r41` 获取本版图形组件的完整源码改动。两者均以原始 Beta 12 为基线。
+安装包仅面向全新安装。QQ 识码相关修复来自 [#110](https://github.com/nullmoth/liberator/pull/110)。选 `nvmtl-array-ref` 查看 R4.1 的单项改动，或导出 `nvmtl-r41` 获取 R5.1 图形组件的完整源码改动。R5.2 的 Geekbench 7 修复见 `nvmtl-r52`，它合并 R5.1 NVMTL 改动并从原始 Beta 12 基线独立导出。
 
 ```sh
 python3 prepare.py /path/to/liberator nvmtl-r41 ./gpu-src
@@ -50,7 +60,7 @@ bash build-host.sh a2x-r51 ./stack-tree ./mac-out
 bash tools/stack-traffic/traffic.sh "$PWD/cat-out/a2xhost-cat" "$PWD/mac-out/a2xhost-mac"
 ```
 
-只对自己构建的独立测试宿主运行最后一条命令。它在临时目录构建 ARM64 测试程序和本地采样库，打印每 10 万次调用的存活分配量。构建输出没有系统权限配置。用配套安装包做完整性检查和安装。R5.1 安装包反馈请使用 [GeekAudio/liberator Issues](https://github.com/GeekAudio/liberator/issues)。
+只对自己构建的独立测试宿主运行最后一条命令。它在临时目录构建 ARM64 测试程序和本地采样库，打印每 10 万次调用的存活分配量。构建输出没有系统权限配置。用配套安装包做完整性检查和安装。R5.2 安装包反馈请使用 [GeekAudio/liberator Issues](https://github.com/GeekAudio/liberator/issues)。
 
 ## 按组件导出源码
 
@@ -58,7 +68,8 @@ bash tools/stack-traffic/traffic.sh "$PWD/cat-out/a2xhost-cat" "$PWD/mac-out/a2x
 | --- | --- | --- |
 | 同屏 DP 换孔后不识别 | `nvrmfb-dp-move` | NVRMFB 热插拔与回归测试 |
 | QQ 识码相关 GPU 设备丢失 | `nvmtl-array-ref` | 转译器指针传播及回归测试 |
-| 本版 NVMTL 合并源码 | `nvmtl-r41` | 图形插件、转译器及相关测试，含上项 |
+| R5.2 Geekbench 7 Metal 修复 | `nvmtl-r52` | R5.1 NVMTL 合并改动与条件缓冲区特化、缓存映像识别 |
+| R5.1 NVMTL 合并源码 | `nvmtl-r41` | 图形插件、转译器及相关测试，含 QQ 识码修复 |
 | 矩形边界及三维变换 | `a2x-region` | 通用 macOS 和 Catalyst 宿主中的两个 C 接口 |
 | R5.1 合并宿主 | `a2x-r51` | 上述接口和 R4 的全部宿主修复 |
 | R4 通用和 Catalyst 宿主 | `a2x-r4` | 含栈参数缓存及下面两项宿主修复。独立 Swift 测试在 a2x-float-struct 中 |
@@ -97,7 +108,7 @@ python3 -m unittest tests.test_userapps_native
 
 ## 既有组件构建与测试
 
-25 个入口都以 Beta 12 为基线。`finder-spotlight`、`archive`、`dock` 已合入栈布局修复，别重复叠加。单独复测旧版缓存时使用 `a2x-stack-cache`，导出后在源码目录运行 `python3 -m unittest tests.test_stack_layout_cache`。构建时给 `build-host.sh` 的首个参数传所选补丁名。独立测试构建不含本机系统宿主的权限配置。
+26 个入口都以 Beta 12 为基线。`finder-spotlight`、`archive`、`dock` 已合入栈布局修复，别重复叠加。单独复测旧版缓存时使用 `a2x-stack-cache`，导出后在源码目录运行 `python3 -m unittest tests.test_stack_layout_cache`。构建时给 `build-host.sh` 的首个参数传所选补丁名。独立测试构建不含本机系统宿主的权限配置。
 
 单独导出 `nvmtl-history` 后，在 `source/nvidia` 分别执行以下测试。实卡对照和限制见 [CHANGES.md](CHANGES.md)。
 
@@ -106,7 +117,7 @@ cc -O2 -Iplugin tools/test_slots.c -o test_slots && ./test_slots
 cc -O2 -Iplugin tools/test_history.c -o test_history && ./test_history
 ```
 
-图形合并版使用 nvmtl-r41，已包含 Dock、日历、窗口采集、WebKit、资源历史和 QQ 相关改动。不要重复叠加单项补丁。
+R5.1 图形合并版 `nvmtl-r41` 包含 Dock、日历、窗口采集、WebKit、资源历史和 QQ 相关改动。R5.2 的 `nvmtl-r52` 在该合并版上加入 Geekbench 7 条件缓冲区特化，并从 Beta 12 原始基线独立导出；不要重复叠加单项补丁。
 
 ## 继承 R2 的设置图标修复
 
@@ -114,7 +125,7 @@ R2 新增 [#92](https://github.com/nullmoth/liberator/pull/92) 对应的 `settin
 
 用下方的 `prepare.py` 导出 `settings-metal` 后，可在导出目录运行 `python3 -m unittest tests.test_settings_icons tests.test_legacy_nvidia_27`。这份补丁自带 32 项 2× 检查。`settings-icons` 和它都新增了 `tests/native/settings_icons.m`，请分开导出。检查 1×、2× 及「隐私与安全性」时，直接使用本包 `tools/` 中覆盖 136 项的版本。
 
-预编译包见 [R5.1 完整安装版](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-system.5.1)。
+预编译包见 [R5.2 完整安装版](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-system.5.2)。
 
 ## 系统设置的两项工具
 

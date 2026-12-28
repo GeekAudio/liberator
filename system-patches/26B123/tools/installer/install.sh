@@ -9,9 +9,9 @@ OWNER=0
 A="$ROOT/usr/libexec/a2x"
 N="$ROOT/Library/NullMoth"
 G="$ROOT/Library/GPUBundles/NVMTLDriver.bundle"
-S="$N/GeekAudio-System-26B123-r5.1"
+S="$N/GeekAudio-System-26B123-r5.2"
 UA="$N/libexec/a2x-userapps.sh"
-L="$N/.GeekAudio-System-26B123-r5.1.lock"
+L="$N/.GeekAudio-System-26B123-r5.2.lock"
 RULES="${G%/*}/nvmtl-allow.txt"
 NVK="${G%/*}/nvmtl/libvulkan_nouveau.dylib"
 STOCK_RULES=247a8cf9398715a4cd973e0dd2293451181d01f3f34cce4ffff8b19f967b0628
@@ -33,7 +33,7 @@ h_archive_template=e55522c5e8d45ed5787a34fd2e84e67b27f2c8f73776faddd1773da8e0bd9
 h_ControlCenter=e22413b96ae59c4a88128318e4ea62c1ee72e45778fb2d94aec4b16cf27a3f3c
 h_WindowManager=e17b8aee10927f6c34df039adb510a8c97d9c2db328d62845e063be69a8f3b66
 h_a2xlaunch=510b83d5d7c17f1c78caed3906bf9dc2abdf9fe7735790e86c46ad14f282435c
-h_NVMTLDriver=b507d872b03cd0b5390ee8ec91b13d1db6fbb23e0ed59083e86ae9603390d094
+h_NVMTLDriver=27ba7dc509c0fcb88b90baa859a71080d5dfca1d1e1dec35c75b117ea26cb951
 h_finder_spotlight=fa5f20c6d6e5868841ab09196b3c17bf54054168e946c8e651c8c1e6cf0a8c24
 h_libnvmtl_translate_dylib=4b5513b53a42181185c5ef74d1a186e8b0c2aaf2a593c60296aaf67d3ba81166
 h_cacheset_list=85e46080ae748869e555ca9b888cf2739c21d494f6857da3399411cb2324e926
@@ -142,7 +142,7 @@ plan_dp() {
     local b k
     b=$(sha "$fb"); k=$(sha "$kc")
     if [[ "$b" == "$fb1" && "$k" == "$kc1" ]]; then
-        echo '保留 DP | 已是 R5.1 版本'
+        echo '保留 DP | 已是 R5.2 版本'
     elif [[ "$b" != "$fb0" || "$k" != "$kc0" ]]; then
         echo '跳过 DP | 保留定制驱动或非原版辅助集合'
     elif ! stock_inputs || ! collection "$oldid" "$oldfb"; then
@@ -162,9 +162,9 @@ dp_check_boot() {
     if ! grep -q '^dp-' "$S/plan"; then echo '本次安装未写入 DP 驱动。'; return 0; fi
     dp_plan && dp_safe && stock_inputs || die 'DP 记录或系统依赖已变化'
     if collection "$newid" "$newfb"; then
-        echo 'R5.1 NVRMFB 已实载，六项扩展在运行。请实测换孔和画面。'
+        echo 'R5.2 NVRMFB 已实载，六项扩展在运行。请实测换孔和画面。'
     else
-        die '磁盘已更新，尚未确认 R5.1 驱动实载。请手动重启，若已重启请检查 auxkcload 日志。'
+        die '磁盘已更新，尚未确认 R5.2 驱动实载。请手动重启，若已重启请检查 auxkcload 日志。'
     fi
 }
 # Keep the existing metadata, including SF_RESTRICTED, until the atomic rename.
@@ -179,7 +179,7 @@ dp_put() {
     dp_safe && [[ "$(sha "$target")" == "$wanted" ]] || return 1
     clear_tmp
 }
-# Recovery only. A separate boot can restore the driver pair from this data volume's own R5.1 journal.
+# Recovery only. A separate boot can restore the driver pair from this data volume's own R5.2 journal.
 recover_dp() {
     [[ "$EUID" == "$OWNER" && "$1" == /Volumes/* && -d "$1" && ! -L "$1" ]] || die '需要指定离线的 27.2 数据卷根目录'
     ROOT=$(cd -P "$1" && pwd)
@@ -189,12 +189,12 @@ recover_dp() {
        "$(diskutil info -plist "$ROOT" | plutil -extract GlobalPermissionsEnabled raw -)" == true ]] ||
         die '请指定已启用所有权的离线 27.2 数据卷'
     N="$ROOT/Library/NullMoth"
-    S="$N/GeekAudio-System-26B123-r5.1"
+    S="$N/GeekAudio-System-26B123-r5.2"
     dp_paths
     dp_safe || die '离线驱动路径或文件属性不匹配'
-    folder "$S"; folder "$S/original"; match_format 26B123-r5.1
+    folder "$S"; folder "$S/original"; match_format 26B123-r5.2
     match "$S/plan" "$(cat "$S/ready")"
-    dp_plan && [[ "$(dp_volume "$ROOT")" == "$(cat "$S/data-uuid")" ]] || die '备份不属于此卷或未安装 R5.1 驱动'
+    dp_plan && [[ "$(dp_volume "$ROOT")" == "$(cat "$S/data-uuid")" ]] || die '备份不属于此卷或未安装 R5.2 驱动'
     match "$S/original/dp-fb" "$fb0"; match "$S/original/dp-kc" "$kc0"
     local b k
     b=$(sha "$fb"); k=$(sha "$kc")
@@ -204,8 +204,8 @@ recover_dp() {
     if [[ "$b" == "$fb1" ]]; then dp_put dp-fb "$S/original/dp-fb" "$fb1" "$fb0" || die 'NVRMFB 恢复失败'; fi
     sync
     match "$fb" "$fb0"; match "$kc" "$kc0"
-    if [[ -d "$N/.GeekAudio-System-26B123-r5.1.lock" && ! -L "$N/.GeekAudio-System-26B123-r5.1.lock" ]]; then
-        rmdir "$N/.GeekAudio-System-26B123-r5.1.lock" || die '原版驱动已恢复，安装锁目录非空，请检查'
+    if [[ -d "$N/.GeekAudio-System-26B123-r5.2.lock" && ! -L "$N/.GeekAudio-System-26B123-r5.2.lock" ]]; then
+        rmdir "$N/.GeekAudio-System-26B123-r5.2.lock" || die '原版驱动已恢复，安装锁目录非空，请检查'
     fi
     echo '已恢复原版驱动。请手动进入 27.2，再运行 Uninstall.command 完成整包回退。'
 }
@@ -558,28 +558,28 @@ fi
 baseline
 case "${1:-}" in
     check)
-        if missing "$S"; then plan; else echo '发现 R5.1 记录，请用 Verify.command 核对。'; fi
+        if missing "$S"; then plan; else echo '发现 R5.2 记录，请用 Verify.command 核对。'; fi
         if mount | grep -F ' on / (' | grep -q 'read-only'; then echo '注意：系统卷只读时无法写入 A2X，安装器不会重新挂载。'; fi
         exit 0 ;;
     install|uninstall|verify) [[ "$EUID" == "$OWNER" ]] || die '请使用对应的 .command 入口。' ;;
     *) die '请使用 Install.command、Verify.command 或 Uninstall.command' ;;
 esac
-if [[ "$1" == verify ]]; then match_format 26B123-r5.1; audit; dp_check_boot; exit 0; fi
+if [[ "$1" == verify ]]; then match_format 26B123-r5.2; audit; dp_check_boot; exit 0; fi
 mkdir -m 700 "$L" || die "安装锁已存在或目录不可写 $L"
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 if [[ "$1" == uninstall ]]; then
     if missing "$S"; then echo '没有本包的安装记录。'; exit 0; fi
-    [[ -f "$S/format" && "$(cat "$S/format")" == 26B123-r5.1 ]] || die '未知的备份格式，保留原文件'
+    [[ -f "$S/format" && "$(cat "$S/format")" == 26B123-r5.2 ]] || die '未知的备份格式，保留原文件'
     restore || die "回退中止，备份仍在 $S"
     rm -rf "$S"
     echo '已回退本包管理的组件。请自行重启。'
     exit 0
 fi
-if ! missing "$S"; then match_format 26B123-r5.1; echo '已有 R5.1 记录。未改动，请用 Verify.command 检查。'; exit 0; fi
+if ! missing "$S"; then match_format 26B123-r5.2; echo '已有 R5.2 记录。未改动，请用 Verify.command 检查。'; exit 0; fi
 mkdir -m 700 "$S"
 started=yes
-echo 26B123-r5.1 > "$S/format"
+echo 26B123-r5.2 > "$S/format"
 mkdir "$S/original" "$S/new"
 touch "$S/dirs" "$S/plan"
 take bin/swap "$S/swap" 755

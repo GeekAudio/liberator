@@ -1,5 +1,15 @@
 **适用范围**　Intel x86_64 · macOS 27.2（26B123）· [Liberator Beta 12](https://github.com/nullmoth/liberator/releases/tag/v3.0.0-beta.12)。图形相关实测来自 RTX 3080、NVMTL 和 NVK 环境。
 
+## R5.2 · Geekbench 7 Metal Face Tracking 异常退出
+
+Geekbench 7 的 Metal Face Tracking 任务会在 RTX 3080 上异常退出。该 AIR 程序用函数常量在共用同一 Metal buffer slot 的多个参数间选择实际缓冲区。R5.2 只在函数引用和常量值都能被精确解析、绑定且折叠时，先由 LLVM 生成已特化的链接程序，再交给 NVMTL 转译；不满足精确条件或特化转译失败时，仍走原有链接路径。这样不会把未选中的候选缓冲区参数当作有效地址带入实际着色器。
+
+译库缓存标识从实际装入的动态库映像取得，避免按请求路径标记到与 dyld 最终加载映像不同的库。完整改动见 [`nvmtl-r52.patch`](patches/nvmtl-r52.patch)，它包含 R4.1 NVMTL 修复及 R5.2 增量，可单独从 Beta 12 基线导出。 上游修复见 [PR #113](https://github.com/nullmoth/liberator/pull/113)。
+
+GUI 实测在 RTX 3080、26B123 上完成全部 11 项 Metal workloads，Face Tracking 与 Background Blur 都返回分项成绩；公开总分为 106,299。独立真实入口重放中，Face Tracking 的 15,400 B SPIR-V 与 GUI 进程的 GPU 缓存逐字节一致，Background Blur 的 19,560 B SPIR-V 也与其 GPU 缓存逐字节一致。预编译载荷与 R5.1 的 `libnvmtl_translate.dylib` 保持逐字节相同；此项结果验证着色器输出路径，不等于已在升级后的整套桌面中验收安装。
+
+---
+
 ## R5.1 · loginwindow 异常登出
 
 在 26B123 上，LaunchServices 判断窗口是否可见时会调用 `CGRegionGetBoundingBox`。Beta 12 和 R5 将区域指针放在 x86_64 的返回缓冲区位置，导致原生 CoreGraphics 在 `shape_bounds+2` 读取错误的形状指针。R5.1 使用正确的函数签名传递指针，并将矩形写回 ARM64 的 d0–d3。相邻的 `CA_CGRectApplyTransform` 也已修正，按 x86_64 调用约定传递完整的矩形和 128 字节变换矩阵。
@@ -14,7 +24,7 @@
 
 **实机验证** 在 Intel 26B123、RTX 3080 双屏环境下，将 4K 屏从接口 `0x2` 移至 `0x6`，保留 `fb0 / head 0`。4K 60 Hz 恢复显示，另一台 1080p 60 Hz 屏幕仍在桌面中。该修复面向同一台屏幕换孔，未覆盖开机后新增第三台屏幕。其他显卡及扩展坞尚未实测。
 
-**只提供完整安装。** 在已装原版 Liberator Beta 12 的系统上，运行一次 `Install.command` 即可安装全部匹配的组件。无需先装 R1–R5。R5.1 不提供差分包、分项安装或旧版备份迁移。定制组件和不匹配的文件保留原样，跳过的组件不会获得对应修复。
+**只提供完整安装。** 在已装原版 Liberator Beta 12 的系统上，运行一次 `Install.command` 即可安装全部匹配的组件。无需先装 R1–R5.1。R5.2 不提供差分包、分项安装或旧版备份迁移。定制组件和不匹配的文件保留原样，跳过的组件不会获得对应修复。
 
 安装器只在原版 NVRMFB、辅助内核集合（AuxKC）、六个扩展、启动内核集合与实载状态匹配时，成对更新 NVRMFB 和 NullMoth 的 AuxKC。请在 `pkgroot` 目录先运行 `./Install.command --check`，确认同时列出 `dp-fb` 和 `dp-kc`。如显示“跳过 DP”，请保留当前配置并核对版本。
 
@@ -56,7 +66,7 @@ R3 曾跳过部分 Beta 12 原版通用宿主，也未更新 Mac Catalyst 宿主
 - 隔离测试中，旧版两个宿主在最后 10 万次冲突调用中各增加 12,800,000 字节，更新后各增加 0 字节。测试衡量该缓存的增长，未验证日常系统中的 PID 1 宿主映射、长时间内存曲线或 Finder 手势崩溃。
 
 
-源码包 `Liberator-Beta12-System-Patches-26B123-r5.1.zip`，按症状选用其中的 **25 份源码补丁（含组合版本）**。包内附中文说明、源码校验工具和系统设置专项工具。构建或集成后才能改变相应组件的行为。需要中文版安装应用的用户请下载 [Liberator ZH 0.12.0](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-zh.1)。
+源码包 `Liberator-Beta12-System-Patches-26B123-r5.2.zip`，按症状选用其中的 **26 份源码补丁（含组合版本）**。包内附中文说明、源码校验工具和系统设置专项工具。构建或集成后才能改变相应组件的行为。需要中文版安装应用的用户请下载 [Liberator ZH 0.12.0](https://github.com/GeekAudio/liberator/releases/tag/v0.12.0-zh.1)。
 
 ## 功能修复
 

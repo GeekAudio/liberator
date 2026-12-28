@@ -125,6 +125,11 @@
       "tree": "3eb251451578212983a7d81123ffa4aa7d2c4759",
       "sha256": "4daa7c7e26d8f8c7b3ad05170c39e4707fdf2b30f6953145aad5592d42ebf183",
       "from": "a2x-r4 + a2x-region"
+    },
+    "nvmtl-r52": {
+      "sha256": "9522b0eda8787bffd2867f7f10d846c522b840689970748a2887144239ab5a57",
+      "tree": "40903a3c2eba3a111c34f06d56cf0107f2586c11",
+      "from": "nvmtl-r41 + R5.2 conditional-buffer specialization and loaded-translator cache identity"
     }
   }
 }
